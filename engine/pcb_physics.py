@@ -154,56 +154,45 @@ def solve_pcb_thermal_and_pdn(
             }
         )
 
-    # Assemble 2D Finite-Volume Sparse Linear System: A * (T - T_amb) = Q
+    # Vectorized 2D Finite-Volume Sparse Linear System: A * (T - T_amb) = Q
     n_tot = nx * ny
-    rows, cols, vals = [], [], []
-    b_vec = np.zeros(n_tot, dtype=np.float64)
-    # Effective top + bottom convection + linearized radiation (~5.2 W/m^2K)
     h_eff = 2.0 * (max(3.0, convection_h) + 5.2)
     g_conv = h_eff * cell_area
     t_eff = t_board_m + t_cu_eff
 
-    for gy in range(ny):
-        for gx in range(nx):
-            idx = gy * nx + gx
-            diag = g_conv
-            k_c = k_grid[gy, gx]
-            if gx > 0:
-                k_harm = 2.0 * k_c * k_grid[gy, gx - 1] / (k_c + k_grid[gy, gx - 1])
-                gx_cond = k_harm * t_eff * dy_m / dx_m
-                diag += gx_cond
-                rows.append(idx)
-                cols.append(idx - 1)
-                vals.append(-gx_cond)
-            if gx < nx - 1:
-                k_harm = 2.0 * k_c * k_grid[gy, gx + 1] / (k_c + k_grid[gy, gx + 1])
-                gx_cond = k_harm * t_eff * dy_m / dx_m
-                diag += gx_cond
-                rows.append(idx)
-                cols.append(idx + 1)
-                vals.append(-gx_cond)
-            if gy > 0:
-                k_harm = 2.0 * k_c * k_grid[gy - 1, gx] / (k_c + k_grid[gy - 1, gx])
-                gy_cond = k_harm * t_eff * dx_m / dy_m
-                diag += gy_cond
-                rows.append(idx)
-                cols.append(idx - nx)
-                vals.append(-gy_cond)
-            if gy < ny - 1:
-                k_harm = 2.0 * k_c * k_grid[gy + 1, gx] / (k_c + k_grid[gy + 1, gx])
-                gy_cond = k_harm * t_eff * dx_m / dy_m
-                diag += gy_cond
-                rows.append(idx)
-                cols.append(idx + nx)
-                vals.append(-gy_cond)
+    idx_mat = np.arange(n_tot, dtype=np.int32).reshape((ny, nx))
+    kx_harm = (2.0 * k_grid[:, :-1] * k_grid[:, 1:] / (k_grid[:, :-1] + k_grid[:, 1:])) * (t_eff * dy_m / dx_m)
+    ky_harm = (2.0 * k_grid[:-1, :] * k_grid[1:, :] / (k_grid[:-1, :] + k_grid[1:, :])) * (t_eff * dx_m / dy_m)
 
-            rows.append(idx)
-            cols.append(idx)
-            vals.append(diag)
-            b_vec[idx] = q_grid[gy, gx]
+    diag_th = np.full((ny, nx), g_conv, dtype=np.float64)
+    diag_th[:, :-1] += kx_harm
+    diag_th[:, 1:] += kx_harm
+    diag_th[:-1, :] += ky_harm
+    diag_th[1:, :] += ky_harm
 
-    A_th = sparse.csr_matrix((vals, (rows, cols)), shape=(n_tot, n_tot))
-    dt_vec = spla.spsolve(A_th, b_vec)
+    th_rows = np.concatenate([
+        idx_mat.ravel(),
+        idx_mat[:, :-1].ravel(),
+        idx_mat[:, 1:].ravel(),
+        idx_mat[:-1, :].ravel(),
+        idx_mat[1:, :].ravel(),
+    ])
+    th_cols = np.concatenate([
+        idx_mat.ravel(),
+        idx_mat[:, 1:].ravel(),
+        idx_mat[:, :-1].ravel(),
+        idx_mat[1:, :].ravel(),
+        idx_mat[:-1, :].ravel(),
+    ])
+    th_vals = np.concatenate([
+        diag_th.ravel(),
+        -kx_harm.ravel(),
+        -kx_harm.ravel(),
+        -ky_harm.ravel(),
+        -ky_harm.ravel(),
+    ])
+    A_th = sparse.coo_matrix((th_vals, (th_rows, th_cols)), shape=(n_tot, n_tot)).tocsr()
+    dt_vec = spla.spsolve(A_th, q_grid.ravel())
     t_mat = ambient_c + dt_vec.reshape((ny, nx))
 
     hotspots: list[dict[str, Any]] = []
@@ -286,7 +275,7 @@ def solve_pcb_thermal_and_pdn(
 
     track_reports.sort(key=lambda r: r["irDropMv"], reverse=True)
 
-    # Solve 2D PDN voltage drop potential field (mV below nominal VRM pad)
+    # Vectorized 2D PDN voltage drop potential field (mV below nominal VRM pad)
     src_fp = next(
         (fp for fp in footprints if str(fp.get("des", "")).startswith(("J", "USB", "CN", "P", "BT"))),
         footprints[0] if footprints else {"x": 4.0, "y": h_mm * 0.5},
@@ -295,7 +284,6 @@ def solve_pcb_thermal_and_pdn(
     sy_i = min(ny - 1, max(0, int((float(src_fp.get("y", h_mm * 0.5)) / h_mm) * ny)))
     src_idx = sy_i * nx + sx_i
 
-    p_rows, p_cols, p_vals = [], [], []
     i_sink_vec = np.zeros(n_tot, dtype=np.float64)
     total_p_pos = sum(max(0.005, h["powerW"]) for h in hotspots)
     for h_item in hotspots:
@@ -304,49 +292,45 @@ def solve_pcb_thermal_and_pdn(
         idx_c = gy * nx + gx
         if idx_c != src_idx:
             i_sink_vec[idx_c] += total_load_a * (max(0.005, h_item["powerW"]) / max(1e-6, total_p_pos))
+    i_sink_vec[src_idx] = 0.0
 
     aspect_xy = dy_m / dx_m
     aspect_yx = dx_m / dy_m
-    for gy in range(ny):
-        for gx in range(nx):
-            idx = gy * nx + gx
-            if idx == src_idx:
-                p_rows.append(idx)
-                p_cols.append(idx)
-                p_vals.append(1.0)
-                i_sink_vec[idx] = 0.0
-                continue
-            s_c = sigma_grid[gy, gx]
-            diag = 1e-8
-            if gx > 0:
-                g_e = (2.0 * s_c * sigma_grid[gy, gx - 1] / (s_c + sigma_grid[gy, gx - 1])) * aspect_xy
-                diag += g_e
-                p_rows.append(idx)
-                p_cols.append(idx - 1)
-                p_vals.append(-g_e)
-            if gx < nx - 1:
-                g_e = (2.0 * s_c * sigma_grid[gy, gx + 1] / (s_c + sigma_grid[gy, gx + 1])) * aspect_xy
-                diag += g_e
-                p_rows.append(idx)
-                p_cols.append(idx + 1)
-                p_vals.append(-g_e)
-            if gy > 0:
-                g_e = (2.0 * s_c * sigma_grid[gy - 1, gx] / (s_c + sigma_grid[gy - 1, gx])) * aspect_yx
-                diag += g_e
-                p_rows.append(idx)
-                p_cols.append(idx - nx)
-                p_vals.append(-g_e)
-            if gy < ny - 1:
-                g_e = (2.0 * s_c * sigma_grid[gy + 1, gx] / (s_c + sigma_grid[gy + 1, gx])) * aspect_yx
-                diag += g_e
-                p_rows.append(idx)
-                p_cols.append(idx + nx)
-                p_vals.append(-g_e)
-            p_rows.append(idx)
-            p_cols.append(idx)
-            p_vals.append(diag)
+    sx_harm = (2.0 * sigma_grid[:, :-1] * sigma_grid[:, 1:] / (sigma_grid[:, :-1] + sigma_grid[:, 1:])) * aspect_xy
+    sy_harm = (2.0 * sigma_grid[:-1, :] * sigma_grid[1:, :] / (sigma_grid[:-1, :] + sigma_grid[1:, :])) * aspect_yx
 
-    A_pdn = sparse.csr_matrix((p_vals, (p_rows, p_cols)), shape=(n_tot, n_tot))
+    diag_pdn = np.full((ny, nx), 1e-8, dtype=np.float64)
+    diag_pdn[:, :-1] += sx_harm
+    diag_pdn[:, 1:] += sx_harm
+    diag_pdn[:-1, :] += sy_harm
+    diag_pdn[1:, :] += sy_harm
+
+    # Build off-diagonal edges, zeroing out any row originating from the Dirichlet source node src_idx
+    r_lr = idx_mat[:, :-1].ravel()
+    c_lr = idx_mat[:, 1:].ravel()
+    v_lr = -sx_harm.ravel()
+    r_rl = idx_mat[:, 1:].ravel()
+    c_rl = idx_mat[:, :-1].ravel()
+    v_rl = -sx_harm.ravel()
+    r_ud = idx_mat[:-1, :].ravel()
+    c_ud = idx_mat[1:, :].ravel()
+    v_ud = -sy_harm.ravel()
+    r_du = idx_mat[1:, :].ravel()
+    c_du = idx_mat[:-1, :].ravel()
+    v_du = -sy_harm.ravel()
+
+    diag_flat = diag_pdn.ravel()
+    diag_flat[src_idx] = 1.0
+    v_lr = np.where(r_lr == src_idx, 0.0, v_lr)
+    v_rl = np.where(r_rl == src_idx, 0.0, v_rl)
+    v_ud = np.where(r_ud == src_idx, 0.0, v_ud)
+    v_du = np.where(r_du == src_idx, 0.0, v_du)
+
+    p_rows = np.concatenate([idx_mat.ravel(), r_lr, r_rl, r_ud, r_du])
+    p_cols = np.concatenate([idx_mat.ravel(), c_lr, c_rl, c_ud, c_du])
+    p_vals = np.concatenate([diag_flat, v_lr, v_rl, v_ud, v_du])
+
+    A_pdn = sparse.coo_matrix((p_vals, (p_rows, p_cols)), shape=(n_tot, n_tot)).tocsr()
     v_drop_v = spla.spsolve(A_pdn, i_sink_vec)
     ir_drop_mv_mat = np.maximum(0.0, v_drop_v.reshape((ny, nx)) * 1000.0)
 
@@ -371,14 +355,14 @@ def solve_pcb_thermal_and_pdn(
             "maxBoardC": round(max_temp_c, 2),
             "maxJunctionC": hotspots[0]["tJunctionC"] if hotspots else round(max_temp_c, 2),
             "totalPowerW": round(float(np.sum(q_grid)), 4),
-            "fieldC": [[round(float(v), 2) for v in row] for row in t_mat],
+            "fieldC": np.round(t_mat, 2).tolist(),
             "hotspots": hotspots[:18],
         },
         "pdn": {
             "sourceDes": str(src_fp.get("des", "VIN")),
             "totalLoadA": round(total_load_a, 3),
             "maxDropMv": round(float(np.max(ir_drop_mv_mat)), 2),
-            "fieldDropMv": [[round(float(v), 2) for v in row] for row in ir_drop_mv_mat],
+            "fieldDropMv": np.round(ir_drop_mv_mat, 2).tolist(),
             "tracks": track_reports[:18],
         },
         "elapsedMs": round((time.perf_counter() - t0) * 1000.0, 2),

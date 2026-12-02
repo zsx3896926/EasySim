@@ -29,8 +29,10 @@ import scipy
 
 from engine.jlc_si import JLC_STACKUPS, run_jlc_dfm_audit, solve_jlc_signal_integrity
 from engine.jlceda_parser import ingest_jlceda_path
+from engine.optimizer import compute_instant_optimizations, verify_ai_action
 from engine.pcb_physics import solve_pcb_thermal_and_pdn
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
+from engine.schematic_synth import netlist_matches_sheets, synthesize_schematic_from_spice
 from engine.spice_solver import run_spice_bundle
 
 
@@ -154,12 +156,39 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             target_z_ohm=float(si_cfg.get("targetZOhm", 90.0)),
         )
         dfm = run_jlc_dfm_audit(project, op_res, pcb_res)
-        return {
+        out_full = {
             "spice": spice_res,
             "pcbPhysics": pcb_res,
             "si": si_res,
             "dfmChecks": dfm,
         }
+        if not project.get("sheets") or not netlist_matches_sheets(netlist, project.get("sheets", [])):
+            out_full["synthesizedSheet"] = synthesize_schematic_from_spice(netlist, project.get("name", "SPICE"))
+        return out_full
+
+    if action == "instant_optimize":
+        project = req.get("project") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        base_env = {
+            "ambientC": float(req.get("ambientC", 25.0)),
+            "convectionH": float(req.get("convectionH", 12.5)),
+            "copperOz": float(req.get("copperOz", 1.0)),
+        }
+        base_si = req.get("siConfig") or project.get("siConfig") or {}
+        cards = compute_instant_optimizations(project, netlist, base_env, base_si, req.get("currentSim"))
+        return {"cards": cards}
+
+    if action == "verify_action":
+        project = req.get("project") or {}
+        action_obj = req.get("proposedAction") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        base_env = {
+            "ambientC": float(req.get("ambientC", 25.0)),
+            "convectionH": float(req.get("convectionH", 12.5)),
+            "copperOz": float(req.get("copperOz", 1.0)),
+        }
+        base_si = req.get("siConfig") or project.get("siConfig") or {}
+        return verify_ai_action(project, action_obj, netlist, base_env, base_si, req.get("currentSim"))
 
     raise ValueError(f"Unknown RPC action: {action}")
 

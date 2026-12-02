@@ -61,24 +61,31 @@ def _xform_sch_pt(lx: float, ly: float, cx: float, cy: float, rot_deg: float, is
 
 
 class SpatialUnionFind:
-    """Groups schematic coordinates (wire vertices, pin tips, netflags) within grid tolerance into electrical nets."""
+    """Groups schematic coordinates (wire vertices, pin tips, netflags) within grid tolerance into electrical nets in O(1)."""
 
     def __init__(self, tol: float = 3.5):
         self.tol = tol
         self.pts: list[tuple[float, float]] = []
         self.parent: list[int] = []
         self.net_names: dict[int, str] = {}
+        self.grid: dict[tuple[int, int], list[int]] = defaultdict(list)
 
     def add_point(self, x: float, y: float, explicit_net: str = "") -> int:
-        for idx, (px, py) in enumerate(self.pts):
-            if abs(px - x) <= self.tol and abs(py - y) <= self.tol:
-                root = self.find(idx)
-                if explicit_net:
-                    self._assign_name(root, explicit_net)
-                return root
+        gx = int(round(x / self.tol))
+        gy = int(round(y / self.tol))
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for idx in self.grid.get((gx + dx, gy + dy), ()):
+                    px, py = self.pts[idx]
+                    if abs(px - x) <= self.tol and abs(py - y) <= self.tol:
+                        root = self.find(idx)
+                        if explicit_net:
+                            self._assign_name(root, explicit_net)
+                        return root
         new_id = len(self.pts)
         self.pts.append((x, y))
         self.parent.append(new_id)
+        self.grid[(gx, gy)].append(new_id)
         if explicit_net:
             self.net_names[new_id] = explicit_net
         return new_id
@@ -105,52 +112,67 @@ class SpatialUnionFind:
             self.net_names[root] = name
 
 
-def parse_esch2_file(esch_path: Path, sheet_idx: int = 1) -> dict[str, Any]:
-    blocks = split_dochead_blocks(esch_path.read_text(encoding="utf-8", errors="replace"))
-    symbols: dict[str, dict[str, Any]] = {}
-    devices: dict[str, dict[str, Any]] = {}
-    sch_recs: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    page_title = esch_path.stem
+def _parse_symbol_recs(duuid: str, recs: list[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
+    sym_info: dict[str, Any] = {
+        "uuid": duuid,
+        "title": "",
+        "metaDocType": 2,
+        "bbox": [-20.0, -15.0, 20.0, 15.0],
+        "prims": [],
+        "pins": {},
+        "pinAttrs": defaultdict(dict),
+    }
+    for h, b in recs:
+        tp = h.get("type")
+        if tp == "META":
+            sym_info["title"] = str(b.get("title", ""))
+            sym_info["metaDocType"] = int(b.get("docType", 2) or 2)
+        elif tp == "PART" and isinstance(b.get("BBOX"), list) and len(b["BBOX"]) == 4:
+            sym_info["bbox"] = [float(v) for v in b["BBOX"]]
+        elif tp in ("RECT", "POLY", "LINE", "CIRCLE", "ELLIPSE"):
+            sym_info["prims"].append((tp, b))
+        elif tp == "PIN":
+            sym_info["pins"][h.get("id", "")] = b
+        elif tp == "ATTR" and b.get("parentId"):
+            sym_info["pinAttrs"][b["parentId"]][b.get("key", "")] = b
+    return sym_info
 
-    for dhead, recs in blocks:
-        dt = dhead.get("docType")
-        duuid = dhead.get("uuid", "")
-        if dt == "SYMBOL" and duuid:
-            sym_info: dict[str, Any] = {
-                "uuid": duuid,
-                "title": "",
-                "metaDocType": 2,
-                "bbox": [-20.0, -15.0, 20.0, 15.0],
-                "prims": [],
-                "pins": {},
-                "pinAttrs": defaultdict(dict),
-            }
-            for h, b in recs:
-                tp = h.get("type")
-                if tp == "META":
-                    sym_info["title"] = str(b.get("title", ""))
-                    sym_info["metaDocType"] = int(b.get("docType", 2) or 2)
-                elif tp == "PART" and isinstance(b.get("BBOX"), list) and len(b["BBOX"]) == 4:
-                    sym_info["bbox"] = [float(v) for v in b["BBOX"]]
-                elif tp in ("RECT", "POLY", "LINE", "CIRCLE", "ELLIPSE"):
-                    sym_info["prims"].append((tp, b))
-                elif tp == "PIN":
-                    sym_info["pins"][h.get("id", "")] = b
-                elif tp == "ATTR" and b.get("parentId"):
-                    sym_info["pinAttrs"][b["parentId"]][b.get("key", "")] = b
-            symbols[duuid] = sym_info
-        elif dt == "DEVICE" and duuid:
-            for h, b in recs:
-                if h.get("type") == "META":
-                    devices[duuid] = b.get("attributes", {}) or {}
-        elif dt in ("SCH_PAGE", "SCHEMATIC"):
-            sch_recs = recs
-            for h, b in recs:
-                if h.get("type") == "META" and b.get("title"):
-                    page_title = str(b["title"])
 
-    if not sch_recs and blocks:
-        sch_recs = blocks[-1][1]
+def _parse_footprint_recs(recs: list[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, Any]:
+    fp_pads = []
+    fp_xs, fp_ys = [], []
+    fp_title = ""
+    for h, b in recs:
+        tp = h.get("type")
+        if tp == "META":
+            fp_title = str(b.get("title", ""))
+        elif tp == "PAD":
+            dp = b.get("defaultPad") or {}
+            pw = float(dp.get("width") or 30.0)
+            ph = float(dp.get("height") or 30.0)
+            pcx, pcy = float(b.get("centerX", 0)), float(b.get("centerY", 0))
+            fp_xs.extend([pcx - pw * 0.5, pcx + pw * 0.5])
+            fp_ys.extend([pcy - ph * 0.5, pcy + ph * 0.5])
+            fp_pads.append({"num": str(b.get("num", "")), "cx": pcx, "cy": pcy, "w": pw, "h": ph, "lyr": int(b.get("layerId") or 1)})
+    return {
+        "title": fp_title,
+        "wMil": max(40.0, (max(fp_xs) - min(fp_xs)) if fp_xs else 80.0),
+        "hMil": max(40.0, (max(fp_ys) - min(fp_ys)) if fp_ys else 60.0),
+        "pads": fp_pads,
+    }
+
+
+def _build_sheet_from_recs(
+    symbols: dict[str, dict[str, Any]],
+    devices: dict[str, dict[str, Any]],
+    sch_recs: list[tuple[dict[str, Any], dict[str, Any]]],
+    sheet_idx: int = 1,
+    page_title: str = "P1",
+) -> dict[str, Any]:
+    for h, b in sch_recs:
+        if h.get("type") == "META" and b.get("title"):
+            page_title = str(b["title"])
+            break
 
     comps: dict[str, dict[str, Any]] = {}
     comp_attrs: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
@@ -423,47 +445,37 @@ def parse_esch2_file(esch_path: Path, sheet_idx: int = 1) -> dict[str, Any]:
     }
 
 
-def parse_epcb2_file(epcb_path: Path, sch_bom_map: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
-    sch_bom_map = sch_bom_map or {}
-    blocks = split_dochead_blocks(epcb_path.read_text(encoding="utf-8", errors="replace"))
-    fp_lib: dict[str, dict[str, Any]] = {}
-    dev_lib: dict[str, dict[str, Any]] = {}
-    pcb_recs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+def parse_esch2_file(esch_path: Path, sheet_idx: int = 1) -> dict[str, Any]:
+    blocks = split_dochead_blocks(esch_path.read_text(encoding="utf-8", errors="replace"))
+    symbols: dict[str, dict[str, Any]] = {}
+    devices: dict[str, dict[str, Any]] = {}
+    sch_recs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    page_title = esch_path.stem
 
     for dhead, recs in blocks:
         dt = dhead.get("docType")
         duuid = dhead.get("uuid", "")
-        if dt == "FOOTPRINT" and duuid:
-            fp_pads = []
-            fp_xs, fp_ys = [], []
-            fp_title = ""
-            for h, b in recs:
-                tp = h.get("type")
-                if tp == "META":
-                    fp_title = str(b.get("title", ""))
-                elif tp == "PAD":
-                    dp = b.get("defaultPad") or {}
-                    pw = float(dp.get("width") or 30.0)
-                    ph = float(dp.get("height") or 30.0)
-                    pcx, pcy = float(b.get("centerX", 0)), float(b.get("centerY", 0))
-                    fp_xs.extend([pcx - pw * 0.5, pcx + pw * 0.5])
-                    fp_ys.extend([pcy - ph * 0.5, pcy + ph * 0.5])
-                    fp_pads.append({"num": str(b.get("num", "")), "cx": pcx, "cy": pcy, "w": pw, "h": ph, "lyr": int(b.get("layerId") or 1)})
-            fp_lib[duuid] = {
-                "title": fp_title,
-                "wMil": max(40.0, (max(fp_xs) - min(fp_xs)) if fp_xs else 80.0),
-                "hMil": max(40.0, (max(fp_ys) - min(fp_ys)) if fp_ys else 60.0),
-                "pads": fp_pads,
-            }
+        if dt == "SYMBOL" and duuid:
+            symbols[duuid] = _parse_symbol_recs(duuid, recs)
         elif dt == "DEVICE" and duuid:
             for h, b in recs:
                 if h.get("type") == "META":
-                    dev_lib[duuid] = b.get("attributes", {}) or {}
-        elif dt == "PCB":
-            pcb_recs = recs
+                    devices[duuid] = b.get("attributes", {}) or {}
+        elif dt in ("SCH_PAGE", "SCHEMATIC"):
+            sch_recs = recs
 
-    if not pcb_recs and blocks:
-        pcb_recs = blocks[-1][1]
+    if not sch_recs and blocks:
+        sch_recs = blocks[-1][1]
+    return _build_sheet_from_recs(symbols, devices, sch_recs, sheet_idx=sheet_idx, page_title=page_title)
+
+
+def _build_pcb_from_recs(
+    fp_lib: dict[str, dict[str, Any]],
+    dev_lib: dict[str, dict[str, Any]],
+    pcb_recs: list[tuple[dict[str, Any], dict[str, Any]]],
+    sch_bom_map: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    sch_bom_map = sch_bom_map or {}
 
     all_x_mil, all_y_mil = [], []
     active_layers: list[dict[str, Any]] = []
@@ -610,16 +622,126 @@ def parse_epcb2_file(epcb_path: Path, sch_bom_map: dict[str, dict[str, Any]] | N
             }
         )
 
+    track_stride = max(1, len(tracks) // 2400) if len(tracks) > 2400 else 1
+    via_stride = max(1, len(vias) // 1600) if len(vias) > 1600 else 1
     return {
         "wMm": w_mm,
         "hMm": h_mm,
         "layerCount": len(active_layers),
         "layers": active_layers,
         "footprints": footprints,
-        "tracks": tracks[:1600],
-        "vias": vias[:1200],
+        "tracks": tracks[::track_stride][:2400],
+        "vias": vias[::via_stride][:1600],
         "compPadNets": dict(comp_pad_nets),
     }
+
+
+def parse_epcb2_file(epcb_path: Path, sch_bom_map: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    blocks = split_dochead_blocks(epcb_path.read_text(encoding="utf-8", errors="replace"))
+    fp_lib: dict[str, dict[str, Any]] = {}
+    dev_lib: dict[str, dict[str, Any]] = {}
+    pcb_recs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    for dhead, recs in blocks:
+        dt = dhead.get("docType")
+        duuid = dhead.get("uuid", "")
+        if dt == "FOOTPRINT" and duuid:
+            fp_lib[duuid] = _parse_footprint_recs(recs)
+        elif dt == "DEVICE" and duuid:
+            for h, b in recs:
+                if h.get("type") == "META":
+                    dev_lib[duuid] = b.get("attributes", {}) or {}
+        elif dt == "PCB":
+            pcb_recs = recs
+
+    if not pcb_recs and blocks:
+        pcb_recs = blocks[-1][1]
+    return _build_pcb_from_recs(fp_lib, dev_lib, pcb_recs, sch_bom_map)
+
+
+def parse_epru_file(epru_path: Path, project_meta: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, dict[str, Any]]]:
+    """Streaming single-pass parser for official JLCEDA Pro v4 unified `.epru` archive files."""
+    symbols: dict[str, dict[str, Any]] = {}
+    devices: dict[str, dict[str, Any]] = {}
+    fp_lib: dict[str, dict[str, Any]] = {}
+    sch_pages: list[tuple[str, list[tuple[dict[str, Any], dict[str, Any]]]]] = []
+    pcb_recs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    keep_types = {"SYMBOL", "DEVICE", "FOOTPRINT", "SCH_PAGE", "SCHEMATIC", "PCB"}
+    cur_dt = ""
+    cur_uuid = ""
+    cur_recs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    def flush_block():
+        if not cur_dt:
+            return
+        if cur_dt == "SYMBOL" and cur_uuid:
+            symbols[cur_uuid] = _parse_symbol_recs(cur_uuid, cur_recs)
+        elif cur_dt == "DEVICE" and cur_uuid:
+            for h, b in cur_recs:
+                if h.get("type") == "META":
+                    devices[cur_uuid] = b.get("attributes", {}) or {}
+                    break
+        elif cur_dt == "FOOTPRINT" and cur_uuid:
+            fp_lib[cur_uuid] = _parse_footprint_recs(cur_recs)
+        elif cur_dt in ("SCH_PAGE", "SCHEMATIC") and len(sch_pages) < 8:
+            sch_pages.append((cur_uuid or f"P{len(sch_pages) + 1}", cur_recs))
+        elif cur_dt == "PCB":
+            pcb_recs.extend(cur_recs)
+
+    with epru_path.open("r", encoding="utf-8", errors="replace") as fh:
+        for raw_line in fh:
+            if "||" not in raw_line:
+                continue
+            if '"DOCHEAD"' in raw_line[:80]:
+                flush_block()
+                cur_dt = ""
+                cur_uuid = ""
+                cur_recs = []
+                _, b_s = raw_line.split("||", 1)
+                b_clean = b_s.strip().rstrip("|")
+                if not b_clean:
+                    continue
+                try:
+                    dhead = json.loads(b_clean)
+                except Exception:
+                    continue
+                dt = str(dhead.get("docType") or "")
+                if dt in keep_types:
+                    cur_dt = dt
+                    cur_uuid = str(dhead.get("uuid") or "")
+                continue
+
+            if not cur_dt:
+                continue
+            if raw_line.endswith("|||\n") or raw_line.endswith("|||"):
+                continue
+            h_s, b_s = raw_line.split("||", 1)
+            b_clean = b_s.strip().rstrip("|")
+            if not b_clean:
+                continue
+            try:
+                h = json.loads(h_s)
+                b = json.loads(b_clean)
+                cur_recs.append((h, b))
+            except Exception:
+                continue
+    flush_block()
+
+    sheets: list[dict[str, Any]] = []
+    bom_by_des: dict[str, dict[str, Any]] = {}
+    for idx, (default_t, recs) in enumerate(sch_pages):
+        sh = _build_sheet_from_recs(symbols, devices, recs, sheet_idx=idx + 1, page_title=default_t)
+        sheets.append(sh)
+        for b in sh["bom"]:
+            bom_by_des[b["des"]] = b
+
+    pcb = _build_pcb_from_recs(fp_lib, devices, pcb_recs, bom_by_des) if pcb_recs else _synthesize_fallback_pcb(list(bom_by_des.values()))
+    if not bom_by_des:
+        for fp in pcb["footprints"]:
+            bom_by_des[fp["des"]] = {"des": fp["des"], "val": fp["val"], "mpn": fp["val"], "pkg": fp["pkg"], "lcsc": fp["lcsc"], "qty": 1}
+
+    return sheets, pcb, bom_by_des
 
 
 def synthesize_spice_from_project(sheets: list[dict[str, Any]], comp_pad_nets: dict[str, dict[str, str]] | None = None, title: str = "Imported JLC Project") -> str:
@@ -629,6 +751,7 @@ def synthesize_spice_from_project(sheets: list[dict[str, Any]], comp_pad_nets: d
     power_rails: set[str] = set()
     signal_nodes: list[str] = []
     emitted_des: set[str] = set()
+    passive_count = 0
 
     for sh in sheets:
         for pt in sh.get("parts", []):
@@ -648,37 +771,43 @@ def synthesize_spice_from_project(sheets: list[dict[str, Any]], comp_pad_nets: d
                 if nm.upper() in ("GND", "AGND", "PGND", "DGND", "0"):
                     nm = "0"
                 resolved_nets.append(nm)
-                if any(k in nm.upper() for k in ("VCC", "VDD", "+5V", "5V", "+3V3", "3V3", "3.3V", "VBUS", "VIN", "VBAT", "+12V")):
+                if any(k in nm.upper() for k in ("VCC", "VDD", "+5V", "5V", "+3V3", "3V3", "3.3V", "VBUS", "VIN", "VBAT", "+12V", "1V8", "1V2", "0V9")):
                     power_rails.add(nm)
                 elif nm != "0" and nm not in signal_nodes:
                     signal_nodes.append(nm)
 
             lead = des[0].upper()
+            touches_power = any(n in power_rails or n == "0" for n in resolved_nets[:2])
+            if lead in ("R", "C", "L") and (passive_count >= 40 or (len(sheets) > 2 and not touches_power)):
+                continue
+
             if lead == "R" and len(resolved_nets) >= 2:
                 rv = max(0.1, parse_eng(val_raw, 1000.0))
                 lines.append(f"{des} {resolved_nets[0]} {resolved_nets[1]} {rv:g}")
+                passive_count += 1
             elif lead == "C" and len(resolved_nets) >= 2:
                 cv = max(1e-12, parse_eng(val_raw, 100e-9))
                 if cv >= 0.5:
                     cv = 100e-9
                 lines.append(f"{des} {resolved_nets[0]} {resolved_nets[1]} {cv:g} ESR=0.03")
+                passive_count += 1
             elif lead == "L" and len(resolved_nets) >= 2:
                 lv = max(1e-9, parse_eng(val_raw, 10e-6))
                 if lv >= 1.0:
                     lv = 10e-6
                 lines.append(f"{des} {resolved_nets[0]} {resolved_nets[1]} {lv:g} DCR=0.045")
-            elif (des.upper().startswith("LED") or lead == "D") and len(resolved_nets) >= 2:
+                passive_count += 1
+            elif (des.upper().startswith("LED") or lead == "D") and len(resolved_nets) >= 2 and passive_count < 45:
                 mdl = "LED_WARM" if "LED" in des.upper() else "1N4148"
                 lines.append(f"D_{des} {resolved_nets[0]} {resolved_nets[1]} {mdl}")
+                passive_count += 1
             elif lead == "U":
                 u_val = val_raw.upper()
                 if ("1117" in u_val or "6206" in u_val or "6211" in u_val) and len(resolved_nets) >= 3:
-                    # Common SOT-223 / SOT-23 LDO pinout: GND=1, VOUT=2, VIN=3 -> reorder to vin gnd vout
                     vin_c = next((n for n in resolved_nets if any(k in n.upper() for k in ("5V", "VBUS", "VIN", "12V", "VBAT"))), resolved_nets[-1])
                     vout_c = next((n for n in resolved_nets if any(k in n.upper() for k in ("3V3", "3.3", "VOUT", "VCC"))), resolved_nets[1])
                     lines.append(f"X_{des} {vin_c} 0 {vout_c} LDO VREG=3.3 VDO=1.1")
                 else:
-                    # Represent active digital/MCU IC as realistic quiescent load between primary rail and GND
                     rail = next((n for n in resolved_nets if n in power_rails), next(iter(power_rails), "VCC"))
                     power_rails.add(rail)
                     lines.append(f"R_LOAD_{des} {rail} 0 110")
@@ -691,17 +820,16 @@ def synthesize_spice_from_project(sheets: list[dict[str, Any]], comp_pad_nets: d
             lines.append("R_DEMO VCC VOUT 1k")
             lines.append("C_DEMO VOUT 0 100n")
 
-    for idx_r, rail in enumerate(sorted(power_rails)):
+    for idx_r, rail in enumerate(sorted(power_rails)[:8]):
         ru = rail.upper()
-        v_nom = 12.0 if "12" in ru else (5.0 if ("5V" in ru or "VBUS" in ru) else (3.7 if "BAT" in ru else 3.3))
+        v_nom = 12.0 if "12" in ru else (5.0 if ("5V" in ru or "VBUS" in ru) else (3.7 if "BAT" in ru else (1.8 if "1V8" in ru else (1.2 if "1V2" in ru else 3.3))))
         if idx_r == 0:
-            # Inject realistic startup step + 50mV ripple AC=1 for frequency analysis!
             lines.append(f"V_{idx_r + 1} {rail} 0 DC {v_nom} AC 1 PULSE(0 {v_nom} 20u 40u 40u 10m 20m)")
         else:
             lines.append(f"V_{idx_r + 1} {rail} 0 DC {v_nom}")
 
-    lines.append(".TRAN 10u 2.5m")
-    lines.append(".AC DEC 30 10 10Meg")
+    lines.append(".TRAN 15u 2.5m")
+    lines.append(".AC DEC 25 10 10Meg")
     return "\n".join(lines)
 
 
@@ -762,16 +890,19 @@ def ingest_jlceda_path(target_path: Path) -> dict[str, Any]:
         }
 
     if p.is_file() and p.suffix.lower() in (".cir", ".sp", ".spice", ".net", ".txt"):
+        from engine.schematic_synth import synthesize_schematic_from_spice
+
         txt = p.read_text(encoding="utf-8", errors="replace")
         deck = parse_spice_netlist(txt)
-        bom = [{"des": el.name, "val": f"{el.value:g}", "mpn": el.model or el.kind, "pkg": "SPICE", "lcsc": "", "qty": 1} for el in deck.elements if not el.name.startswith(("R_ESR_", "R_SER_"))]
+        sh = synthesize_schematic_from_spice(txt, deck.title or p.stem)
+        bom = sh["bom"] or [{"des": el.name, "val": f"{el.value:g}", "mpn": el.model or el.kind, "pkg": "SPICE", "lcsc": "", "qty": 1} for el in deck.elements if not el.name.startswith(("R_ESR_", "R_SER_"))]
         return {
             "id": f"imp-{re.sub(r'[^a-zA-Z0-9_-]', '-', p.stem.lower())}",
             "name": deck.title or p.stem,
             "subtitle": f"标准 SPICE 网表 ({len(bom)} 元件)",
             "category": "SPICE 网表导入",
             "sourceType": "SPICE",
-            "sheets": [],
+            "sheets": [sh],
             "bom": bom,
             "pcb": _synthesize_fallback_pcb(bom),
             "spiceNetlist": txt,
@@ -784,33 +915,48 @@ def ingest_jlceda_path(target_path: Path) -> dict[str, Any]:
 
 def _ingest_extracted_dir(root_dir: Path, default_name: str) -> dict[str, Any]:
     eprj_files = sorted(root_dir.rglob("*.eprj3"))
+    proj2_files = sorted(root_dir.rglob("project2.json"))
+    epru_files = sorted(root_dir.rglob("*.epru"))
     esch_files = sorted(root_dir.rglob("*.esch2"))
     epcb_files = sorted(root_dir.rglob("*.epcb2"))
     cir_files = sorted(list(root_dir.rglob("*.cir")) + list(root_dir.rglob("*.sp")))
 
     proj_name = default_name
     proj_desc = ""
+    if proj2_files:
+        try:
+            meta2 = json.loads(proj2_files[0].read_text(encoding="utf-8", errors="replace"))
+            proj_name = str(meta2.get("title") or default_name)
+            proj_desc = str(meta2.get("description") or "")
+        except Exception:
+            pass
     if eprj_files:
         try:
             meta = json.loads(eprj_files[0].read_text(encoding="utf-8", errors="replace"))
-            proj_name = str(meta.get("name") or default_name)
-            proj_desc = str(meta.get("content") or "")
+            proj_name = str(meta.get("name") or proj_name)
+            proj_desc = str(meta.get("content") or proj_desc)
         except Exception:
             pass
 
-    sheets = [parse_esch2_file(ef, i + 1) for i, ef in enumerate(esch_files[:8])]
     bom_by_des: dict[str, dict[str, Any]] = {}
-    for sh in sheets:
-        for b in sh["bom"]:
-            bom_by_des[b["des"]] = b
+    if esch_files or epcb_files:
+        sheets = [parse_esch2_file(ef, i + 1) for i, ef in enumerate(esch_files[:8])]
+        for sh in sheets:
+            for b in sh["bom"]:
+                bom_by_des[b["des"]] = b
 
-    if epcb_files:
-        pcb = parse_epcb2_file(epcb_files[0], bom_by_des)
-        if not bom_by_des:
-            for fp in pcb["footprints"]:
-                bom_by_des[fp["des"]] = {"des": fp["des"], "val": fp["val"], "mpn": fp["val"], "pkg": fp["pkg"], "lcsc": fp["lcsc"], "qty": 1}
+        if epcb_files:
+            pcb = parse_epcb2_file(epcb_files[0], bom_by_des)
+            if not bom_by_des:
+                for fp in pcb["footprints"]:
+                    bom_by_des[fp["des"]] = {"des": fp["des"], "val": fp["val"], "mpn": fp["val"], "pkg": fp["pkg"], "lcsc": fp["lcsc"], "qty": 1}
+        else:
+            pcb = _synthesize_fallback_pcb(list(bom_by_des.values()))
+    elif epru_files:
+        sheets, pcb, bom_by_des = parse_epru_file(epru_files[0])
     else:
-        pcb = _synthesize_fallback_pcb(list(bom_by_des.values()))
+        sheets = []
+        pcb = _synthesize_fallback_pcb([])
 
     if cir_files:
         spice_txt = cir_files[0].read_text(encoding="utf-8", errors="replace")

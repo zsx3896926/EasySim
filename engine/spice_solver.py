@@ -420,7 +420,21 @@ class MnaCircuitSolver:
         self.node_map: dict[str, int] = {}
         self.idx_to_node: list[str] = []
         self.vbranch_elems: list[Element] = []
+        self.has_nonlinear: bool = False
+        self.dim: int = 0
+        self.n_nodes: int = 0
+        self.G_base: np.ndarray = np.zeros((0, 0), dtype=np.float64)
+        self.esr_mask: np.ndarray = np.zeros(0, dtype=bool)
+        self._elem_nidx: list[tuple[int, ...]] = []
+        self._elem_vb_row: list[int] = []
         self._index_circuit()
+
+    def _ni(self, node: str) -> int:
+        if node == "__VCC_VIRTUAL":
+            return -2
+        if node == "__VEE_VIRTUAL":
+            return -3
+        return self.node_map.get(node, -1)
 
     def _index_circuit(self):
         nodes_seen: list[str] = []
@@ -435,9 +449,84 @@ class MnaCircuitSolver:
         self.idx_to_node = nodes_seen
         self.node_map = {n: i for i, n in enumerate(nodes_seen)}
         self.vbranch_elems = [el for el in self.deck.elements if el.kind in ("V", "L", "E")]
+        self.n_nodes = len(nodes_seen)
+        self.dim = self.n_nodes + len(self.vbranch_elems)
+        self.esr_mask = np.array([n.startswith("__esr_") for n in nodes_seen], dtype=bool)
+        self.has_nonlinear = any(
+            el.kind in ("D", "M", "Q", "X_OPAMP", "X_NE555", "X_BUCK", "X_LDO")
+            for el in self.deck.elements
+        )
+        self.has_smooth_nonlinear = any(
+            el.kind in ("D", "M", "Q", "X_OPAMP", "X_LDO")
+            for el in self.deck.elements
+        )
+        self.has_buck = any(el.kind == "X_BUCK" for el in self.deck.elements)
+        self._elem_nidx = [tuple(self._ni(n) for n in el.nodes) for el in self.deck.elements]
+        vb_cursor = self.n_nodes
+        vb_rows: list[int] = []
+        for el in self.deck.elements:
+            if el.kind in ("V", "L", "E"):
+                vb_rows.append(vb_cursor)
+                vb_cursor += 1
+            else:
+                vb_rows.append(-1)
+        self._elem_vb_row = vb_rows
+        self._rebuild_base()
 
-    def _ni(self, node: str) -> int:
-        return self.node_map.get(node, -1)
+    def _rebuild_base(self):
+        """Pre-assembles time-invariant linear conductance and incidence stamps into G_base."""
+        dim = self.dim
+        G = np.zeros((dim, dim), dtype=np.float64)
+        for el, nidx, row in zip(self.deck.elements, self._elem_nidx, self._elem_vb_row):
+            k = el.kind
+            if k == "R":
+                g = 1.0 / max(1e-5, el.value)
+                i1, i2 = nidx[0], nidx[1]
+                if i1 >= 0:
+                    G[i1, i1] += g
+                if i2 >= 0:
+                    G[i2, i2] += g
+                if i1 >= 0 and i2 >= 0:
+                    G[i1, i2] -= g
+                    G[i2, i1] -= g
+            elif k == "G":
+                self._stamp_vccs_idx(G, nidx[0], nidx[1], nidx[2], nidx[3], el.value)
+            elif k in ("V", "L"):
+                i1, i2 = nidx[0], nidx[1]
+                if i1 >= 0:
+                    G[i1, row] += 1.0
+                    G[row, i1] += 1.0
+                if i2 >= 0:
+                    G[i2, row] -= 1.0
+                    G[row, i2] -= 1.0
+            elif k == "E":
+                op, on, cp, cn = nidx[0], nidx[1], nidx[2], nidx[3]
+                if op >= 0:
+                    G[op, row] += 1.0
+                    G[row, op] += 1.0
+                if on >= 0:
+                    G[on, row] -= 1.0
+                    G[row, on] -= 1.0
+                if cp >= 0:
+                    G[row, cp] -= el.value
+                if cn >= 0:
+                    G[row, cn] += el.value
+        self.G_base = G
+        # Pre-bake default gmin=1e-12 into G_base_default so TRAN/OP avoid per-iteration diagonal fancy indexing
+        self.G_base_default = G.copy()
+        for idx_n in range(self.n_nodes):
+            self.G_base_default[idx_n, idx_n] += 1e-9 if self.esr_mask[idx_n] else 1e-12
+        self._diag_idx = np.arange(self.n_nodes)
+
+    @staticmethod
+    def _v_idx(x: np.ndarray, idx: int) -> float:
+        if idx >= 0:
+            return float(x[idx])
+        if idx == -2:
+            return 15.0
+        if idx == -3:
+            return -15.0
+        return 0.0
 
     def _v(self, x: np.ndarray, node: str) -> float:
         if node == "0":
@@ -449,8 +538,8 @@ class MnaCircuitSolver:
         idx = self.node_map.get(node, -1)
         return float(x[idx]) if idx >= 0 else 0.0
 
-    def _stamp_conductance(self, G: np.ndarray, n1: str, n2: str, g: float):
-        i1, i2 = self._ni(n1), self._ni(n2)
+    @staticmethod
+    def _stamp_g_idx(G: np.ndarray, i1: int, i2: int, g: float):
         if i1 >= 0:
             G[i1, i1] += g
         if i2 >= 0:
@@ -459,18 +548,15 @@ class MnaCircuitSolver:
             G[i1, i2] -= g
             G[i2, i1] -= g
 
-    def _stamp_current(self, rhs: np.ndarray, n_from: str, n_to: str, cur: float):
-        """Current flowing from n_from -> n_to (leaves n_from, enters n_to)."""
-        i_from, i_to = self._ni(n_from), self._ni(n_to)
+    @staticmethod
+    def _stamp_i_idx(rhs: np.ndarray, i_from: int, i_to: int, cur: float):
         if i_from >= 0:
             rhs[i_from] -= cur
         if i_to >= 0:
             rhs[i_to] += cur
 
-    def _stamp_vccs(self, G: np.ndarray, n_out_pos: str, n_out_neg: str, n_ctrl_pos: str, n_ctrl_neg: str, gm: float):
-        """Current gm*(V(ctrl+) - V(ctrl-)) flows from n_out_pos to n_out_neg."""
-        op, on = self._ni(n_out_pos), self._ni(n_out_neg)
-        cp, cn = self._ni(n_ctrl_pos), self._ni(n_ctrl_neg)
+    @staticmethod
+    def _stamp_vccs_idx(G: np.ndarray, op: int, on: int, cp: int, cn: int, gm: float):
         if op >= 0 and cp >= 0:
             G[op, cp] += gm
         if op >= 0 and cn >= 0:
@@ -479,6 +565,17 @@ class MnaCircuitSolver:
             G[on, cp] -= gm
         if on >= 0 and cn >= 0:
             G[on, cn] += gm
+
+    def _stamp_conductance(self, G: np.ndarray, n1: str, n2: str, g: float):
+        self._stamp_g_idx(G, self._ni(n1), self._ni(n2), g)
+
+    def _stamp_current(self, rhs: np.ndarray, n_from: str, n_to: str, cur: float):
+        """Current flowing from n_from -> n_to (leaves n_from, enters n_to)."""
+        self._stamp_i_idx(rhs, self._ni(n_from), self._ni(n_to), cur)
+
+    def _stamp_vccs(self, G: np.ndarray, n_out_pos: str, n_out_neg: str, n_ctrl_pos: str, n_ctrl_neg: str, gm: float):
+        """Current gm*(V(ctrl+) - V(ctrl-)) flows from n_out_pos to n_out_neg."""
+        self._stamp_vccs_idx(G, self._ni(n_out_pos), self._ni(n_out_neg), self._ni(n_ctrl_pos), self._ni(n_ctrl_neg), gm)
 
     def _eval_diode(self, vd_new: float, vd_old: float, m: dict[str, Any]) -> tuple[float, float, float]:
         is_c = float(m.get("IS", 1e-14))
@@ -556,15 +653,14 @@ class MnaCircuitSolver:
         dc_scale: float = 1.0,
         gmin: float = 1e-12,
     ) -> tuple[np.ndarray, bool, int]:
-        n_nodes = len(self.idx_to_node)
-        n_vb = len(self.vbranch_elems)
-        dim = n_nodes + n_vb
+        n_nodes = self.n_nodes
+        dim = self.dim
         if dim == 0:
             return np.zeros(0), True, 0
 
         x = x_init.copy()
         converged = False
-        max_iter = 75 if dt is None else 35
+        max_iter = 1 if not self.has_nonlinear else (75 if dt is None else 35)
 
         # Update discrete-time latch / PWM states before NR inner iterations for stability
         sw_states: dict[str, tuple[float, float]] = {}
@@ -624,28 +720,34 @@ class MnaCircuitSolver:
                     # Averaged switch equivalent: V_sw = duty * V_vin with effective Ron
                     sw_states[el.name] = (-duty, ron_hs * duty + ron_ls * (1.0 - duty))
 
+        is_default_gmin = gmin == 1e-12
+        if not is_default_gmin:
+            diag_gmin = np.full(n_nodes, gmin, dtype=np.float64)
+            if np.any(self.esr_mask):
+                diag_gmin[self.esr_mask] = 1e-9
+            diag_idx = self._diag_idx
+
+        # Check if any X_BUCK is in averaged nonlinear mode for this step
+        step_nonlinear = self.has_smooth_nonlinear or any(v[0] < 0 for v in sw_states.values())
+        if not step_nonlinear:
+            max_iter = 1
+
         for it in range(max_iter):
-            G = np.zeros((dim, dim), dtype=np.float64)
+            if is_default_gmin:
+                G = self.G_base_default.copy()
+            else:
+                G = self.G_base.copy()
+                G[diag_idx, diag_idx] += diag_gmin
             rhs = np.zeros(dim, dtype=np.float64)
 
-            # Diagonal Gmin to guarantee non-singular matrix on floating capacitor islands
-            for idx_n, nd_name in enumerate(self.idx_to_node):
-                G[idx_n, idx_n] += 1e-9 if nd_name.startswith("__esr_") else gmin
-
-            vb_cursor = n_nodes
-
-            for el in self.deck.elements:
+            for el, nidx, row in zip(self.deck.elements, self._elem_nidx, self._elem_vb_row):
                 k = el.kind
-                if k == "R":
-                    r_val = max(1e-5, el.value)
-                    self._stamp_conductance(G, el.nodes[0], el.nodes[1], 1.0 / r_val)
+                if k in ("R", "G", "E"):
+                    continue
 
                 elif k == "I":
                     cur = (el.source.dc * dc_scale) if dt is None else el.source.eval_time(t)
-                    self._stamp_current(rhs, el.nodes[0], el.nodes[1], cur)
-
-                elif k == "G":
-                    self._stamp_vccs(G, el.nodes[0], el.nodes[1], el.nodes[2], el.nodes[3], el.value)
+                    self._stamp_i_idx(rhs, nidx[0], nidx[1], cur)
 
                 elif k == "C":
                     if dt is not None and dt > 0:
@@ -657,53 +759,16 @@ class MnaCircuitSolver:
                         else:
                             g_eq = 2.0 * c_val / dt
                             i_eq = -g_eq * v_prev - i_prev
-                        self._stamp_conductance(G, el.nodes[0], el.nodes[1], g_eq)
-                        self._stamp_current(rhs, el.nodes[0], el.nodes[1], i_eq)
-                    elif "IC" in el.params and dt is None:
-                        # Weak IC pull if requested
-                        pass
+                        self._stamp_g_idx(G, nidx[0], nidx[1], g_eq)
+                        self._stamp_i_idx(rhs, nidx[0], nidx[1], i_eq)
 
                 elif k == "V":
-                    row = vb_cursor
-                    vb_cursor += 1
-                    i1, i2 = self._ni(el.nodes[0]), self._ni(el.nodes[1])
-                    if i1 >= 0:
-                        G[i1, row] += 1.0
-                        G[row, i1] += 1.0
-                    if i2 >= 0:
-                        G[i2, row] -= 1.0
-                        G[row, i2] -= 1.0
                     v_src = (el.source.dc * dc_scale) if dt is None else el.source.eval_time(t)
                     rhs[row] += v_src
 
-                elif k == "E":
-                    row = vb_cursor
-                    vb_cursor += 1
-                    op, on, cp, cn = (self._ni(n) for n in el.nodes[:4])
-                    if op >= 0:
-                        G[op, row] += 1.0
-                        G[row, op] += 1.0
-                    if on >= 0:
-                        G[on, row] -= 1.0
-                        G[row, on] -= 1.0
-                    if cp >= 0:
-                        G[row, cp] -= el.value
-                    if cn >= 0:
-                        G[row, cn] += el.value
-
                 elif k == "L":
-                    row = vb_cursor
-                    vb_cursor += 1
-                    i1, i2 = self._ni(el.nodes[0]), self._ni(el.nodes[1])
-                    if i1 >= 0:
-                        G[i1, row] += 1.0
-                        G[row, i1] += 1.0
-                    if i2 >= 0:
-                        G[i2, row] -= 1.0
-                        G[row, i2] -= 1.0
                     r_dcr = max(1e-4, float(el.params.get("DCR", 0.025)))
                     if dt is None:
-                        # DC steady-state: V(n1) - V(n2) - R_dcr * I_L = 0
                         G[row, row] -= r_dcr
                     else:
                         l_val = max(1e-12, el.value)
@@ -718,168 +783,157 @@ class MnaCircuitSolver:
                         rhs[row] += v_hist
 
                 elif k == "D":
-                    na, nk = el.nodes[0], el.nodes[1]
-                    vd_cur = self._v(x, na) - self._v(x, nk)
+                    i_a, i_k = nidx[0], nidx[1]
+                    vd_cur = self._v_idx(x, i_a) - self._v_idx(x, i_k)
                     vd_prev = vd_cur if it > 0 else min(0.65, vd_cur)
                     m = self.deck.models.get(el.model, DEFAULT_MODELS["1N4148"])
                     _, g_d, i_eq = self._eval_diode(vd_cur, vd_prev, m)
-                    self._stamp_conductance(G, na, nk, g_d)
-                    self._stamp_current(rhs, na, nk, i_eq)
+                    self._stamp_g_idx(G, i_a, i_k, g_d)
+                    self._stamp_i_idx(rhs, i_a, i_k, i_eq)
 
                 elif k == "M":
-                    nd, ng, ns = el.nodes[0], el.nodes[1], el.nodes[2]
-                    vgs = self._v(x, ng) - self._v(x, ns)
-                    vds = self._v(x, nd) - self._v(x, ns)
+                    i_d, i_g, i_s = nidx[0], nidx[1], nidx[2]
+                    vgs = self._v_idx(x, i_g) - self._v_idx(x, i_s)
+                    vds = self._v_idx(x, i_d) - self._v_idx(x, i_s)
                     m = self.deck.models.get(el.model, DEFAULT_MODELS["AO3400A"])
                     _, gm, gds, i_eq = self._eval_mosfet(vgs, vds, m)
-                    self._stamp_conductance(G, nd, ns, gds)
-                    self._stamp_vccs(G, nd, ns, ng, ns, gm)
-                    self._stamp_current(rhs, nd, ns, i_eq)
+                    self._stamp_g_idx(G, i_d, i_s, gds)
+                    self._stamp_vccs_idx(G, i_d, i_s, i_g, i_s, gm)
+                    self._stamp_i_idx(rhs, i_d, i_s, i_eq)
 
                 elif k == "Q":
-                    nc, nb, ne = el.nodes[0], el.nodes[1], el.nodes[2]
+                    i_c, i_b, i_e = nidx[0], nidx[1], nidx[2]
                     m = self.deck.models.get(el.model, DEFAULT_MODELS["2N3904"])
                     is_pnp = str(m.get("type", "NPN")).upper() == "PNP"
                     sg = -1.0 if is_pnp else 1.0
                     bf = float(m.get("BF", 180.0))
                     br = float(m.get("BR", 4.0))
-                    vbe = sg * (self._v(x, nb) - self._v(x, ne))
-                    vbc = sg * (self._v(x, nb) - self._v(x, nc))
+                    vbe = sg * (self._v_idx(x, i_b) - self._v_idx(x, i_e))
+                    vbc = sg * (self._v_idx(x, i_b) - self._v_idx(x, i_c))
                     i_f, g_f, _ = self._eval_diode(vbe, min(0.7, vbe), m)
                     i_r, g_r, _ = self._eval_diode(vbc, min(0.5, vbc), m)
-                    # Ebers-Moll Collector/Base/Emitter currents
                     ic = sg * (i_f - i_r - i_r / br)
                     ib = sg * (i_f / bf + i_r / br)
-                    # Stamp linearized conductances
                     g_pi = g_f / bf + 1e-12
                     g_mu = g_r / br + 1e-12
                     gm_f = g_f
                     gm_r = g_r
-                    self._stamp_conductance(G, nb, ne, g_pi)
-                    self._stamp_conductance(G, nb, nc, g_mu)
-                    self._stamp_vccs(G, nc, ne, nb, ne, gm_f)
-                    self._stamp_vccs(G, ne, nc, nb, nc, gm_r)
-                    v_be_raw = self._v(x, nb) - self._v(x, ne)
-                    v_bc_raw = self._v(x, nb) - self._v(x, nc)
+                    self._stamp_g_idx(G, i_b, i_e, g_pi)
+                    self._stamp_g_idx(G, i_b, i_c, g_mu)
+                    self._stamp_vccs_idx(G, i_c, i_e, i_b, i_e, gm_f)
+                    self._stamp_vccs_idx(G, i_e, i_c, i_b, i_c, gm_r)
+                    v_be_raw = self._v_idx(x, i_b) - self._v_idx(x, i_e)
+                    v_bc_raw = self._v_idx(x, i_b) - self._v_idx(x, i_c)
                     ib_lin = g_pi * v_be_raw + g_mu * v_bc_raw
                     ic_lin = gm_f * v_be_raw - (gm_r + g_mu) * v_bc_raw
-                    self._stamp_current(rhs, "0", nb, -(ib - ib_lin))
-                    self._stamp_current(rhs, "0", nc, -(ic - ic_lin))
-                    self._stamp_current(rhs, "0", ne, (ib - ib_lin) + (ic - ic_lin))
+                    self._stamp_i_idx(rhs, -1, i_b, -(ib - ib_lin))
+                    self._stamp_i_idx(rhs, -1, i_c, -(ic - ic_lin))
+                    self._stamp_i_idx(rhs, -1, i_e, (ib - ib_lin) + (ic - ic_lin))
 
                 elif k == "X_OPAMP":
-                    pole_n, vcc_n, vee_n, out_n = el.nodes[:4]
-                    vp = self._v(x, pole_n)
-                    v_hi = self._v(x, vcc_n) - 0.04
-                    v_lo = self._v(x, vee_n) + 0.04
+                    i_pole, i_vcc, i_vee, i_out = nidx[0], nidx[1], nidx[2], nidx[3]
+                    vp = self._v_idx(x, i_pole)
+                    v_hi = self._v_idx(x, i_vcc) - 0.04
+                    v_lo = self._v_idx(x, i_vee) + 0.04
                     if v_hi <= v_lo:
                         v_hi, v_lo = 5.0, 0.0
                     v_mid = 0.5 * (v_hi + v_lo)
                     half = max(0.1, 0.5 * (v_hi - v_lo))
                     rout = max(1.0, float(el.params.get("ROUT", 35.0)))
                     g_out = 1.0 / rout
-                    # Smooth rail saturation: V_target(vp) = v_mid + half * tanh((vp - v_mid) / half)
                     u_arg = max(-15.0, min(15.0, (vp - v_mid) / half))
                     th = math.tanh(u_arg)
                     v_targ = v_mid + half * th
                     dv_dvp = max(1e-5, 1.0 - th * th)
-                    self._stamp_conductance(G, out_n, "0", g_out)
-                    # Norton output current entering out_n: g_out * v_targ = g_out * (v_targ_0 + dv_dvp * (vp - vp_0))
-                    # VCCS from '0' -> out_n has gm = -g_out * dv_dvp because _stamp_vccs sends gm*(Vcp-Vcn) from op->on
-                    self._stamp_vccs(G, "0", out_n, pole_n, "0", g_out * dv_dvp)
-                    self._stamp_current(rhs, "0", out_n, g_out * (v_targ - dv_dvp * vp))
+                    self._stamp_g_idx(G, i_out, -1, g_out)
+                    self._stamp_vccs_idx(G, -1, i_out, i_pole, -1, g_out * dv_dvp)
+                    self._stamp_i_idx(rhs, -1, i_out, g_out * (v_targ - dv_dvp * vp))
 
                 elif k == "X_NE555":
-                    gnd_n, _, out_n, _, ctrl_n, _, disch_n, vcc_n = el.nodes[:8]
-                    v_gnd = self._v(x, gnd_n)
-                    v_vcc = max(v_gnd + 2.0, self._v(x, vcc_n))
+                    i_gnd, _, i_out, _, i_ctrl, _, i_disch, i_vcc = nidx[:8]
                     q_hi = ne555_out_high.get(el.name, True)
-                    # Internal 5k-5k-5k divider on CTRL node + 3mA supply current
-                    self._stamp_conductance(G, vcc_n, ctrl_n, 1.0 / 5000.0)
-                    self._stamp_conductance(G, ctrl_n, gnd_n, 1.0 / 10000.0)
-                    self._stamp_conductance(G, vcc_n, gnd_n, 1.0 / 1800.0)
-                    # Output push-pull stage (Rout = 28 Ohm)
+                    self._stamp_g_idx(G, i_vcc, i_ctrl, 1.0 / 5000.0)
+                    self._stamp_g_idx(G, i_ctrl, i_gnd, 1.0 / 10000.0)
+                    self._stamp_g_idx(G, i_vcc, i_gnd, 1.0 / 1800.0)
                     g_out = 1.0 / 28.0
                     if q_hi:
-                        self._stamp_conductance(G, vcc_n, out_n, g_out)
-                        self._stamp_conductance(G, disch_n, gnd_n, 1e-7)
+                        self._stamp_g_idx(G, i_vcc, i_out, g_out)
+                        self._stamp_g_idx(G, i_disch, i_gnd, 1e-7)
                     else:
-                        self._stamp_conductance(G, out_n, gnd_n, g_out)
-                        self._stamp_conductance(G, disch_n, gnd_n, 1.0 / 14.0)
+                        self._stamp_g_idx(G, i_out, i_gnd, g_out)
+                        self._stamp_g_idx(G, i_disch, i_gnd, 1.0 / 14.0)
 
                 elif k == "X_BUCK":
-                    vin_n, sw_n, gnd_n, fb_n = el.nodes[:4]
+                    i_vin, i_sw, i_gnd, i_fb = nidx[:4]
                     iq = float(el.params.get("IQ", 2.5e-3))
-                    self._stamp_current(rhs, vin_n, gnd_n, iq * dc_scale)
+                    self._stamp_i_idx(rhs, i_vin, i_gnd, iq * dc_scale)
                     g_hs, g_ls = sw_states.get(el.name, (-0.42, 0.08))
                     if g_hs < 0:
-                        # Exact linearized closed-loop averaged Buck stamp with high PI/DC error gain
                         vref = float(el.params.get("VREF", 0.8)) * dc_scale
                         d_max = min(0.95, float(el.params.get("DUTY_MAX", 0.92)))
                         ron_hs = max(0.01, float(el.params.get("RON_HS", 0.085)))
                         ron_ls = max(0.01, float(el.params.get("RON_LS", 0.045)))
-                        v_vin = max(0.5, self._v(x, vin_n) - self._v(x, gnd_n))
-                        v_fb = self._v(x, fb_n) - self._v(x, gnd_n)
+                        v_vin = max(0.5, self._v_idx(x, i_vin) - self._v_idx(x, i_gnd))
+                        v_fb = self._v_idx(x, i_fb) - self._v_idx(x, i_gnd)
                         th_b = math.tanh(max(-12.0, min(12.0, 22.0 * (vref - v_fb))))
                         duty = max(0.02, min(d_max, 0.44 + 0.46 * th_b))
                         dd_dvfb = -0.46 * 22.0 * max(1e-4, 1.0 - th_b * th_b)
                         r_eff = ron_hs * duty + ron_ls * (1.0 - duty)
                         g_eff = 1.0 / max(0.01, r_eff)
-                        # I_into_sw = g_eff * (duty * v_vin - v_sw)
-                        self._stamp_conductance(G, sw_n, gnd_n, g_eff)
-                        self._stamp_vccs(G, gnd_n, sw_n, vin_n, gnd_n, g_eff * duty)
+                        self._stamp_g_idx(G, i_sw, i_gnd, g_eff)
+                        self._stamp_vccs_idx(G, i_gnd, i_sw, i_vin, i_gnd, g_eff * duty)
                         if dd_dvfb != 0.0:
                             gm_fb = g_eff * v_vin * dd_dvfb
-                            self._stamp_vccs(G, gnd_n, sw_n, fb_n, gnd_n, gm_fb)
-                            self._stamp_current(rhs, gnd_n, sw_n, -gm_fb * v_fb)
+                            self._stamp_vccs_idx(G, i_gnd, i_sw, i_fb, i_gnd, gm_fb)
+                            self._stamp_i_idx(rhs, i_gnd, i_sw, -gm_fb * v_fb)
                     else:
-                        self._stamp_conductance(G, vin_n, sw_n, g_hs)
-                        self._stamp_conductance(G, sw_n, gnd_n, g_ls)
+                        self._stamp_g_idx(G, i_vin, i_sw, g_hs)
+                        self._stamp_g_idx(G, i_sw, i_gnd, g_ls)
 
                 elif k == "X_LDO":
-                    vin_n, gnd_n, vout_n = el.nodes[:3]
+                    i_vin, i_gnd, i_vout = nidx[:3]
                     vreg = float(el.params.get("VREG", 3.3)) * dc_scale
                     vdo = float(el.params.get("VDO", 1.1))
                     iq = float(el.params.get("IQ", 4.5e-3)) * dc_scale
                     rout = max(0.015, float(el.params.get("ROUT", 0.045)))
-                    v_in = self._v(x, vin_n) - self._v(x, gnd_n)
+                    v_in = self._v_idx(x, i_vin) - self._v_idx(x, i_gnd)
                     v_avail = max(0.0, v_in - vdo)
-                    # Smooth minimum between vreg and v_avail
                     k_sm = 18.0
                     if abs(v_avail - vreg) > 1.2:
                         v_t = min(vreg, v_avail)
                         dv_dvin = 1.0 if v_avail < vreg and v_in > vdo else 0.0
                     else:
-                        # Softmin
                         ea = math.exp(-k_sm * (v_avail - min(vreg, v_avail)))
                         er = math.exp(-k_sm * (vreg - min(vreg, v_avail)))
-                        v_t = min(vreg, v_avail) - math.log(ea + er) / k_sm + math.log(2.0) / k_sm * 0.0
-                        v_t = min(vreg, max(0.0, v_t))
+                        v_t = min(vreg, max(0.0, min(vreg, v_avail) - math.log(ea + er) / k_sm))
                         dv_dvin = ea / (ea + er) if v_in > vdo else 0.0
-                    # Pass current is drawn from vin_n into vout_n!
-                    v_out = self._v(x, vout_n) - self._v(x, gnd_n)
+                    v_out = self._v_idx(x, i_vout) - self._v_idx(x, i_gnd)
                     g_p = 1.0 / rout
                     i_pass = max(0.0, g_p * (v_t - v_out))
                     if v_t >= v_out - 0.05:
-                        self._stamp_conductance(G, vout_n, gnd_n, g_p)
-                        self._stamp_vccs(G, gnd_n, vout_n, vin_n, gnd_n, g_p * dv_dvin)
-                        self._stamp_current(rhs, gnd_n, vout_n, g_p * (v_t - dv_dvin * v_in))
-                        # Draw equivalent load current from VIN so VIN current & LDO thermal power are 100% conserved!
-                        self._stamp_current(rhs, vin_n, gnd_n, i_pass + iq)
+                        self._stamp_g_idx(G, i_vout, i_gnd, g_p)
+                        self._stamp_vccs_idx(G, i_gnd, i_vout, i_vin, i_gnd, g_p * dv_dvin)
+                        self._stamp_i_idx(rhs, i_gnd, i_vout, g_p * (v_t - dv_dvin * v_in))
+                        self._stamp_i_idx(rhs, i_vin, i_gnd, i_pass + iq)
                     else:
-                        self._stamp_current(rhs, vin_n, gnd_n, iq)
+                        self._stamp_i_idx(rhs, i_vin, i_gnd, iq)
 
             try:
                 x_new = np.linalg.solve(G, rhs)
             except np.linalg.LinAlgError:
                 x_new, _, _, _ = linalg.lstsq(G, rhs)
 
-            diff = float(np.max(np.abs(x_new - x))) if dim > 0 else 0.0
+            if not step_nonlinear:
+                x = x_new
+                converged = True
+                break
+
+            delta = x_new - x
+            diff = float(np.max(np.abs(delta))) if dim > 0 else 0.0
             rel_tol = 1e-6 * max(1.0, float(np.max(np.abs(x_new)))) + 1e-9
-            # Damped update after iteration 12 if oscillating
             alpha = 1.0 if it < 12 else 0.55
-            x = x + alpha * (x_new - x)
-            if diff < rel_tol and it >= 1:
+            x = x + alpha * delta
+            if diff < rel_tol and (it >= 1 or dt is not None):
                 converged = True
                 break
 
@@ -1031,7 +1085,12 @@ class MnaCircuitSolver:
             latch_state = {}
 
         visible_nodes = [n for n in self.idx_to_node if not n.startswith("__")]
-        n_nodes = len(self.idx_to_node)
+        if len(visible_nodes) > 24:
+            # Prioritize named power/signal nodes over auto-generated N0xx nodes on large boards
+            named = [n for n in visible_nodes if not re.match(r"^N\d+$", n)]
+            rest = [n for n in visible_nodes if n not in named]
+            visible_nodes = (named + rest)[:24]
+        n_nodes = self.n_nodes
         stride = max(1, n_steps // max_points)
 
         times: list[float] = [0.0]
@@ -1071,22 +1130,26 @@ class MnaCircuitSolver:
                     if not el.name.startswith("R_"):
                         traces[f"I({el.name})"].append(round(float(x[n_nodes + idx_vb]), 6))
 
-        metrics = self._compute_transient_metrics(times, traces)
+        metrics, fft_data = self._compute_transient_metrics(times, traces)
         return {
             "timeS": times,
             "traces": traces,
             "dtS": dt,
             "steps": n_steps,
             "metrics": metrics,
+            "fft": fft_data,
         }
 
-    def _compute_transient_metrics(self, times: list[float], traces: dict[str, list[float]]) -> dict[str, dict[str, float]]:
+    def _compute_transient_metrics(self, times: list[float], traces: dict[str, list[float]]) -> tuple[dict[str, dict[str, float]], dict[str, Any]]:
         out: dict[str, dict[str, float]] = {}
+        fft_mag: dict[str, list[float]] = {}
+        fft_peak: dict[str, float] = {}
+        fft_freqs: list[float] = []
         if len(times) < 4:
-            return out
+            return out, {"freqHz": [], "magDbv": {}, "peakFreqHz": {}}
         t_arr = np.array(times, dtype=np.float64)
         dt_avg = float(np.mean(np.diff(t_arr)))
-        steady_idx = max(1, int(len(times) * 0.55))
+        steady_idx = max(1, int(len(times) * 0.45))
 
         for sig, vals in traces.items():
             y = np.array(vals, dtype=np.float64)
@@ -1100,7 +1163,6 @@ class MnaCircuitSolver:
             if abs(v_avg_ss) > 0.05 and v_max > v_avg_ss:
                 overshoot_pct = max(0.0, (v_max - v_avg_ss) / abs(v_avg_ss) * 100.0)
 
-            # 10% - 90% rise time if signal transitions up
             rise_s = 0.0
             span = v_avg_ss - float(y[0])
             if span > 0.05:
@@ -1111,17 +1173,23 @@ class MnaCircuitSolver:
                 if i90 > i10 > 0:
                     rise_s = float(t_arr[i90] - t_arr[i10])
 
-            # Dominant AC frequency via Hann-windowed FFT on steady-state tail
             dom_freq_hz = 0.0
-            if len(y_ss) >= 16 and v_pp_ss > 1e-4 and dt_avg > 0:
-                y_ac = (y_ss - v_avg_ss) * np.hanning(len(y_ss))
-                spec = np.abs(np.fft.rfft(y_ac))
+            if len(y_ss) >= 16 and dt_avg > 0:
+                win = np.hanning(len(y_ss))
+                win_norm = max(1.0, float(np.sum(win)) * 0.5)
+                y_ac = (y_ss - v_avg_ss) * win
+                spec = np.abs(np.fft.rfft(y_ac)) / win_norm
                 freqs = np.fft.rfftfreq(len(y_ac), d=dt_avg)
-                if len(spec) > 2:
-                    spec[0] = 0.0
-                    pk = int(np.argmax(spec))
-                    if spec[pk] > 0:
-                        dom_freq_hz = float(freqs[pk])
+                max_bins = min(120, len(freqs))
+                if not fft_freqs and max_bins > 2:
+                    fft_freqs = [round(float(f), 2) for f in freqs[1:max_bins]]
+                if max_bins > 2:
+                    db_vals = [round(20.0 * math.log10(max(1e-7, float(s))), 2) for s in spec[1:max_bins]]
+                    fft_mag[sig] = db_vals
+                    pk_idx = int(np.argmax(spec[1:max_bins])) + 1
+                    if v_pp_ss > 1e-4 and spec[pk_idx] > 0:
+                        dom_freq_hz = float(freqs[pk_idx])
+                    fft_peak[sig] = round(dom_freq_hz, 2)
 
             out[sig] = {
                 "max": round(v_max, 5),
@@ -1133,7 +1201,7 @@ class MnaCircuitSolver:
                 "riseTimeS": round(rise_s, 8),
                 "freqHz": round(dom_freq_hz, 2),
             }
-        return out
+        return out, {"freqHz": fft_freqs, "magDbv": fft_mag, "peakFreqHz": fft_peak}
 
     def solve_ac(self, fstart: float | None = None, fstop: float | None = None, points_per_dec: int | None = None) -> dict[str, Any]:
         ac_cfg = self.deck.directives.get("ac", {})
@@ -1151,6 +1219,10 @@ class MnaCircuitSolver:
         n_vb = len(self.vbranch_elems)
         dim = n_nodes + n_vb
         visible_nodes = [n for n in self.idx_to_node if not n.startswith("__")]
+        if len(visible_nodes) > 24:
+            named = [n for n in visible_nodes if not re.match(r"^N\d+$", n)]
+            rest = [n for n in visible_nodes if n not in named]
+            visible_nodes = (named + rest)[:24]
 
         # Ensure at least one AC source exists; if none explicitly tagged AC, excite first input V source with AC=1V
         ac_v_sources = [el for el in self.deck.elements if el.kind in ("V", "I") and el.source and el.source.ac_mag > 0]
@@ -1424,33 +1496,38 @@ def run_spice_bundle(
         kpi_samples: list[float] = []
         kpi_name = "bw3dbHz" if mc_domain == "AC" else "avgSteady"
 
-        for _ in range(n_mc):
-            d_mc = copy.deepcopy(deck)
-            for el in d_mc.elements:
-                if el.tol > 0 and el.kind in ("R", "C", "L"):
-                    # 3-sigma Gaussian within +/- tol
+        tol_elems = [(el, el.value) for el in deck.elements if el.tol > 0 and el.kind in ("R", "C", "L")]
+        tr_cfg = deck.directives.get("tran", {})
+        mc_dt = max(float(tr_cfg.get("tstep", 1e-5)), float(tr_cfg.get("tstop", 2e-3)) / 80.0)
+        try:
+            for _ in range(n_mc):
+                for el, base_v in tol_elems:
                     sigma = el.tol / 3.0
                     factor = max(0.2, float(rng.normal(1.0, sigma)))
-                    el.value *= factor
-            sub_s = MnaCircuitSolver(d_mc)
-            if mc_domain == "AC":
-                r_m = sub_s.solve_ac(points_per_dec=16)
-                if not sig_key:
-                    sig_key = next(iter(r_m["magDb"].keys()), "")
-                x_axis = r_m["freqHz"]
-                y_v = r_m["magDb"].get(sig_key, [])
-                if y_v:
-                    all_y.append(y_v)
-                    kpi_samples.append(float(r_m["metrics"].get(sig_key, {}).get("bw3dbHz", 0.0)))
-            else:
-                r_m = sub_s.solve_transient(max_points=180)
-                if not sig_key:
-                    sig_key = next(iter(r_m["traces"].keys()), "")
-                x_axis = r_m["timeS"]
-                y_v = r_m["traces"].get(sig_key, [])
-                if y_v:
-                    all_y.append(y_v)
-                    kpi_samples.append(float(r_m["metrics"].get(sig_key, {}).get("avgSteady", 0.0)))
+                    el.value = base_v * factor
+                solver._rebuild_base()
+                if mc_domain == "AC":
+                    r_m = solver.solve_ac(points_per_dec=14)
+                    if not sig_key:
+                        sig_key = next(iter(r_m["magDb"].keys()), "")
+                    x_axis = r_m["freqHz"]
+                    y_v = r_m["magDb"].get(sig_key, [])
+                    if y_v:
+                        all_y.append(y_v)
+                        kpi_samples.append(float(r_m["metrics"].get(sig_key, {}).get("bw3dbHz", 0.0)))
+                else:
+                    r_m = solver.solve_transient(tstep=mc_dt, max_points=110)
+                    if not sig_key:
+                        sig_key = next(iter(r_m["traces"].keys()), "")
+                    x_axis = r_m["timeS"]
+                    y_v = r_m["traces"].get(sig_key, [])
+                    if y_v:
+                        all_y.append(y_v)
+                        kpi_samples.append(float(r_m["metrics"].get(sig_key, {}).get("avgSteady", 0.0)))
+        finally:
+            for el, base_v in tol_elems:
+                el.value = base_v
+            solver._rebuild_base()
 
         if all_y:
             min_len = min(len(row) for row in all_y)

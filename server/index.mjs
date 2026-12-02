@@ -287,14 +287,74 @@ ${ctxSummary}`;
 }
 
 function buildCandidateModels(requestedModel) {
-  const reliablePool = ['minimax-m3.1-flash', 'deepseek-v4.1-flash', 'claude-sonnet-5-5', 'claude-opus-5-5'];
+  const reliablePool = ['deepseek-v4.1-flash', 'minimax-m3.1-flash', 'claude-sonnet-5-5', 'claude-opus-5-5'];
   if (!requestedModel || requestedModel === 'auto') {
     if (gatewayState.lastVerifiedModel) {
       return [gatewayState.lastVerifiedModel, ...reliablePool.filter((m) => m !== gatewayState.lastVerifiedModel)];
     }
-    return ['minimax-m3.1-flash', 'deepseek-v4.1-flash', 'claude-sonnet-5-5'];
+    return ['deepseek-v4.1-flash', 'minimax-m3.1-flash', 'claude-sonnet-5-5'];
   }
   return [requestedModel, ...reliablePool.filter((m) => m !== requestedModel)];
+}
+
+async function requestActionRepairFromGateway(badAction, issues) {
+  if (!gatewayState.key) return null;
+  const repairPrompt = `你生成的 EasySim SPICE 网表未通过本地物理引擎预演校验，错误原因：
+${issues.join('\n')}
+
+请立即修正该 JSON 中的 spiceNetlist，严格遵守内置宏引脚顺序：
+- 同步降压: X_U1 <vin> <sw> 0 <fb> <vin> BUCK_CTRL VREF=0.80 FREQ=400k DUTY=0.28 （外配 L1 <sw> <vout> 4.7u，R1 <vout> <fb> 与 R2 <fb> 0 分压使 Vout=0.8*(1+R1/R2)）
+- 线性稳压: X_U1 <vin> 0 <vout> LDO VREG=3.30 VDO=1.10
+- 运算放大器: X_U1 <inp> <inn> <vcc> <vee> <out> OPAMP GAIN=100k GBW=1Meg
+- 555定时器: X_U1 0 <trig> <out> <rst> <ctrl> <thres> <disch> <vcc> NE555
+
+仅输出修正后的 \`\`\`easysim-action ... \`\`\` JSON 代码块。原始方案：
+${JSON.stringify(badAction, null, 2)}`;
+
+  try {
+    const resp = await fetch(gatewayState.endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${gatewayState.key}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'deepseek-v4.1-flash',
+        stream: true,
+        temperature: 0.1,
+        messages: [{ role: 'user', content: repairPrompt }],
+      }),
+      signal: AbortSignal.timeout(22000),
+    });
+    if (!resp.ok || !resp.body) return null;
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    let acc = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const rawLine of lines) {
+        const ln = rawLine.trim();
+        if (!ln.startsWith('data:') || ln.includes('[DONE]')) continue;
+        try {
+          const d = JSON.parse(ln.slice(5).trim())?.choices?.[0]?.delta;
+          if (d?.content) acc += d.content;
+        } catch {
+          // Ignore partial chunks
+        }
+      }
+    }
+    const m = acc.match(/```(?:easysim-action|json)?\s*([\s\S]*?)```/i);
+    if (!m) return null;
+    return JSON.parse(m[1].trim());
+  } catch {
+    return null;
+  }
 }
 
 async function streamGatewayCompletion({ messages, requestedModel, allowFallback = true, res }) {
@@ -614,6 +674,61 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const result = await physics.call({ action: 'si', ...body });
       sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/optimize/instant' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      if (!proj) {
+        sendJson(res, 400, { error: 'Project required' });
+        return;
+      }
+      const result = await physics.call({
+        action: 'instant_optimize',
+        project: proj,
+        netlist: body.netlist || proj.spiceNetlist,
+        ambientC: body.ambientC ?? 25.0,
+        convectionH: body.convectionH ?? 12.5,
+        copperOz: body.copperOz ?? 1.0,
+        siConfig: body.siConfig || proj.siConfig,
+        currentSim: body.currentSim || null,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/ai/verify-action' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      if (!proj || !body.action) {
+        sendJson(res, 400, { error: 'Project and action required' });
+        return;
+      }
+      const basePayload = {
+        action: 'verify_action',
+        project: proj,
+        netlist: body.netlist || proj.spiceNetlist,
+        ambientC: body.ambientC ?? 25.0,
+        convectionH: body.convectionH ?? 12.5,
+        copperOz: body.copperOz ?? 1.0,
+        siConfig: body.siConfig || proj.siConfig,
+        currentSim: body.currentSim || null,
+      };
+      let vRes = await physics.call({ ...basePayload, proposedAction: body.action });
+      let repaired = false;
+
+      if (!vRes.valid && body.action.spiceNetlist && body.autoRepair !== false) {
+        const repairedAction = await requestActionRepairFromGateway(body.action, vRes.issues || []);
+        if (repairedAction) {
+          const vRes2 = await physics.call({ ...basePayload, proposedAction: repairedAction });
+          if (vRes2.valid) {
+            vRes = vRes2;
+            repaired = true;
+          }
+        }
+      }
+      sendJson(res, 200, { ...vRes, repaired });
       return;
     }
 

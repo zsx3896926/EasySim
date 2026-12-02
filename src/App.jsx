@@ -73,6 +73,15 @@ export default function App() {
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.error || 'Simulation failed');
         setSimData(data);
+        const availTraces = Object.keys(data?.spice?.tran?.traces || {});
+        if (availTraces.length > 0) {
+          setActiveProbes((prev) => {
+            const valid = prev.filter((p) => availTraces.includes(p));
+            if (valid.length > 0) return valid;
+            const preferred = availTraces.filter((t) => /V\((VOUT|VDD|VCC|OUT|SW|ADC|PWM)/i.test(t));
+            return (preferred.length > 0 ? preferred : availTraces).slice(0, 3);
+          });
+        }
       } catch (err) {
         setErrorBanner(err.message);
       } finally {
@@ -337,6 +346,27 @@ export default function App() {
     };
   }, [activeProject, netlist, pcbEnv, siConfig, simData]);
 
+  const schematicProject = useMemo(() => {
+    if (!activeProject) return null;
+    if (simData?.synthesizedSheet) {
+      return { ...activeProject, sheets: [simData.synthesizedSheet] };
+    }
+    return activeProject;
+  }, [activeProject, simData?.synthesizedSheet]);
+
+  const verifyPayload = useMemo(() => {
+    if (!activeProject) return null;
+    return {
+      project: activeProject,
+      netlist,
+      ambientC: pcbEnv.ambientC,
+      convectionH: pcbEnv.convectionH,
+      copperOz: pcbEnv.copperOz,
+      siConfig,
+      currentSim: simData,
+    };
+  }, [activeProject, netlist, pcbEnv, siConfig, simData]);
+
   const op = simData?.spice?.op;
   const th = simData?.pcbPhysics?.thermal;
   const pdn = simData?.pcbPhysics?.pdn;
@@ -490,7 +520,7 @@ export default function App() {
           {workspaceTab === 'SCH_SPICE' && (
             <div className="es-sch-split">
               <SchematicCanvas
-                project={activeProject}
+                project={schematicProject}
                 netlist={netlist}
                 onNetlistChange={setNetlist}
                 onRunSim={() => runFullSimulation(activeProject, netlist, pcbEnv, siConfig, true)}
@@ -537,6 +567,7 @@ export default function App() {
               project={activeProject}
               spiceOp={op}
               pcbPhysics={simData?.pcbPhysics}
+              siResult={simData?.si}
               dfmChecks={simData?.dfmChecks}
             />
           )}
@@ -548,6 +579,7 @@ export default function App() {
             selectedModel={selectedModel}
             onSelectModel={setSelectedModel}
             simContext={simContext}
+            verifyPayload={verifyPayload}
             onApplyAiAction={handleApplyAiAction}
           />
         )}

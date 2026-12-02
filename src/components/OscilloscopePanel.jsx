@@ -38,10 +38,11 @@ export default function OscilloscopePanel({
   onRunMonteCarlo,
   simRunning,
 }) {
-  const [mode, setMode] = useState('TRAN'); // TRAN | AC | STEP | MC
+  const [mode, setMode] = useState('TRAN'); // TRAN | AC | FFT | STEP | MC
   const [cursorAFrac, setCursorAFrac] = useState(0.28);
   const [cursorBFrac, setCursorBFrac] = useState(0.74);
   const [draggingCursor, setDraggingCursor] = useState(null);
+  const [hoverFrac, setHoverFrac] = useState(null);
   const svgRef = useRef(null);
 
   const [stepTarget, setStepTarget] = useState('RLOAD');
@@ -74,10 +75,11 @@ export default function OscilloscopePanel({
   const ph = H - PAD.t - PAD.b;
 
   const handleSvgPointerMove = (e) => {
-    if (!draggingCursor || !svgRef.current) return;
-    const rect = svgRef.current.getBoundingClientRect();
+    const rect = (svgRef.current || e.currentTarget).getBoundingClientRect();
     const relX = ((e.clientX - rect.left) / rect.width) * W;
     const frac = Math.min(0.99, Math.max(0.01, (relX - PAD.l) / pw));
+    setHoverFrac(frac);
+    if (!draggingCursor) return;
     if (draggingCursor === 'A') setCursorAFrac(frac);
     else setCursorBFrac(frac);
   };
@@ -225,13 +227,16 @@ export default function OscilloscopePanel({
               <ChartLine size={12} /> 瞬态时域 (.TRAN)
             </button>
             <button type="button" className={`es-chip ${mode === 'AC' ? 'active' : ''}`} onClick={() => setMode('AC')}>
-              <WaveSine size={12} /> 交流波特图 (.AC)
+              <WaveSine size={12} /> 波特图 (.AC)
+            </button>
+            <button type="button" className={`es-chip ${mode === 'FFT' ? 'active' : ''}`} onClick={() => setMode('FFT')}>
+              <ChartBar size={12} /> FFT 频谱
             </button>
             <button type="button" className={`es-chip ${mode === 'STEP' ? 'active' : ''}`} onClick={() => setMode('STEP')}>
               <SlidersHorizontal size={12} /> 参数扫描 (.STEP)
             </button>
             <button type="button" className={`es-chip ${mode === 'MC' ? 'active' : ''}`} onClick={() => setMode('MC')}>
-              <ChartBar size={12} /> 蒙特卡洛良率 (.MC)
+              <ChartBar size={12} /> 蒙特卡洛 (.MC)
             </button>
           </div>
         </div>
@@ -302,6 +307,31 @@ export default function OscilloscopePanel({
               <span key={sig} className="mono" style={{ color: CH_COLORS[i % CH_COLORS.length] }}>
                 <strong>{sig}</strong> DC={m.dcGainDb}dB | f(-3dB)={fmtFreq(m.bw3dbHz)} | Peak={m.peakGainDb}dB @ {fmtFreq(m.peakFreqHz)}
                 {m.phaseMarginDeg ? ` | PM=${m.phaseMarginDeg}°` : ''}
+              </span>
+            );
+          })}
+        </div>
+      )}
+
+      {mode === 'FFT' && (
+        <div
+          style={{
+            padding: '4px 12px',
+            background: '#090e19',
+            borderBottom: '1px solid var(--border-subtle)',
+            display: 'flex',
+            gap: 16,
+            fontSize: 11,
+            flexWrap: 'wrap',
+          }}
+        >
+          {probesToPlot.map((sig, i) => {
+            const pkHz = tran?.fft?.peakFreqHz?.[sig] || 0;
+            const vals = tran?.fft?.magDbv?.[sig] || [];
+            const maxDbv = vals.length ? Math.max(...vals) : -120;
+            return (
+              <span key={sig} className="mono" style={{ color: CH_COLORS[i % CH_COLORS.length] }}>
+                <strong>{sig}</strong> 主谐波={pkHz > 0 ? fmtFreq(pkHz) : '直流稳态'} | 峰值幅度={maxDbv.toFixed(1)} dBV
               </span>
             );
           })}
@@ -392,7 +422,10 @@ export default function OscilloscopePanel({
         style={{ flex: 1, minHeight: 0, background: '#050911', position: 'relative' }}
         onMouseMove={handleSvgPointerMove}
         onMouseUp={() => setDraggingCursor(null)}
-        onMouseLeave={() => setDraggingCursor(null)}
+        onMouseLeave={() => {
+          setDraggingCursor(null);
+          setHoverFrac(null);
+        }}
       >
         {mode === 'TRAN' && tranRender && (
           <svg ref={svgRef} width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
@@ -447,7 +480,52 @@ export default function OscilloscopePanel({
                 B
               </text>
             </g>
+
+            {/* Hover Crosshair & Live Readout */}
+            {hoverFrac !== null && (
+              <line
+                x1={PAD.l + hoverFrac * pw}
+                y1={PAD.t}
+                x2={PAD.l + hoverFrac * pw}
+                y2={H - PAD.b}
+                stroke="rgba(148, 163, 184, 0.45)"
+                strokeWidth="1"
+              />
+            )}
           </svg>
+        )}
+
+        {mode === 'TRAN' && tranRender && hoverFrac !== null && (
+          <div
+            className="mono"
+            style={{
+              position: 'absolute',
+              top: 8,
+              right: 14,
+              padding: '4px 9px',
+              borderRadius: 5,
+              background: 'rgba(9, 14, 25, 0.90)',
+              border: '1px solid var(--border-subtle)',
+              fontSize: 10.5,
+              pointerEvents: 'none',
+              display: 'flex',
+              gap: 10,
+            }}
+          >
+            {(() => {
+              const idx = Math.min(tran.timeS.length - 1, Math.max(0, Math.round(hoverFrac * (tran.timeS.length - 1))));
+              return (
+                <>
+                  <span style={{ color: '#94a3b8' }}>t={fmtTime(tran.timeS[idx])}</span>
+                  {probesToPlot.map((sig, i) => (
+                    <span key={sig} style={{ color: CH_COLORS[i % CH_COLORS.length] }}>
+                      {sig}={(tran.traces[sig]?.[idx] ?? 0).toFixed(3)}
+                    </span>
+                  ))}
+                </>
+              );
+            })()}
+          </div>
         )}
 
         {mode === 'AC' && acRender && (
@@ -495,7 +573,54 @@ export default function OscilloscopePanel({
             {acRender.phasePaths.map((p) => (
               <path key={`p-${p.sig}`} d={p.d} fill="none" stroke={p.color} strokeWidth="1.6" strokeDasharray="5 3" />
             ))}
+            {hoverFrac !== null && (
+              <line
+                x1={PAD.l + hoverFrac * pw}
+                y1={PAD.t}
+                x2={PAD.l + hoverFrac * pw}
+                y2={H - PAD.b}
+                stroke="rgba(148, 163, 184, 0.45)"
+                strokeWidth="1"
+              />
+            )}
           </svg>
+        )}
+
+        {mode === 'AC' && acRender && hoverFrac !== null && (
+          <div
+            className="mono"
+            style={{
+              position: 'absolute',
+              top: 8,
+              right: 14,
+              padding: '4px 9px',
+              borderRadius: 5,
+              background: 'rgba(9, 14, 25, 0.90)',
+              border: '1px solid var(--border-subtle)',
+              fontSize: 10.5,
+              pointerEvents: 'none',
+              display: 'flex',
+              gap: 10,
+            }}
+          >
+            {(() => {
+              const idx = Math.min(ac.freqHz.length - 1, Math.max(0, Math.round(hoverFrac * (ac.freqHz.length - 1))));
+              return (
+                <>
+                  <span style={{ color: '#94a3b8' }}>f={fmtFreq(ac.freqHz[idx])}</span>
+                  {acProbes.map((sig, i) => (
+                    <span key={sig} style={{ color: CH_COLORS[i % CH_COLORS.length] }}>
+                      {sig}={(ac.magDb[sig]?.[idx] ?? 0).toFixed(1)}dB
+                    </span>
+                  ))}
+                </>
+              );
+            })()}
+          </div>
+        )}
+
+        {mode === 'FFT' && (
+          <FftSvg fft={tran?.fft} probes={probesToPlot} W={W} H={H} PAD={PAD} pw={pw} ph={ph} />
         )}
 
         {mode === 'STEP' && (
@@ -608,6 +733,58 @@ function MonteCarloSvg({ mc, W, H, PAD, pw, ph }) {
         return (
           <g key={idx}>
             <rect x={bx} y={by} width={Math.max(4, bw)} height={bh} rx="2" fill="rgba(245, 158, 11, 0.72)" stroke="#f59e0b" />
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+function FftSvg({ fft, probes, W, H, PAD, pw, ph }) {
+  const freqs = fft?.freqHz || [];
+  if (!freqs.length || !probes.length) {
+    return (
+      <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: 12.5 }}>
+        暂无足够稳态周期采样点生成 FFT 频谱
+      </div>
+    );
+  }
+  const fMax = freqs[freqs.length - 1] || 1000;
+  const dbMin = -110;
+  const dbMax = 15;
+  const toX = (f) => PAD.l + (f / fMax) * pw;
+  const toY = (db) => PAD.t + (1 - (Math.min(dbMax, Math.max(dbMin, db)) - dbMin) / (dbMax - dbMin)) * ph;
+
+  return (
+    <svg width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+      {[-100, -60, -20, 0].map((db) => (
+        <g key={db}>
+          <line x1={PAD.l} y1={toY(db)} x2={W - PAD.r} y2={toY(db)} stroke="#162238" />
+          <text x={PAD.l - 6} y={toY(db) + 3} textAnchor="end" fill="#64748b" fontSize="9.5" fontFamily="Consolas">
+            {db}dBV
+          </text>
+        </g>
+      ))}
+      {[0.1, 0.3, 0.5, 0.7, 0.9].map((fr, idx) => (
+        <g key={idx}>
+          <line x1={PAD.l + fr * pw} y1={PAD.t} x2={PAD.l + fr * pw} y2={H - PAD.b} stroke="#162238" />
+          <text x={PAD.l + fr * pw} y={H - 10} textAnchor="middle" fill="#64748b" fontSize="9.5" fontFamily="Consolas">
+            {fmtFreq(fr * fMax)}
+          </text>
+        </g>
+      ))}
+      {probes.map((sig, pIdx) => {
+        const vals = fft.magDbv?.[sig] || [];
+        if (!vals.length) return null;
+        const col = CH_COLORS[pIdx % CH_COLORS.length];
+        const d = vals.map((db, i) => `${i === 0 ? 'M' : 'L'}${toX(freqs[i]).toFixed(1)},${toY(db).toFixed(1)}`).join(' ');
+        const pkF = fft.peakFreqHz?.[sig] || 0;
+        return (
+          <g key={sig}>
+            <path d={d} fill="none" stroke={col} strokeWidth="2.0" />
+            {pkF > 0 && (
+              <circle cx={toX(pkF)} cy={toY(Math.max(...vals))} r="3.5" fill={col} />
+            )}
           </g>
         );
       })}

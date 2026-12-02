@@ -17,8 +17,10 @@ if str(REPO_ROOT) not in sys.path:
 from engine.cli import dispatch_rpc, run_doctor
 from engine.jlc_si import solve_jlc_signal_integrity
 from engine.jlceda_parser import ingest_jlceda_path
+from engine.optimizer import compute_instant_optimizations, verify_ai_action
 from engine.pcb_physics import solve_pcb_thermal_and_pdn
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
+from engine.schematic_synth import synthesize_schematic_from_spice
 from engine.spice_solver import run_spice_bundle
 
 
@@ -78,7 +80,7 @@ C1 VOUT 0 100n TOL=0.05
         self.assertTrue(sim["op"]["converged"])
 
     def test_06_no_middle_dot_rule_compliance(self):
-        """Ensures zero middle-dot characters exist across source files."""
+        """Ensures zero middle-dot characters exist across source and doc files."""
         bad_files = []
         for folder in ("engine", "server", "src"):
             for fp in (REPO_ROOT / folder).rglob("*"):
@@ -86,12 +88,119 @@ C1 VOUT 0 100n TOL=0.05
                     txt = fp.read_text(encoding="utf-8")
                     if "\u00b7" in txt:
                         bad_files.append(str(fp))
+        for single in (REPO_ROOT / "README.md", REPO_ROOT / "index.html"):
+            if single.exists() and "\u00b7" in single.read_text(encoding="utf-8"):
+                bad_files.append(str(single))
         self.assertEqual(bad_files, [], f"Middle dot found in: {bad_files}")
 
     def test_07_doctor_and_gateway_env(self):
         doc = run_doctor()
         self.assertTrue(doc["ok"])
         self.assertEqual(doc["jlcGateway"]["endpoint"], "https://claude.jlcops.com/openai/v1/chat/completions")
+
+    def test_08_real_epro2_epru_ingestion(self):
+        """Verifies streaming JLCEDA Pro v4 .epru inside .epro2 (synthetic + QuadVision 12-layer if present)."""
+        import json
+        import tempfile
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ep_path = Path(tmp) / "v4_demo.epro2"
+            epru_lines = [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"BLOB","uuid":"blob1"}|',
+                '{"type":"BLOB","ticket":2,"id":"b1"}||{"data":"ignored_huge_blob"}|',
+                '{"type":"DOCHEAD","ticket":3}||{"docType":"SYMBOL","uuid":"sym_r"}|',
+                '{"type":"META","ticket":4,"id":"META"}||{"title":"R0603","docType":2}|',
+                '{"type":"RECT","ticket":5,"id":"r1"}||{"dotX1":-15,"dotY1":6,"dotX2":15,"dotY2":-6}|',
+                '{"type":"PIN","ticket":6,"id":"p1"}||{"x":-25,"y":0,"length":10,"rotation":0,"num":"1"}|',
+                '{"type":"PIN","ticket":7,"id":"p2"}||{"x":25,"y":0,"length":10,"rotation":180,"num":"2"}|',
+                '{"type":"DOCHEAD","ticket":8}||{"docType":"SCH_PAGE","uuid":"pg1"}|',
+                '{"type":"META","ticket":9,"id":"META"}||{"title":"Page1_V4"}|',
+                '{"type":"COMPONENT","ticket":10,"id":"c1"}||{"x":200,"y":-160,"rotation":0}|',
+                '{"type":"ATTR","ticket":11,"id":"a1"}||{"parentId":"c1","key":"Symbol","value":"sym_r"}|',
+                '{"type":"ATTR","ticket":12,"id":"a2"}||{"parentId":"c1","key":"Designator","value":"R1"}|',
+                '{"type":"ATTR","ticket":13,"id":"a3"}||{"parentId":"c1","key":"Value","value":"10k"}|',
+                '{"type":"ATTR","ticket":14,"id":"a4"}||{"parentId":"c1","key":"Supplier Part","value":"C25804"}|',
+                '{"type":"COMPONENT","ticket":15,"id":"c2"}||{"x":320,"y":-160,"rotation":0}|',
+                '{"type":"ATTR","ticket":16,"id":"a5"}||{"parentId":"c2","key":"Symbol","value":"sym_r"}|',
+                '{"type":"ATTR","ticket":17,"id":"a6"}||{"parentId":"c2","key":"Designator","value":"R2"}|',
+                '{"type":"ATTR","ticket":18,"id":"a7"}||{"parentId":"c2","key":"Value","value":"10k"}|',
+                '{"type":"DOCHEAD","ticket":19}||{"docType":"PCB","uuid":"pcb1"}|',
+                '{"type":"LAYER","ticket":20,"id":"L1"}||{"layerId":1,"layerName":"Top Layer","use":true}|',
+                '{"type":"LAYER","ticket":21,"id":"L2"}||{"layerId":2,"layerName":"Bottom Layer","use":true}|',
+                '{"type":"LAYER","ticket":22,"id":"L15"}||{"layerId":15,"layerName":"Inner1","use":true}|',
+                '{"type":"LAYER","ticket":23,"id":"L16"}||{"layerId":16,"layerName":"Inner2","use":true}|',
+                '{"type":"POLY","ticket":24,"id":"o1"}||{"layerId":11,"path":["R",1000,2000,1500,1000]}|',
+            ]
+            with zipfile.ZipFile(ep_path, "w") as zf:
+                zf.writestr("project2.json", json.dumps({"title": "V4Demo", "description": "JLCEDA v4 epru test"}))
+                zf.writestr("V4Demo.epru", "\n".join(epru_lines))
+
+            proj = ingest_jlceda_path(ep_path)
+            self.assertEqual(proj["name"], "V4Demo")
+            self.assertEqual(len(proj["sheets"]), 1)
+            self.assertEqual(len(proj["bom"]), 2)
+            self.assertEqual(proj["pcb"]["layerCount"], 4)
+
+        qv = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if qv.exists():
+            qproj = ingest_jlceda_path(qv)
+            self.assertEqual(qproj["sheets"] and len(qproj["sheets"]), 8)
+            self.assertEqual(qproj["pcb"]["layerCount"], 12)
+            self.assertGreater(len(qproj["bom"]), 40)
+
+    def test_09_schematic_synth_and_instant_optimizer(self):
+        """Verifies dynamic SPICE->Vector schematic synthesis and LDO->Buck <150ms instant fix."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        ldo = projs["jlc-ldo-3v3-mcu"]
+        cards = compute_instant_optimizations(
+            ldo,
+            ldo["spiceNetlist"],
+            {"ambientC": 25.0, "convectionH": 12.5, "copperOz": 1.0},
+            ldo["siConfig"],
+        )
+        self.assertGreaterEqual(len(cards), 1)
+        buck_card = cards[0]
+        self.assertTrue(buck_card["verification"]["valid"])
+        stats = buck_card["verification"]["summaryStats"]
+        self.assertTrue(3.15 <= stats["railVoltageV"] <= 3.50)
+        self.assertLess(stats["afterMaxTjC"], 80.0)
+
+        synth_sh = synthesize_schematic_from_spice(buck_card["action"]["spiceNetlist"], "AutoBuck")
+        self.assertGreaterEqual(len(synth_sh["parts"]), 4)
+        self.assertGreaterEqual(len(synth_sh["wires"]), 3)
+
+    def test_10_verify_action_catches_bad_netlist(self):
+        """Verifies pre-execution validator rejects negative-rail broken netlists and accepts valid ones."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        ldo = projs["jlc-ldo-3v3-mcu"]
+        bad_action = {
+            "title": "Broken pin order",
+            "spiceNetlist": "V1 VIN 0 DC 12\nX_U1 VIN 0 SW FB VIN BUCK_CTRL\nL1 SW VDD_3V3 4.7u\nR_L VDD_3V3 0 11.5\n.TRAN 10u 1m",
+        }
+        v_bad = verify_ai_action(
+            ldo,
+            bad_action,
+            ldo["spiceNetlist"],
+            {"ambientC": 25.0, "convectionH": 12.5, "copperOz": 1.0},
+            ldo["siConfig"],
+        )
+        self.assertFalse(v_bad["valid"])
+        self.assertTrue(len(v_bad["issues"]) >= 1)
+
+        good_action = {
+            "title": "Valid 5V input LDO",
+            "spiceNetlist": ldo["spiceNetlist"].replace("DC 12.0", "DC 5.0").replace("12.0", "5.0"),
+        }
+        v_good = verify_ai_action(
+            ldo,
+            good_action,
+            ldo["spiceNetlist"],
+            {"ambientC": 25.0, "convectionH": 12.5, "copperOz": 1.0},
+            ldo["siConfig"],
+        )
+        self.assertTrue(v_good["valid"])
+        self.assertLess(v_good["summaryStats"]["afterMaxTjC"], 100.0)
 
 
 if __name__ == "__main__":
