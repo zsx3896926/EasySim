@@ -97,6 +97,7 @@ export default function PcbPhysicsView({
 
   const wMm = pcb.wMm || 50;
   const hMm = pcb.hMm || 35;
+  const useCanvasTracks = (pcb.tracks?.length || 0) > 250 || (pcb.vias?.length || 0) > 250;
 
   useEffect(() => {
     if (renderMode === 'inspector' || fieldMode === 'PDN_Z') return;
@@ -105,7 +106,7 @@ export default function PcbPhysicsView({
     const grid = fieldMode === 'THERMAL' ? thermal?.fieldC : pdn?.fieldDropMv;
     if (!grid?.length) return;
 
-    const W = 420;
+    const W = useCanvasTracks ? 680 : 420;
     const H = Math.max(220, Math.round(W * (hMm / wMm)));
     cvs.width = W;
     cvs.height = H;
@@ -132,7 +133,51 @@ export default function PcbPhysicsView({
       }
     }
     ctx.putImageData(img, 0, 0);
-  }, [renderMode, fieldMode, thermal, pdn, wMm, hMm]);
+
+    if (useCanvasTracks && showTracks) {
+      const sx = W / wMm;
+      const sy = H / hMm;
+      for (const pr of (pcb.pours || []).slice(0, 80)) {
+        ctx.fillStyle = 'rgba(234, 179, 8, 0.09)';
+        ctx.strokeStyle = 'rgba(234, 179, 8, 0.28)';
+        ctx.lineWidth = 0.8;
+        const rx = pr.x0 * sx;
+        const ry = pr.y0 * sy;
+        const rw = Math.max(2, (pr.x1 - pr.x0) * sx);
+        const rh = Math.max(2, (pr.y1 - pr.y0) * sy);
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.strokeRect(rx, ry, rw, rh);
+      }
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (const tr of pcb.tracks || []) {
+        const pts = tr.pts || [];
+        if (pts.length < 4) continue;
+        ctx.strokeStyle =
+          tr.lyr === 1
+            ? 'rgba(250, 204, 21, 0.72)'
+            : tr.lyr === 2
+              ? 'rgba(56, 189, 248, 0.68)'
+              : 'rgba(52, 211, 153, 0.42)';
+        ctx.lineWidth = Math.max(0.8, (tr.w || 0.25) * sx);
+        ctx.beginPath();
+        ctx.moveTo(pts[0] * sx, pts[1] * sy);
+        for (let k = 2; k < pts.length - 1; k += 2) {
+          ctx.lineTo(pts[k] * sx, pts[k + 1] * sy);
+        }
+        ctx.stroke();
+      }
+      for (const v of pcb.vias || []) {
+        const vx = v[0] * sx;
+        const vy = v[1] * sy;
+        const vr = Math.max(1.2, ((v[3] || 0.5) * 0.45) * sx);
+        ctx.fillStyle = 'rgba(234, 179, 8, 0.78)';
+        ctx.beginPath();
+        ctx.arc(vx, vy, vr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }, [renderMode, fieldMode, thermal, pdn, wMm, hMm, useCanvasTracks, showTracks, pcb.pours, pcb.tracks, pcb.vias]);
 
   const handleBoardMouseMove = (e) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -208,6 +253,11 @@ export default function PcbPhysicsView({
         <div className="es-panel-title">
           <Fire size={13} color="var(--crit)" weight="fill" style={{ flexShrink: 0 }} />
           <span>PCB 物理场 ({wMm} x {hMm} mm, {pcb.layerCount || 2}L)</span>
+          {useCanvasTracks && (
+            <span className="es-badge PASS" style={{ marginLeft: 4 }}>
+              Canvas 加速 ({(pcb.footprints || []).length} 器件 / {(pcb.tracks || []).length} 走线)
+            </span>
+          )}
           {selectedFp && (
             <span className="es-badge PASS" style={{ marginLeft: 4 }}>
               已锁定 {selectedFp.des} ({selectedFp.x}mm, {selectedFp.y}mm)
@@ -332,8 +382,8 @@ export default function PcbPhysicsView({
             viewBox={`0 0 ${wMm} ${hMm}`}
             style={{ position: 'absolute', inset: 0 }}
           >
-            {/* Copper Pours Outline */}
-            {showTracks &&
+            {/* Copper Pours Outline (SVG for small boards; drawn on Canvas for large boards) */}
+            {showTracks && !useCanvasTracks &&
               (pcb.pours || []).slice(0, 40).map((pr, idx) => (
                 <rect
                   key={`pr-${idx}`}
@@ -360,7 +410,7 @@ export default function PcbPhysicsView({
               />
             )}
 
-            {showTracks &&
+            {showTracks && !useCanvasTracks &&
               (pcb.tracks || []).map((tr, idx) => {
                 const pts = tr.pts || [];
                 const polyPts = [];
@@ -381,7 +431,7 @@ export default function PcbPhysicsView({
                 );
               })}
 
-            {(pcb.vias || []).map((v, idx) => (
+            {!useCanvasTracks && (pcb.vias || []).map((v, idx) => (
               <g key={idx}>
                 <circle cx={v[0]} cy={v[1]} r={Math.max(0.35, (v[3] || 0.6) * 0.5)} fill="#eab308" stroke="#0b0c0f" strokeWidth="0.08" />
                 <circle cx={v[0]} cy={v[1]} r={Math.max(0.16, (v[2] || 0.3) * 0.5)} fill="#0b0c0f" />
@@ -396,6 +446,8 @@ export default function PcbPhysicsView({
               const isDrag = draggingFp && String(draggingFp.des).toUpperCase() === String(fp.des).toUpperCase();
               const fx = isDrag ? draggingFp.x : fp.x;
               const fy = isDrag ? draggingFp.y : fp.y;
+              const denseBoard = (pcb.footprints || []).length > 140;
+              const showLabel = !denseBoard || isCrossSel || isCrit || fp.w >= 4.2 || fp.h >= 4.2;
               return (
                 <g
                   key={`${fp.des}-${fpIdx}`}
@@ -423,17 +475,19 @@ export default function PcbPhysicsView({
                     stroke={isCrossSel ? '#38bdf8' : isCrit ? '#ef4444' : '#cbd5e1'}
                     strokeWidth={isCrossSel ? 0.55 : isCrit ? 0.32 : 0.16}
                   />
-                  <text
-                    x="0"
-                    y="0.45"
-                    textAnchor="middle"
-                    fill={isCrossSel ? '#7dd3fc' : '#f3f4f6'}
-                    fontSize={Math.min(1.65, Math.max(0.95, fp.w * 0.28))}
-                    fontFamily="Consolas"
-                    fontWeight="bold"
-                  >
-                    {fp.des}
-                  </text>
+                  {showLabel && (
+                    <text
+                      x="0"
+                      y="0.45"
+                      textAnchor="middle"
+                      fill={isCrossSel ? '#7dd3fc' : '#f3f4f6'}
+                      fontSize={Math.min(1.65, Math.max(0.95, fp.w * 0.28))}
+                      fontFamily="Consolas"
+                      fontWeight="bold"
+                    >
+                      {fp.des}
+                    </text>
+                  )}
                 </g>
               );
             })}

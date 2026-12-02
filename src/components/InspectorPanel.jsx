@@ -1,9 +1,10 @@
-import React, { useMemo } from 'react';
+import React, { Suspense, lazy, useMemo } from 'react';
 import { ArrowSquareOut, Play, Robot, Sliders, Warning, X } from '@phosphor-icons/react';
-import PcbPhysicsView from './PcbPhysicsView.jsx';
-import StackupSiView from './StackupSiView.jsx';
-import BomDfmView from './BomDfmView.jsx';
 import AiCopilotPanel from './AiCopilotPanel.jsx';
+
+const PcbPhysicsView = lazy(() => import('./PcbPhysicsView.jsx'));
+const StackupSiView = lazy(() => import('./StackupSiView.jsx'));
+const BomDfmView = lazy(() => import('./BomDfmView.jsx'));
 
 const CHANNEL_COLORS = ['var(--ch1)', 'var(--ch2)', 'var(--ch3)', 'var(--ch4)'];
 
@@ -325,53 +326,59 @@ export default function InspectorPanel({
           )}
 
           {workspaceTab === 'PCB_PHYS' && (
-            <PcbPhysicsView
-              renderMode="inspector"
-              project={project}
-              pcbPhysics={pcbPhysics}
-              pcbEnv={pcbEnv}
-              onPcbEnvChange={onPcbEnvChange}
-              onReSolvePcb={onReSolvePcb}
-              selectedPartDes={selectedPart?.des || null}
-              onSelectPartDes={onSelectPartDes}
-              electroThermal={electroThermal}
-              thermalCal={thermalCal}
-              onCalibrateThermal={onCalibrateThermal}
-              onCalibrateThermalImage={onCalibrateThermalImage}
-              onApplyThermalCal={onApplyThermalCal}
-              onUpdateTrackWidth={onUpdateTrackWidth}
-              simRunning={simRunning}
-            />
+            <Suspense fallback={null}>
+              <PcbPhysicsView
+                renderMode="inspector"
+                project={project}
+                pcbPhysics={pcbPhysics}
+                pcbEnv={pcbEnv}
+                onPcbEnvChange={onPcbEnvChange}
+                onReSolvePcb={onReSolvePcb}
+                selectedPartDes={selectedPart?.des || null}
+                onSelectPartDes={onSelectPartDes}
+                electroThermal={electroThermal}
+                thermalCal={thermalCal}
+                onCalibrateThermal={onCalibrateThermal}
+                onCalibrateThermalImage={onCalibrateThermalImage}
+                onApplyThermalCal={onApplyThermalCal}
+                onUpdateTrackWidth={onUpdateTrackWidth}
+                simRunning={simRunning}
+              />
+            </Suspense>
           )}
 
           {workspaceTab === 'JLC_SI' && (
-            <StackupSiView
-              renderMode="inspector"
-              siResult={siResult}
-              siConfig={siConfig}
-              onSiConfigChange={onSiConfigChange}
-              onReSolveSi={onReSolveSi}
-              pcbPhysics={pcbPhysics}
-              onImportTouchstone={onImportTouchstone}
-              customSParamsName={customSParamsName}
-              simRunning={simRunning}
-            />
+            <Suspense fallback={null}>
+              <StackupSiView
+                renderMode="inspector"
+                siResult={siResult}
+                siConfig={siConfig}
+                onSiConfigChange={onSiConfigChange}
+                onReSolveSi={onReSolveSi}
+                pcbPhysics={pcbPhysics}
+                onImportTouchstone={onImportTouchstone}
+                customSParamsName={customSParamsName}
+                simRunning={simRunning}
+              />
+            </Suspense>
           )}
 
           {workspaceTab === 'BOM_DFM' && (
-            <BomDfmView
-              renderMode="inspector"
-              project={project}
-              spiceOp={opResult}
-              pcbPhysics={pcbPhysics}
-              siResult={siResult}
-              dfmChecks={dfmChecks}
-              bomCost={bomCost}
-              bomAlternatives={bomAlternatives}
-              ecoDiff={ecoDiff}
-              onExportEpro2={onExportEpro2}
-              exportBusy={exportBusy}
-            />
+            <Suspense fallback={null}>
+              <BomDfmView
+                renderMode="inspector"
+                project={project}
+                spiceOp={opResult}
+                pcbPhysics={pcbPhysics}
+                siResult={siResult}
+                dfmChecks={dfmChecks}
+                bomCost={bomCost}
+                bomAlternatives={bomAlternatives}
+                ecoDiff={ecoDiff}
+                onExportEpro2={onExportEpro2}
+                exportBusy={exportBusy}
+              />
+            </Suspense>
           )}
         </div>
       )}

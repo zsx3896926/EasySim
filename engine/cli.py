@@ -40,6 +40,7 @@ from engine.jlc_si import JLC_STACKUPS, parse_touchstone_sparam, run_jlc_dfm_aud
 from engine.jlceda_parser import ingest_jlceda_path
 from engine.lcsc_models import estimate_bom_cost_cny, find_lcsc_alternatives
 from engine.loop_stability import analyze_digital_bus_timing, compute_loop_stability, run_time_domain_injection_fra
+from engine.ngspice_bridge import compare_solvers_with_ngspice, get_ngspice_info, run_ngspice_batch
 from engine.optimizer import compute_instant_optimizations, run_pareto_optimization, verify_ai_action
 from engine.pcb_crosstalk import analyze_pcb_crosstalk
 from engine.pcb_physics import solve_pcb_thermal_and_pdn
@@ -80,13 +81,15 @@ def get_jlc_api_key_status() -> dict[str, Any]:
 
 def run_doctor() -> dict[str, Any]:
     sample_epro2 = ensure_sample_epro2_bundle(REPO_ROOT / "samples")
+    ng_info = get_ngspice_info()
     return {
         "ok": True,
         "engine": "EasySim Multi-Physics & JLCEDA Native Engine v1.0",
         "python": sys.version.split()[0],
         "numpy": np.__version__,
         "scipy": scipy.__version__,
-        "ngspiceExternal": shutil.which("ngspice"),
+        "ngspiceExternal": ng_info.get("path") or shutil.which("ngspice"),
+        "ngspice": ng_info,
         "jlcGateway": get_jlc_api_key_status(),
         "builtinProjects": len(get_builtin_projects()),
         "stackups": list(JLC_STACKUPS.keys()),
@@ -98,6 +101,17 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
     action = str(req.get("action", "")).lower()
     if action == "doctor":
         return run_doctor()
+
+    if action == "ngspice_status":
+        return get_ngspice_info()
+
+    if action == "compare_solvers":
+        netlist = str(req.get("netlist") or (req.get("project") or {}).get("spiceNetlist") or "")
+        return compare_solvers_with_ngspice(
+            netlist,
+            analyses=req.get("analyses") or ["OP", "TRAN", "AC"],
+            extra_models=str(req.get("vendorLib") or ""),
+        )
 
     if action == "presets":
         ensure_sample_epro2_bundle(REPO_ROOT / "samples")
@@ -113,7 +127,7 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
         probe = req.get("probeSignal")
         step_cfg = req.get("stepConfig")
         mc_runs = int(req.get("mcRuns") or 0)
-        return run_spice_bundle(
+        res = run_spice_bundle(
             netlist,
             analyses=analyses,
             probe_signal=probe,
@@ -122,6 +136,11 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             temp_c=float(req.get("tempC", req.get("ambientC", 25.0))),
             vendor_lib=req.get("vendorLib"),
         )
+        if str(req.get("solverEngine", "")).lower() == "ngspice-native":
+            ng_res = run_ngspice_batch(netlist, analyses=analyses, extra_models=str(req.get("vendorLib") or ""))
+            if ng_res and ng_res.get("op", {}).get("converged"):
+                res = {**res, **ng_res, "op": {**res.get("op", {}), "nodes": ng_res["op"]["nodes"]}}
+        return res
 
     if action == "pcb":
         pcb = req.get("pcb") or {}
@@ -167,6 +186,17 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             temp_c=amb_c,
             vendor_lib=vendor_lib,
         )
+        if str(req.get("solverEngine", "")).lower() == "ngspice-native":
+            ng_res = run_ngspice_batch(netlist, analyses=analyses, extra_models=str(vendor_lib or ""))
+            if ng_res and ng_res.get("op", {}).get("converged"):
+                spice_res = {
+                    **spice_res,
+                    "solverBackend": "ngspice-native",
+                    "ngspiceVersion": ng_res.get("ngspiceVersion"),
+                    "op": {**spice_res.get("op", {}), "nodes": ng_res["op"]["nodes"]},
+                    "tran": ng_res.get("tran") or spice_res.get("tran"),
+                    "ac": ng_res.get("ac") or spice_res.get("ac"),
+                }
         op_res = spice_res.get("op", {})
         pcb_geom = project.get("pcb", {})
         pcb_res = solve_pcb_thermal_and_pdn(

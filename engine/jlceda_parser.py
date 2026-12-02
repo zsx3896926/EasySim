@@ -546,12 +546,17 @@ def _build_pcb_from_recs(
         elif tp == "LINE" and "startX" in b and "endX" in b:
             lid = int(b.get("layerId") or 1)
             if lid in ({1, 2} | set(range(15, 47))):
+                tx1, ty1 = to_mm_x(b["startX"]), to_mm_y(b["startY"])
+                tx2, ty2 = to_mm_x(b["endX"]), to_mm_y(b["endY"])
+                if math.hypot(tx2 - tx1, ty2 - ty1) < 0.35:
+                    continue
+                t_net = str(b.get("net") or b.get("netName") or "").strip()
                 tracks.append(
                     {
                         "lyr": lid,
-                        "net": str(b.get("net") or ""),
+                        "net": t_net,
                         "w": max(0.127, to_mm_len(b.get("width", 10))),
-                        "pts": [to_mm_x(b["startX"]), to_mm_y(b["startY"]), to_mm_x(b["endX"]), to_mm_y(b["endY"])],
+                        "pts": [tx1, ty1, tx2, ty2],
                     }
                 )
         elif tp in ("POUR", "COPPER_AREA", "FILL", "POLY"):
@@ -576,10 +581,11 @@ def _build_pcb_from_recs(
                     px0, px1 = to_mm_x(min(pxs_m)), to_mm_x(max(pxs_m))
                     py0, py1 = to_mm_y(max(pys_m)), to_mm_y(min(pys_m))
                     if (px1 - px0) >= 2.0 and (py1 - py0) >= 2.0:
+                        p_net = str(b.get("net") or b.get("netName") or "GND").strip()
                         pours.append(
                             {
                                 "lyr": lid,
-                                "net": str(b.get("net") or "GND"),
+                                "net": p_net,
                                 "x0": round(min(px0, px1), 2),
                                 "y0": round(min(py0, py1), 2),
                                 "x1": round(max(px0, px1), 2),
@@ -655,7 +661,18 @@ def _build_pcb_from_recs(
             }
         )
 
-    track_stride = max(1, len(tracks) // 2400) if len(tracks) > 2400 else 1
+    if len(tracks) > 2400:
+        # Prioritize named signal/power tracks and longer spans before capping at 2400
+        tracks.sort(
+            key=lambda tr: (
+                1 if tr.get("net") else 0,
+                math.hypot(tr["pts"][2] - tr["pts"][0], tr["pts"][3] - tr["pts"][1]) if len(tr.get("pts", [])) >= 4 else 0.0,
+            ),
+            reverse=True,
+        )
+        tracks_out = tracks[:2400]
+    else:
+        tracks_out = tracks
     via_stride = max(1, len(vias) // 1600) if len(vias) > 1600 else 1
     pours.sort(key=lambda pr: (pr["x1"] - pr["x0"]) * (pr["y1"] - pr["y0"]), reverse=True)
     return {
@@ -664,7 +681,7 @@ def _build_pcb_from_recs(
         "layerCount": len(active_layers),
         "layers": active_layers,
         "footprints": footprints,
-        "tracks": tracks[::track_stride][:2400],
+        "tracks": tracks_out,
         "vias": vias[::via_stride][:1600],
         "pours": pours[:120],
         "compPadNets": dict(comp_pad_nets),

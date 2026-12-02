@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowClockwise,
   ArrowCounterClockwise,
@@ -26,12 +26,14 @@ import {
 } from '@phosphor-icons/react';
 import SchematicCanvas from './components/SchematicCanvas.jsx';
 import OscilloscopePanel from './components/OscilloscopePanel.jsx';
-import PcbPhysicsView from './components/PcbPhysicsView.jsx';
-import StackupSiView from './components/StackupSiView.jsx';
-import BomDfmView from './components/BomDfmView.jsx';
 import ProjectTree from './components/ProjectTree.jsx';
 import InspectorPanel from './components/InspectorPanel.jsx';
-import { GatewayModal, ImportModal } from './components/ImportModal.jsx';
+
+const PcbPhysicsView = lazy(() => import('./components/PcbPhysicsView.jsx'));
+const StackupSiView = lazy(() => import('./components/StackupSiView.jsx'));
+const BomDfmView = lazy(() => import('./components/BomDfmView.jsx'));
+const ImportModal = lazy(() => import('./components/ImportModal.jsx').then((m) => ({ default: m.ImportModal })));
+const GatewayModal = lazy(() => import('./components/ImportModal.jsx').then((m) => ({ default: m.GatewayModal })));
 
 export default function App() {
   const [theme, setTheme] = useState('light'); // 'light' | 'dark'
@@ -95,6 +97,8 @@ export default function App() {
   const [calResult, setCalResult] = useState(null);
   const [thermalCalResult, setThermalCalResult] = useState(null);
   const [tdFraResult, setTdFraResult] = useState(null);
+  const [ngspiceInfo, setNgspiceInfo] = useState(null);
+  const [ngspiceCompare, setNgspiceCompare] = useState(null);
   const [undoStack, setUndoStack] = useState([]);
   const [redoStack, setRedoStack] = useState([]);
 
@@ -203,6 +207,7 @@ export default function App() {
       setCalResult(null);
       setThermalCalResult(null);
       setTdFraResult(null);
+      setNgspiceCompare(null);
       setUndoStack([]);
       setRedoStack([]);
       setSchZoom(1.0);
@@ -239,6 +244,7 @@ export default function App() {
         const healthJson = await healthRes.json();
         const projJson = await projRes.json();
         setGatewayInfo(healthJson.gateway);
+        setNgspiceInfo(healthJson.ngspice || null);
         const list = projJson.projects || [];
         setProjects(list);
         setLocalCandidates(projJson.localCandidates || []);
@@ -747,6 +753,156 @@ export default function App() {
     };
     setActiveProject(nextProj);
     await runFullSimulation(nextProj, netlist, pcbEnv, siConfig, true);
+  };
+
+  const handleMoveSchematicPart = (des, dx, dy) => {
+    if (!activeProject || !des || (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5)) return;
+    pushUndoSnapshot(activeProject, netlist, pcbEnv, siConfig);
+    const sheetTargetIdx = Math.min(activeSheetIdx, Math.max(0, (activeProject.sheets || []).length - 1));
+    const nearPt = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by) <= 4.0;
+    const nextProj = {
+      ...activeProject,
+      sheets: (activeProject.sheets || []).map((sh, sIdx) => {
+        if (sIdx !== sheetTargetIdx) return sh;
+        let oldPins = [];
+        const nextParts = (sh.parts || []).map((pt) => {
+          if (pt.des !== des) return pt;
+          oldPins = (pt.pins || []).map((p) => ({ x: p.x, y: p.y }));
+          return {
+            ...pt,
+            x: Number((pt.x + dx).toFixed(1)),
+            y: Number((pt.y + dy).toFixed(1)),
+            cx: Number(((pt.cx ?? pt.x + pt.w * 0.5) + dx).toFixed(1)),
+            cy: Number(((pt.cy ?? pt.y + pt.h * 0.5) + dy).toFixed(1)),
+            moveDx: Number(((pt.moveDx || 0) + dx).toFixed(1)),
+            moveDy: Number(((pt.moveDy || 0) + dy).toFixed(1)),
+            pins: (pt.pins || []).map((p) => ({
+              ...p,
+              x: Number((p.x + dx).toFixed(1)),
+              y: Number((p.y + dy).toFixed(1)),
+            })),
+          };
+        });
+        const nextWires = (sh.wires || []).map((w) => {
+          let x1 = w.x1;
+          let y1 = w.y1;
+          let x2 = w.x2;
+          let y2 = w.y2;
+          if (oldPins.some((opPin) => nearPt(w.x1, w.y1, opPin.x, opPin.y))) {
+            x1 = Number((w.x1 + dx).toFixed(1));
+            y1 = Number((w.y1 + dy).toFixed(1));
+          }
+          if (oldPins.some((opPin) => nearPt(w.x2, w.y2, opPin.x, opPin.y))) {
+            x2 = Number((w.x2 + dx).toFixed(1));
+            y2 = Number((w.y2 + dy).toFixed(1));
+          }
+          return { ...w, x1, y1, x2, y2 };
+        });
+        return { ...sh, parts: nextParts, wires: nextWires };
+      }),
+    };
+    setActiveProject(nextProj);
+  };
+
+  const handleConnectPins = async (pinA, pinB) => {
+    if (!activeProject || !pinA || !pinB) return;
+    pushUndoSnapshot(activeProject, netlist, pcbEnv, siConfig);
+    const isGndA = pinA.net === '0' || /^GND$/i.test(pinA.net || '');
+    const isGndB = pinB.net === '0' || /^GND$/i.test(pinB.net || '');
+    const targetNet = isGndA || isGndB ? '0' : pinA.net || pinB.net || `NET_${Date.now().toString().slice(-3)}`;
+    const newSegs = [];
+    if (Math.abs(pinB.x - pinA.x) > 0.5) {
+      newSegs.push({ x1: pinA.x, y1: pinA.y, x2: pinB.x, y2: pinA.y, net: targetNet });
+    }
+    if (Math.abs(pinB.y - pinA.y) > 0.5) {
+      newSegs.push({ x1: pinB.x, y1: pinA.y, x2: pinB.x, y2: pinB.y, net: targetNet });
+    }
+    if (newSegs.length === 0) {
+      newSegs.push({ x1: pinA.x, y1: pinA.y, x2: pinB.x, y2: pinB.y, net: targetNet });
+    }
+    const sheetTargetIdx = Math.min(activeSheetIdx, Math.max(0, (activeProject.sheets || []).length - 1));
+    const nextProj = {
+      ...activeProject,
+      sheets: (activeProject.sheets || []).map((sh, sIdx) => {
+        if (sIdx !== sheetTargetIdx) return sh;
+        return {
+          ...sh,
+          wires: [...(sh.wires || []), ...newSegs],
+          parts: (sh.parts || []).map((pt) => {
+            if (pt.des !== pinB.partDes && pt.des !== pinA.partDes) return pt;
+            return {
+              ...pt,
+              pins: (pt.pins || []).map((p, idx) => {
+                const matchA = pt.des === pinA.partDes && String(p.num ?? idx) === String(pinA.pinNum);
+                const matchB = pt.des === pinB.partDes && String(p.num ?? idx) === String(pinB.pinNum);
+                if (matchA || matchB) return { ...p, net: targetNet };
+                return p;
+              }),
+            };
+          }),
+        };
+      }),
+    };
+    let nextNet = netlist;
+    const oldNetB = pinB.net;
+    if (oldNetB && oldNetB !== targetNet && !/^(0|GND)$/i.test(oldNetB)) {
+      const escDes = pinB.partDes.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const escOld = oldNetB.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      nextNet = netlist
+        .split(/\r?\n/)
+        .map((raw) => {
+          if (!new RegExp(`^(?:X_)?${escDes}\\s+`, 'i').test(raw.trim())) return raw;
+          return raw.replace(new RegExp(`\\b${escOld}\\b`, 'g'), targetNet);
+        })
+        .join('\n');
+    }
+    setActiveProject(nextProj);
+    if (nextNet !== netlist) {
+      setNetlist(nextNet);
+      await runFullSimulation(nextProj, nextNet, pcbEnv, siConfig, true);
+    }
+  };
+
+  const handleDeleteWire = (wireIdx) => {
+    if (!activeProject || wireIdx < 0) return;
+    pushUndoSnapshot(activeProject, netlist, pcbEnv, siConfig);
+    const sheetTargetIdx = Math.min(activeSheetIdx, Math.max(0, (activeProject.sheets || []).length - 1));
+    const nextProj = {
+      ...activeProject,
+      sheets: (activeProject.sheets || []).map((sh, sIdx) => {
+        if (sIdx !== sheetTargetIdx) return sh;
+        return {
+          ...sh,
+          wires: (sh.wires || []).filter((_, i) => i !== wireIdx),
+        };
+      }),
+    };
+    setActiveProject(nextProj);
+  };
+
+  const handleCompareNgspice = async () => {
+    if (!activeProject) return;
+    setErrorBanner('');
+    setSimRunning(true);
+    try {
+      const resp = await fetch('/api/simulate/compare-ngspice', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: activeProject,
+          netlist,
+          analyses: ['OP', 'TRAN', 'AC'],
+          vendorLib: vendorLib || '',
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'ngspice comparison failed');
+      setNgspiceCompare(data);
+    } catch (err) {
+      setErrorBanner(`ngspice 实核对比失败: ${err.message}`);
+    } finally {
+      setSimRunning(false);
+    }
   };
 
   const handleUpdateTrackWidth = async (netName, widthMm) => {
@@ -1570,6 +1726,9 @@ export default function App() {
                   onQuickEditPart={handleQuickEditPart}
                   onAddComponent={handleAddComponent}
                   onDeleteComponent={handleDeleteComponent}
+                  onMoveSchematicPart={handleMoveSchematicPart}
+                  onConnectPins={handleConnectPins}
+                  onDeleteWire={handleDeleteWire}
                 />
                 <div
                   className="es-split-handle"
@@ -1596,6 +1755,10 @@ export default function App() {
                   calResult={calResult}
                   onCalibrateCsv={handleCalibrateCsv}
                   onApplyCalibratedNetlist={handleApplyCalibratedNetlist}
+                  ngspiceInfo={ngspiceInfo}
+                  ngspiceCompare={ngspiceCompare}
+                  onCompareNgspice={handleCompareNgspice}
+                  onClearNgspiceCompare={() => setNgspiceCompare(null)}
                   simRunning={simRunning}
                 />
               </div>
@@ -1621,75 +1784,87 @@ export default function App() {
                 onRunSubcircuit={handleRunSubcircuit}
                 subcircuitActive={Boolean(subcircuitInfo?.active)}
                 onRestoreFullNetlist={handleRestoreFullNetlist}
+                onQuickEditPart={handleQuickEditPart}
+                onAddComponent={handleAddComponent}
+                onDeleteComponent={handleDeleteComponent}
+                onMoveSchematicPart={handleMoveSchematicPart}
+                onConnectPins={handleConnectPins}
+                onDeleteWire={handleDeleteWire}
               />
             )
           )}
 
           {workspaceTab === 'PCB_PHYS' && (
-            <PcbPhysicsView
-              renderMode="canvas"
-              fieldMode={pcbFieldMode}
-              onFieldModeChange={setPcbFieldMode}
-              project={activeProject}
-              pcbPhysics={simData?.pcbPhysics}
-              pcbEnv={pcbEnv}
-              onPcbEnvChange={setPcbEnv}
-              onReSolvePcb={handleReSolvePcb}
-              selectedPartDes={selectedPart?.des || null}
-              onSelectPartDes={handleSelectPartDes}
-              electroThermal={simData?.electroThermal}
-              onMoveFootprint={handleMoveFootprint}
-              onAddThermalVia={handleAddThermalVia}
-              onAddCopperPour={handleAddCopperPour}
-              simRunning={simRunning}
-            />
+            <Suspense fallback={<div className="es-panel" style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>正在加载 PCB 物理场引擎...</div>}>
+              <PcbPhysicsView
+                renderMode="canvas"
+                fieldMode={pcbFieldMode}
+                onFieldModeChange={setPcbFieldMode}
+                project={activeProject}
+                pcbPhysics={simData?.pcbPhysics}
+                pcbEnv={pcbEnv}
+                onPcbEnvChange={setPcbEnv}
+                onReSolvePcb={handleReSolvePcb}
+                selectedPartDes={selectedPart?.des || null}
+                onSelectPartDes={handleSelectPartDes}
+                electroThermal={simData?.electroThermal}
+                onMoveFootprint={handleMoveFootprint}
+                onAddThermalVia={handleAddThermalVia}
+                onAddCopperPour={handleAddCopperPour}
+                simRunning={simRunning}
+              />
+            </Suspense>
           )}
 
           {workspaceTab === 'JLC_SI' && (
-            <StackupSiView
-              renderMode="canvas"
-              siResult={simData?.si}
-              siConfig={siConfig}
-              onSiConfigChange={setSiConfig}
-              onReSolveSi={handleReSolveSi}
-              pcbPhysics={simData?.pcbPhysics}
-              crosstalk={simData?.crosstalk}
-              emField2d={simData?.emField2d}
-              onImportTouchstone={handleImportTouchstone}
-              customSParamsName={customSParamsName}
-              simRunning={simRunning}
-            />
+            <Suspense fallback={<div className="es-panel" style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>正在加载信号完整性求解器...</div>}>
+              <StackupSiView
+                renderMode="canvas"
+                siResult={simData?.si}
+                siConfig={siConfig}
+                onSiConfigChange={setSiConfig}
+                onReSolveSi={handleReSolveSi}
+                pcbPhysics={simData?.pcbPhysics}
+                crosstalk={simData?.crosstalk}
+                emField2d={simData?.emField2d}
+                onImportTouchstone={handleImportTouchstone}
+                customSParamsName={customSParamsName}
+                simRunning={simRunning}
+              />
+            </Suspense>
           )}
 
           {workspaceTab === 'BOM_DFM' && (
-            <BomDfmView
-              renderMode="canvas"
-              project={activeProject}
-              spiceOp={op}
-              pcbPhysics={simData?.pcbPhysics}
-              siResult={simData?.si}
-              dfmChecks={simData?.dfmChecks}
-              bomCost={simData?.bomCost}
-              bomAlternatives={simData?.bomAlternatives || []}
-              ecoDiff={simData?.ecoDiff || null}
-              baselineSnapshot={baselineSnapshot}
-              emiResult={simData?.emi}
-              loopStability={simData?.loopStability}
-              busTiming={simData?.busTiming}
-              onResetBaseline={() =>
-                setBaselineSnapshot({
-                  maxTjC: Number(simData?.pcbPhysics?.thermal?.maxJunctionC ?? 25),
-                  totalPowerMw: Number(((op?.totalPowerW || 0) * 1000).toFixed(1)),
-                  pdnPeakZOhm: Number(simData?.pcbPhysics?.pdnImpedance?.peakZOhm ?? 0),
-                  siMismatchPct: Number(simData?.si?.results?.mismatchPct ?? 0),
-                  emiMarginDb: Number(simData?.emi?.marginDb ?? 0),
-                  phaseMarginDeg: Number(simData?.loopStability?.phaseMarginDeg ?? 60),
-                  bomCostCny: Number(simData?.bomCost?.totalCostCny ?? 0),
-                })
-              }
-              onExportEpro2={handleExportEpro2}
-              exportBusy={epro2ExportBusy}
-            />
+            <Suspense fallback={<div className="es-panel" style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>正在加载 BOM / DFM 审计视图...</div>}>
+              <BomDfmView
+                renderMode="canvas"
+                project={activeProject}
+                spiceOp={op}
+                pcbPhysics={simData?.pcbPhysics}
+                siResult={simData?.si}
+                dfmChecks={simData?.dfmChecks}
+                bomCost={simData?.bomCost}
+                bomAlternatives={simData?.bomAlternatives || []}
+                ecoDiff={simData?.ecoDiff || null}
+                baselineSnapshot={baselineSnapshot}
+                emiResult={simData?.emi}
+                loopStability={simData?.loopStability}
+                busTiming={simData?.busTiming}
+                onResetBaseline={() =>
+                  setBaselineSnapshot({
+                    maxTjC: Number(simData?.pcbPhysics?.thermal?.maxJunctionC ?? 25),
+                    totalPowerMw: Number(((op?.totalPowerW || 0) * 1000).toFixed(1)),
+                    pdnPeakZOhm: Number(simData?.pcbPhysics?.pdnImpedance?.peakZOhm ?? 0),
+                    siMismatchPct: Number(simData?.si?.results?.mismatchPct ?? 0),
+                    emiMarginDb: Number(simData?.emi?.marginDb ?? 0),
+                    phaseMarginDeg: Number(simData?.loopStability?.phaseMarginDeg ?? 60),
+                    bomCostCny: Number(simData?.bomCost?.totalCostCny ?? 0),
+                  })
+                }
+                onExportEpro2={handleExportEpro2}
+                exportBusy={epro2ExportBusy}
+              />
+            </Suspense>
           )}
         </main>
 
@@ -1788,23 +1963,31 @@ export default function App() {
         </div>
       </footer>
 
-      <ImportModal
-        open={importModalOpen}
-        onClose={() => setImportModalOpen(false)}
-        localCandidates={localCandidates}
-        onImportFile={handleImportFile}
-        onImportPath={handleImportPath}
-        onImportModelFile={handleImportModelFile}
-        modelStatusMsg={modelStatusMsg}
-        busy={importBusy}
-      />
+      {importModalOpen && (
+        <Suspense fallback={null}>
+          <ImportModal
+            open={importModalOpen}
+            onClose={() => setImportModalOpen(false)}
+            localCandidates={localCandidates}
+            onImportFile={handleImportFile}
+            onImportPath={handleImportPath}
+            onImportModelFile={handleImportModelFile}
+            modelStatusMsg={modelStatusMsg}
+            busy={importBusy}
+          />
+        </Suspense>
+      )}
 
-      <GatewayModal
-        open={gatewayModalOpen}
-        onClose={() => setGatewayModalOpen(false)}
-        gatewayInfo={gatewayInfo}
-        onSaveGateway={handleSaveGateway}
-      />
+      {gatewayModalOpen && (
+        <Suspense fallback={null}>
+          <GatewayModal
+            open={gatewayModalOpen}
+            onClose={() => setGatewayModalOpen(false)}
+            gatewayInfo={gatewayInfo}
+            onSaveGateway={handleSaveGateway}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

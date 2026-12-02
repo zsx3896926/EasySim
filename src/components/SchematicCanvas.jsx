@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowCounterClockwise, Play } from '@phosphor-icons/react';
 
 const CHANNEL_COLORS = ['var(--ch1)', 'var(--ch2)', 'var(--ch3)', 'var(--ch4)'];
@@ -31,15 +31,35 @@ export default function SchematicCanvas({
   onQuickEditPart,
   onAddComponent,
   onDeleteComponent,
+  onMoveSchematicPart,
+  onConnectPins,
+  onDeleteWire,
 }) {
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [marquee, setMarquee] = useState(null); // { x0, y0, x1, y1 } in SVG coords
   const [boxSelectedDes, setBoxSelectedDes] = useState([]);
   const [quickEdit, setQuickEdit] = useState(null); // { des, val }
+  const [schTool, setSchTool] = useState('SELECT'); // 'SELECT' | 'MOVE' | 'WIRE' | 'DEL_WIRE'
+  const [draggingPart, setDraggingPart] = useState(null); // { des, startX, startY, dx, dy }
+  const [wireStart, setWireStart] = useState(null); // { partDes, pinNum, pinName, x, y, net }
+  const [wireCursor, setWireCursor] = useState(null); // { x, y }
+  const [hoveredWireIdx, setHoveredWireIdx] = useState(null);
   const svgRef = useRef(null);
   const dragRef = useRef(null);
   const boxDragRef = useRef(null);
   const movedRef = useRef(false);
+
+  useEffect(() => {
+    const onEsc = (e) => {
+      if (e.key === 'Escape') {
+        setWireStart(null);
+        setWireCursor(null);
+        setDraggingPart(null);
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, []);
 
   const sheets = project?.sheets || [];
   const activeSheet = sheets[sheetIdx] || sheets[0] || null;
@@ -151,6 +171,20 @@ export default function SchematicCanvas({
   };
 
   const handleMouseMove = (e) => {
+    if (draggingPart) {
+      movedRef.current = true;
+      const sp = clientToSvgPoint(e.clientX, e.clientY);
+      if (sp) {
+        const dx = Math.round((sp.x - draggingPart.startX) / 2) * 2;
+        const dy = Math.round((sp.y - draggingPart.startY) / 2) * 2;
+        setDraggingPart((prev) => (prev ? { ...prev, dx, dy } : null));
+      }
+      return;
+    }
+    if (schTool === 'WIRE' && wireStart) {
+      const sp = clientToSvgPoint(e.clientX, e.clientY);
+      if (sp) setWireCursor({ x: Math.round(sp.x), y: Math.round(sp.y) });
+    }
     if (boxDragRef.current) {
       movedRef.current = true;
       const sp = clientToSvgPoint(e.clientX, e.clientY);
@@ -168,6 +202,13 @@ export default function SchematicCanvas({
   };
 
   const handleMouseUp = () => {
+    if (draggingPart) {
+      const done = draggingPart;
+      setDraggingPart(null);
+      if ((Math.abs(done.dx) >= 2 || Math.abs(done.dy) >= 2) && onMoveSchematicPart) {
+        onMoveSchematicPart(done.des, done.dx, done.dy);
+      }
+    }
     if (boxDragRef.current && marquee && activeSheet) {
       const rx0 = Math.min(marquee.x0, marquee.x1);
       const rx1 = Math.max(marquee.x0, marquee.x1);
@@ -239,6 +280,10 @@ export default function SchematicCanvas({
             onMouseUp={handleMouseUp}
             onMouseLeave={handleMouseUp}
             onClick={() => {
+              if (schTool === 'WIRE' && wireStart) {
+                setWireStart(null);
+                setWireCursor(null);
+              }
               if (!movedRef.current && !boxSelectMode && onSelectPart) onSelectPart(null);
             }}
           >
@@ -359,13 +404,25 @@ export default function SchematicCanvas({
               {(activeSheet.wires || []).map((w, idx) => {
                 const sig = w.net && w.net !== '0' ? `V(${w.net})` : '';
                 const probeCol = sig ? probeColorMap[sig] : null;
+                const isDelHover = schTool === 'DEL_WIRE' && hoveredWireIdx === idx;
                 return (
                   <g
                     key={idx}
-                    style={{ cursor: sig && !boxSelectMode ? 'pointer' : 'inherit' }}
+                    style={{ cursor: schTool === 'DEL_WIRE' ? 'not-allowed' : sig && !boxSelectMode ? 'pointer' : 'inherit' }}
+                    onMouseEnter={() => {
+                      if (schTool === 'DEL_WIRE') setHoveredWireIdx(idx);
+                    }}
+                    onMouseLeave={() => {
+                      if (hoveredWireIdx === idx) setHoveredWireIdx(null);
+                    }}
                     onClick={(e) => {
                       if (boxSelectMode) return;
                       e.stopPropagation();
+                      if (schTool === 'DEL_WIRE' && onDeleteWire) {
+                        onDeleteWire(idx);
+                        setHoveredWireIdx(null);
+                        return;
+                      }
                       if (sig) onToggleProbe(sig);
                     }}
                   >
@@ -375,13 +432,24 @@ export default function SchematicCanvas({
                       y1={w.y1}
                       x2={w.x2}
                       y2={w.y2}
-                      stroke={probeCol || (w.net === '0' ? 'var(--sch-gnd)' : 'var(--sch-wire)')}
-                      strokeWidth={probeCol ? 2.3 : 1.45}
+                      stroke={isDelHover ? 'var(--crit)' : probeCol || (w.net === '0' ? 'var(--sch-gnd)' : 'var(--sch-wire)')}
+                      strokeWidth={isDelHover ? 2.6 : probeCol ? 2.3 : 1.45}
                       strokeLinecap="round"
                     />
                   </g>
                 );
               })}
+
+              {schTool === 'WIRE' && wireStart && wireCursor && (
+                <path
+                  d={`M ${wireStart.x} ${wireStart.y} L ${wireCursor.x} ${wireStart.y} L ${wireCursor.x} ${wireCursor.y}`}
+                  fill="none"
+                  stroke="var(--accent)"
+                  strokeWidth="1.7"
+                  strokeDasharray="4 3"
+                  pointerEvents="none"
+                />
+              )}
 
               {junctionPoints.map((jp, idx) => {
                 const sig = jp.net && jp.net !== '0' ? `V(${jp.net})` : '';
@@ -441,10 +509,26 @@ export default function SchematicCanvas({
                 const valY = isIcBox ? pt.cy + 3 : isVert ? pt.cy + 7 : pt.y + pt.h + 10;
                 const valAnchor = isVert ? 'start' : 'middle';
 
+                const isDragging = draggingPart && draggingPart.des === pt.des;
+                const dragTx = isDragging ? draggingPart.dx : 0;
+                const dragTy = isDragging ? draggingPart.dy : 0;
+                const bodyTx = pt.moveDx || 0;
+                const bodyTy = pt.moveDy || 0;
+
                 return (
                   <g
                     key={`${pt.des}-${ptIdx}`}
-                    style={{ cursor: boxSelectMode ? 'crosshair' : 'pointer' }}
+                    transform={dragTx || dragTy ? `translate(${dragTx}, ${dragTy})` : undefined}
+                    style={{ cursor: boxSelectMode ? 'crosshair' : schTool === 'MOVE' ? 'grab' : 'pointer' }}
+                    onMouseDown={(e) => {
+                      if (boxSelectMode || schTool !== 'MOVE' || e.button !== 0) return;
+                      e.stopPropagation();
+                      const sp = clientToSvgPoint(e.clientX, e.clientY);
+                      if (sp) {
+                        setDraggingPart({ des: pt.des, startX: sp.x, startY: sp.y, dx: 0, dy: 0 });
+                        if (onSelectPart) onSelectPart(pt);
+                      }
+                    }}
                     onClick={(e) => {
                       if (boxSelectMode) return;
                       e.stopPropagation();
@@ -483,7 +567,7 @@ export default function SchematicCanvas({
                         strokeDasharray="3 2"
                       />
                     )}
-                    <g dangerouslySetInnerHTML={{ __html: pt.svgBody }} />
+                    <g transform={bodyTx || bodyTy ? `translate(${bodyTx}, ${bodyTy})` : undefined} dangerouslySetInnerHTML={{ __html: pt.svgBody }} />
                     <text
                       x={desX}
                       y={desY}
@@ -540,19 +624,49 @@ export default function SchematicCanvas({
                     {(pt.pins || []).map((pin, pIdx) => {
                       const sig = pin.net && pin.net !== '0' ? `V(${pin.net})` : '';
                       const pCol = sig ? probeColorMap[sig] : null;
+                      const isWireStart =
+                        schTool === 'WIRE' &&
+                        wireStart &&
+                        wireStart.partDes === pt.des &&
+                        String(wireStart.pinNum) === String(pin.num ?? pIdx);
+                      const isWireTargetReady = schTool === 'WIRE';
                       return (
                         <circle
                           key={pIdx}
                           cx={pin.x}
                           cy={pin.y}
-                          r={pCol ? 3.5 : 2.1}
-                          fill={pCol || 'var(--sch-pin)'}
-                          stroke="var(--sch-paper)"
-                          strokeWidth="0.8"
-                          style={{ cursor: sig && !boxSelectMode ? 'pointer' : 'inherit' }}
+                          r={isWireStart ? 4.8 : isWireTargetReady ? 3.8 : pCol ? 3.5 : 2.1}
+                          fill={isWireStart ? 'var(--accent)' : pCol || 'var(--sch-pin)'}
+                          stroke={isWireTargetReady ? 'var(--accent)' : 'var(--sch-paper)'}
+                          strokeWidth={isWireTargetReady ? '1.1' : '0.8'}
+                          style={{ cursor: isWireTargetReady ? 'crosshair' : sig && !boxSelectMode ? 'pointer' : 'inherit' }}
+                          onMouseDown={(e) => {
+                            if (isWireTargetReady) e.stopPropagation();
+                          }}
                           onClick={(e) => {
                             if (boxSelectMode) return;
                             e.stopPropagation();
+                            if (isWireTargetReady) {
+                              const clickedPin = {
+                                partDes: pt.des,
+                                pinNum: String(pin.num ?? pIdx),
+                                pinName: pin.name || String(pIdx + 1),
+                                x: pin.x,
+                                y: pin.y,
+                                net: pin.net || '',
+                              };
+                              if (!wireStart) {
+                                setWireStart(clickedPin);
+                                setWireCursor({ x: pin.x, y: pin.y });
+                              } else {
+                                if (wireStart.partDes !== clickedPin.partDes || wireStart.pinNum !== clickedPin.pinNum) {
+                                  if (onConnectPins) onConnectPins(wireStart, clickedPin);
+                                }
+                                setWireStart(null);
+                                setWireCursor(null);
+                              }
+                              return;
+                            }
                             if (sig) onToggleProbe(sig);
                           }}
                         >
@@ -700,7 +814,7 @@ export default function SchematicCanvas({
             </div>
           )}
 
-          {(onAddComponent || onDeleteComponent) && (
+          {(onAddComponent || onDeleteComponent || onMoveSchematicPart || onConnectPins) && (
             <div
               onClick={(e) => e.stopPropagation()}
               onMouseDown={(e) => e.stopPropagation()}
@@ -715,24 +829,45 @@ export default function SchematicCanvas({
                 padding: '3px 6px',
                 display: 'flex',
                 alignItems: 'center',
+                flexWrap: 'wrap',
                 gap: 5,
                 fontSize: 10.5,
                 boxShadow: '0 4px 10px rgba(0,0,0,0.08)',
+                maxWidth: 'calc(100% - 24px)',
               }}
             >
-              <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 9.5, marginRight: 2 }}>
-                自由放置:
-              </span>
+              {[
+                { id: 'SELECT', label: '选择', title: '点选器件 / 放置电压电流探针' },
+                { id: 'MOVE', label: '移动', title: '按住器件直接拖拽挪位，相连导线同步联动' },
+                { id: 'WIRE', label: '连线', title: '依次点击引脚 A 与引脚 B 进行正交连线并同步网表' },
+                { id: 'DEL_WIRE', label: '删线', title: '点击任意导线删除一段连接' },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={`es-chip ${schTool === m.id ? 'active' : ''}`}
+                  title={m.title}
+                  onClick={() => {
+                    setSchTool(m.id);
+                    setWireStart(null);
+                    setWireCursor(null);
+                    setHoveredWireIdx(null);
+                  }}
+                >
+                  {m.label}
+                </button>
+              ))}
+              <span style={{ color: 'var(--border-strong)' }}>|</span>
               {onAddComponent && (
                 <>
                   <button type="button" className="es-chip" onClick={() => onAddComponent('R')} title="向主输出轨自由并联新电阻并自动重绘网表与原理图">
-                    + 电阻 R
+                    + R
                   </button>
                   <button type="button" className="es-chip" onClick={() => onAddComponent('C')} title="向主输出轨自由并联新去耦电容">
-                    + 电容 C
+                    + C
                   </button>
                   <button type="button" className="es-chip" onClick={() => onAddComponent('TVS')} title="在输入端自由并联 8kV TVS 钳位器件">
-                    + TVS 钳位
+                    + TVS
                   </button>
                 </>
               )}
@@ -746,6 +881,11 @@ export default function SchematicCanvas({
                 >
                   删除 {selectedPartDes}
                 </button>
+              )}
+              {schTool === 'WIRE' && wireStart && (
+                <span className="mono" style={{ color: 'var(--accent)', fontSize: 10 }}>
+                  起点 {wireStart.partDes}.{wireStart.pinName} -&gt; 请点击目标引脚 (Esc 取消)
+                </span>
               )}
             </div>
           )}

@@ -88,13 +88,53 @@ def analyze_pcb_crosstalk(
     er = float(st.get("er", 4.6))
 
     segs = _collect_segments(pcb_d)
+    if len(segs) > 1200:
+        segs.sort(key=lambda s: s["len"], reverse=True)
+        segs = segs[:1200]
+
     pair_acc: dict[tuple[str, str], dict[str, float]] = {}
 
-    for i in range(len(segs)):
-        s_a = segs[i]
-        for j in range(i + 1, len(segs)):
+    # 2D spatial bucket index per PCB layer (4mm cells, +/- 4 cell search covers <=16mm)
+    cell_mm = 4.0
+    buckets: dict[tuple[int, int, int], list[int]] = {}
+    for idx, s in enumerate(segs):
+        x0, y0, x1, y1 = s["seg"]
+        cx0 = int(math.floor(min(x0, x1) / cell_mm))
+        cx1 = int(math.floor(max(x0, x1) / cell_mm))
+        cy0 = int(math.floor(min(y0, y1) / cell_mm))
+        cy1 = int(math.floor(max(y0, y1) / cell_mm))
+        lyr = s["lyr"]
+        for gx in range(cx0, cx1 + 1):
+            for gy in range(cy0, cy1 + 1):
+                buckets.setdefault((lyr, gx, gy), []).append(idx)
+
+    tested_pairs: set[tuple[int, int]] = set()
+    for i, s_a in enumerate(segs):
+        x0, y0, x1, y1 = s_a["seg"]
+        ax_min, ax_max = min(x0, x1) - 15.5, max(x0, x1) + 15.5
+        ay_min, ay_max = min(y0, y1) - 15.5, max(y0, y1) + 15.5
+        cx0 = int(math.floor(ax_min / cell_mm))
+        cx1 = int(math.floor(ax_max / cell_mm))
+        cy0 = int(math.floor(ay_min / cell_mm))
+        cy1 = int(math.floor(ay_max / cell_mm))
+        lyr = s_a["lyr"]
+        net_a_u = s_a["net"].upper()
+        cand_js: set[int] = set()
+        for gx in range(cx0, cx1 + 1):
+            for gy in range(cy0, cy1 + 1):
+                for j in buckets.get((lyr, gx, gy), ()):
+                    if j > i:
+                        cand_js.add(j)
+
+        for j in cand_js:
+            if (i, j) in tested_pairs:
+                continue
+            tested_pairs.add((i, j))
             s_b = segs[j]
-            if s_a["lyr"] != s_b["lyr"] or s_a["net"].upper() == s_b["net"].upper():
+            if s_b["net"].upper() == net_a_u:
+                continue
+            bx0, by0, bx1, by1 = s_b["seg"]
+            if max(bx0, bx1) < ax_min or min(bx0, bx1) > ax_max or max(by0, by1) < ay_min or min(by0, by1) > ay_max:
                 continue
             dist = _seg_to_seg_dist(s_a["seg"], s_b["seg"])
             gap = max(0.08, dist - 0.5 * (s_a["w"] + s_b["w"]))
@@ -108,7 +148,7 @@ def analyze_pcb_crosstalk(
             key = (n1, n2)
             cur = pair_acc.get(key)
             if cur is None:
-                pair_acc[key] = {"minGapMm": gap, "coupledLenMm": max(0.5, eff_len), "layer": float(s_a["lyr"])}
+                pair_acc[key] = {"minGapMm": gap, "coupledLenMm": max(0.5, eff_len), "layer": float(lyr)}
             else:
                 cur["minGapMm"] = min(cur["minGapMm"], gap)
                 cur["coupledLenMm"] += max(0.0, eff_len)

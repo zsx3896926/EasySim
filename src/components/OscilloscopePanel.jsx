@@ -48,6 +48,10 @@ export default function OscilloscopePanel({
   calResult = null,
   onCalibrateCsv,
   onApplyCalibratedNetlist,
+  ngspiceInfo = null,
+  ngspiceCompare = null,
+  onCompareNgspice,
+  onClearNgspiceCompare,
   simRunning,
 }) {
   const [mode, setMode] = useState('TRAN'); // TRAN | AC | FFT | EMI | FRA | STEP | MC
@@ -199,7 +203,17 @@ export default function OscilloscopePanel({
           .map((v, i) => `${i === 0 ? 'M' : 'L'}${(PAD.l + (baseT[i] / btMax) * pw).toFixed(1)},${yFn(v).toFixed(1)}`)
           .join(' ');
       }
-      return { sig, color: col, d, ghostD, arr, isI };
+      let ngD = '';
+      const ngTran = ngspiceCompare?.ngspiceResult?.tran;
+      const ngArr = getDisplayArr(ngTran, sig);
+      const ngT = ngTran?.timeS;
+      if (ngArr?.length && ngT?.length) {
+        const ntMax = ngT[ngT.length - 1] || tMax;
+        ngD = ngArr
+          .map((v, i) => `${i === 0 ? 'M' : 'L'}${(PAD.l + (ngT[i] / Math.max(1e-12, ntMax)) * pw).toFixed(1)},${yFn(v).toFixed(1)}`)
+          .join(' ');
+      }
+      return { sig, color: col, d, ghostD, ngD, arr, isI };
     });
 
     const idxA = Math.min(times.length - 1, Math.max(0, Math.round(cursorAFrac * (times.length - 1))));
@@ -224,7 +238,7 @@ export default function OscilloscopePanel({
       dv: vB - vA,
       primarySig: primary?.sig || probesToPlot[0],
     };
-  }, [tran, baselineSpice, probesToPlot, acCoupled, useSplitAxis, cursorAFrac, cursorBFrac, pw, ph, PAD.l, PAD.t]);
+  }, [tran, baselineSpice, ngspiceCompare, probesToPlot, acCoupled, useSplitAxis, cursorAFrac, cursorBFrac, pw, ph, PAD.l, PAD.t]);
 
   const acRender = useMemo(() => {
     if (!ac?.freqHz?.length || !acProbes.length) return null;
@@ -343,11 +357,58 @@ export default function OscilloscopePanel({
               />
             </label>
           )}
+          {onCompareNgspice && (
+            <button
+              type="button"
+              className={`es-chip ${ngspiceCompare ? 'active' : ''}`}
+              disabled={simRunning}
+              onClick={onCompareNgspice}
+              title={ngspiceInfo?.available ? `调用本地 ${ngspiceInfo.version} 编译内核并行交叉校验当前网表` : '调用 ngspice 编译内核交叉校验'}
+            >
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: '50%',
+                  background: ngspiceInfo?.available ? '#16a34a' : '#9ca3af',
+                  display: 'inline-block',
+                }}
+              />
+              ngspice 实核对比
+            </button>
+          )}
           <button type="button" className="es-chip" onClick={exportCsv}>
             <DownloadSimple size={11} /> 导出 CSV
           </button>
         </div>
       </div>
+
+      {ngspiceCompare && (
+        <div
+          className="mono"
+          style={{
+            padding: '4px 10px',
+            background: ngspiceCompare.ngspiceAvailable ? 'rgba(22, 163, 74, 0.08)' : 'rgba(234, 179, 8, 0.1)',
+            borderBottom: '1px solid var(--border)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            fontSize: 10.5,
+            gap: 8,
+            flexWrap: 'wrap',
+          }}
+        >
+          <span style={{ color: ngspiceCompare.ngspiceAvailable ? 'var(--pass)' : 'var(--warn)', fontWeight: 600 }}>
+            {ngspiceCompare.summary}
+            {ngspiceCompare.opComparison?.slice(0, 3).map((c) => ` | ${c.node}: ${c.mnaV}V vs ${c.ngspiceV}V`).join('')}
+          </span>
+          {onClearNgspiceCompare && (
+            <button type="button" className="es-chip" onClick={onClearNgspiceCompare}>
+              收起对比
+            </button>
+          )}
+        </div>
+      )}
 
       {calResult && (
         <div
@@ -726,6 +787,9 @@ export default function OscilloscopePanel({
               <g key={p.sig}>
                 {p.ghostD && (
                   <path d={p.ghostD} fill="none" stroke={p.color} strokeWidth="1.3" strokeDasharray="4 4" opacity="0.40" />
+                )}
+                {p.ngD && (
+                  <path d={p.ngD} fill="none" stroke={p.color} strokeWidth="1.5" strokeDasharray="2 3" opacity="0.82" />
                 )}
                 <path d={p.d} fill="none" stroke={p.color} strokeWidth="1.85" />
               </g>

@@ -797,6 +797,7 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, {
         ok: true,
         engine: doc,
+        ngspice: doc.ngspice || { available: false },
         gateway: {
           configured: Boolean(gatewayState.key),
           keyLength: gatewayState.key.length,
@@ -900,6 +901,7 @@ const server = http.createServer(async (req, res) => {
         siConfig: body.siConfig || proj.siConfig,
         vendorLib: body.vendorLib || null,
         customSParams: body.customSParams || null,
+        solverEngine: body.solverEngine || 'easysim-mna',
       });
       sendJson(res, 200, result);
       return;
@@ -914,6 +916,21 @@ const server = http.createServer(async (req, res) => {
         probeSignal: body.probeSignal,
         stepConfig: body.stepConfig,
         mcRuns: body.mcRuns || 0,
+        solverEngine: body.solverEngine || 'easysim-mna',
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/simulate/compare-ngspice' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      const result = await physics.call({
+        action: 'compare_solvers',
+        project: proj || {},
+        netlist: body.netlist || proj?.spiceNetlist || '',
+        analyses: body.analyses || ['OP', 'TRAN', 'AC'],
+        vendorLib: body.vendorLib || '',
       });
       sendJson(res, 200, result);
       return;

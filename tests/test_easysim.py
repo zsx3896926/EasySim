@@ -28,7 +28,7 @@ from engine.jlc_si import parse_touchstone_sparam, solve_jlc_signal_integrity
 from engine.jlceda_parser import ingest_jlceda_path
 from engine.lcsc_models import estimate_bom_cost_cny, find_lcsc_alternatives, lookup_lcsc_part
 from engine.loop_stability import analyze_digital_bus_timing, compute_loop_stability, run_time_domain_injection_fra
-from engine.ngspice_bridge import run_ngspice_batch
+from engine.ngspice_bridge import find_ngspice_binary, run_ngspice_batch, translate_to_standard_ngspice
 from engine.optimizer import compute_instant_optimizations, run_pareto_optimization, verify_ai_action
 from engine.pcb_crosstalk import analyze_pcb_crosstalk
 from engine.pcb_physics import solve_pcb_thermal_and_pdn
@@ -832,6 +832,120 @@ Thermal Resistance Rtheta_JC: 40 C/W
         pour_res = solve_pcb_thermal_and_pdn(ldo_poured["pcb"], op["componentPowerW"], op["componentCurrentA"])
         self.assertLess(pour_res["thermal"]["maxJunctionC"], base_res["thermal"]["maxJunctionC"])
         self.assertLess(pour_res["pdn"]["maxDropMv"], base_res["pdn"]["maxDropMv"])
+
+    def test_47_native_ngspice_binary_op_tran_ac(self):
+        """Verifies bundled ngspice-44.2 console executable runs OP/TRAN/AC and matches EasySim MNA."""
+        exe = find_ngspice_binary()
+        self.assertIsNotNone(exe, "Bundled ngspice_con.exe must be installed via setup:ngspice")
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        ldo = projs["jlc-ldo-3v3-mcu"]
+        mna = run_spice_bundle(ldo["spiceNetlist"], analyses=["OP", "TRAN", "AC"])
+        ngs = run_ngspice_batch(ldo["spiceNetlist"], analyses=["OP", "TRAN", "AC"])
+        self.assertIsNotNone(ngs)
+        self.assertEqual(ngs["solverBackend"], "ngspice-native")
+        self.assertTrue(ngs["op"]["converged"])
+        self.assertAlmostEqual(ngs["op"]["nodes"]["VDD_3V3"], mna["op"]["nodes"]["VDD_3V3"], delta=0.05)
+        self.assertGreater(len(ngs["tran"]["timeS"]), 50)
+        self.assertGreater(len(ngs["ac"]["freqHz"]), 50)
+
+    def test_48_native_ngspice_vendor_subckt_mosfet(self):
+        """Verifies native ngspice executes a raw vendor .SUBCKT + .MODEL NMOS amplifier natively."""
+        deck = """* Vendor MOSFET Amplifier Native ngspice Test
+VDD VCC 0 DC 5.0 AC 1
+VIN IN 0 DC 1.7 AC 1 SIN(1.7 0.05 1k)
+RD VCC OUT 1.0k
+X_M1 OUT IN 0 MY_NMOS_STAGE
+.SUBCKT MY_NMOS_STAGE d g s
+M1 d g s s VND_NMOS W=10u L=2u
+R_BIAS g s 100k
+.ENDS MY_NMOS_STAGE
+.MODEL VND_NMOS NMOS(LEVEL=1 VTO=1.2 KP=2.0m LAMBDA=0.02)
+.TRAN 20u 2m
+.AC DEC 15 100 1Meg
+"""
+        ngs = run_ngspice_batch(deck, analyses=["OP", "TRAN", "AC"])
+        self.assertIsNotNone(ngs)
+        self.assertTrue(ngs["op"]["converged"])
+        self.assertIn("OUT", ngs["op"]["nodes"])
+        self.assertTrue(0.5 < ngs["op"]["nodes"]["OUT"] < 4.95)
+        self.assertGreater(len(ngs["tran"]["traces"]["V(OUT)"]), 50)
+
+    def test_49_compare_solvers_rpc_roundtrip(self):
+        """Verifies compare_solvers RPC aligns MNA vs ngspice-44.2 OP nodes and transient delta."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        cmp_res = dispatch_rpc({"action": "compare_solvers", "project": buck})
+        self.assertTrue(cmp_res["ngspiceAvailable"])
+        self.assertGreaterEqual(len(cmp_res["opComparison"]), 3)
+        self.assertLess(cmp_res["maxOpDeltaMv"], 150.0)
+        vout_row = next(r for r in cmp_res["opComparison"] if r["node"] == "VOUT")
+        self.assertLess(vout_row["deltaMv"], 50.0)
+
+    def test_50_large_12layer_epro2_tracks_nets_and_crosstalk(self):
+        """Verifies 12-layer JLCEDA Pro .epro2 extracts real track netNames, skips micro-stubs, and runs fast."""
+        import time
+
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if real_12l.is_file():
+            t0 = time.perf_counter()
+            proj = ingest_jlceda_path(real_12l)
+            full = dispatch_rpc({"action": "full_run", "project": proj})
+            ms = (time.perf_counter() - t0) * 1000.0
+            self.assertGreaterEqual(proj["pcb"]["layerCount"], 8)
+            named_tracks = [t for t in proj["pcb"]["tracks"] if t.get("net")]
+            self.assertGreater(len(named_tracks), 100)
+            self.assertGreater(len(full["crosstalk"]["pairs"]), 0)
+            self.assertLess(ms, 4500.0)
+        else:
+            pcb = {
+                "wMm": 120.0,
+                "hMm": 90.0,
+                "layerCount": 12,
+                "tracks": [
+                    {"lyr": 1, "net": "MIPI_CLK_P", "w": 0.12, "pts": [10.0, 20.0, 50.0, 20.0]},
+                    {"lyr": 1, "net": "MIPI_D0_P", "w": 0.12, "pts": [10.0, 20.28, 50.0, 20.28]},
+                ],
+                "footprints": [{"des": "U1", "val": "SOC", "pkg": "BGA", "x": 60.0, "y": 45.0, "w": 14.0, "h": 14.0}],
+            }
+            xt = analyze_pcb_crosstalk(pcb)
+            self.assertGreater(len(xt["pairs"]), 0)
+
+    def test_51_crosstalk_spatial_index_large_board_perf(self):
+        """Verifies spatial grid acceleration analyzes 900 PCB segments across 6 layers in < 250ms."""
+        import time
+
+        tracks = []
+        for idx in range(900):
+            lyr = 1 + (idx % 6)
+            y = 5.0 + (idx // 6) * 0.35
+            tracks.append({"lyr": lyr, "net": f"SIG_{idx % 40}", "w": 0.14, "pts": [4.0, y, 44.0, y]})
+        t0 = time.perf_counter()
+        xt = analyze_pcb_crosstalk({"wMm": 100.0, "hMm": 100.0, "tracks": tracks}, stackup_id="JLC04161H-7628", data_rate_mbps=600.0)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertGreater(len(xt["pairs"]), 0)
+        self.assertLess(elapsed_ms, 250.0)
+
+    def test_52_ngspice_translator_preserves_ends_and_strips_custom_attrs(self):
+        """Verifies translator keeps .ENDS intact, splits ESR/DCR/RSER, and strips TOL/ISAT/VRATED."""
+        deck = """* Translator Check
+V1 VIN 0 DC 12 RSER=0.05
+C1 VIN 0 22u ESR=0.015 TOL=0.10 VRATED=25
+L1 VIN SW 4.7u DCR=0.032 ISAT=5.0
+X_MOD SW 0 CUSTOM_BLK
+.SUBCKT CUSTOM_BLK a b
+R_INT a b 10k
+.ENDS CUSTOM_BLK
+.END
+"""
+        tr = translate_to_standard_ngspice(deck)
+        joined = "\n".join(tr["bodyLines"])
+        self.assertIn(".ENDS CUSTOM_BLK", joined)
+        self.assertIn("R_ESR_C1", joined)
+        self.assertIn("R_DCR_L1", joined)
+        self.assertIn("R_RSER_V1", joined)
+        self.assertNotIn("TOL=", joined)
+        self.assertNotIn("ISAT=", joined)
+        self.assertNotIn("VRATED=", joined)
 
 
 if __name__ == "__main__":

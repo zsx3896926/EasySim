@@ -10,6 +10,7 @@
     "build": "vite build",
     "preview": "node server/index.mjs --prod",
     "doctor": "python engine/cli.py doctor",
+    "setup:ngspice": "node scripts/install-ngspice.mjs",
     "test": "python -m unittest discover -s tests -v"
   },
   "dependencies": {
