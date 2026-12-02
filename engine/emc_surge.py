@@ -56,11 +56,23 @@ def compute_conducted_emi(tran_result: dict[str, Any] | None, netlist_text: str 
     is_switching = ("BUCK_CTRL" in up) or ("NE555" in up) or ("PULSE" in up)
 
     i_rip_pk = 0.0
+    fft_freqs_hz = np.array([], dtype=np.float64)
+    fft_i_amps = np.array([], dtype=np.float64)
     if len(raw) >= 12 and len(times) >= 12:
-        ss = raw[len(raw) // 2 :]
+        t_arr = np.array(times, dtype=np.float64)
+        half_idx = len(raw) // 2
+        ss = raw[half_idx:]
         ac = ss - np.mean(ss)
         scale = 1.0 if sig_name.startswith("I(") else 0.08
         i_rip_pk = float(np.max(np.abs(ac))) * scale
+        if len(ss) >= 16 and len(t_arr) > half_idx + 2:
+            dt_med = float(np.median(np.diff(t_arr[half_idx:])))
+            if dt_med > 1e-12:
+                win = np.hanning(len(ac))
+                norm_w = max(1e-6, float(np.sum(win)) * 0.5)
+                spec = np.abs(np.fft.rfft(ac * win)) / norm_w
+                fft_freqs_hz = np.fft.rfftfreq(len(ac), d=dt_med)
+                fft_i_amps = spec * scale
 
     # Transfer attenuation through input bulk capacitor reactance + optional Pi-filter LC choke
     esr_in = 0.015
@@ -75,28 +87,39 @@ def compute_conducted_emi(tran_result: dict[str, Any] | None, netlist_text: str 
     c_emi_f = max(1e-6, parse_eng(m_c_emi.group(1), 22e-6)) if m_c_emi else c_in_f
     pi_fc_hz = (1.0 / (math.tau * math.sqrt(max(1e-13, l_emi_h * c_emi_f)))) if has_pi_filter else 0.0
 
+    f_nyq_fft = float(fft_freqs_hz[-1]) if len(fft_freqs_hz) > 1 else 0.0
     emi_dbuv: list[float] = []
     for fk in freq_khz_axis:
         f_hz = fk * 1e3
         z_cap = math.hypot(esr_in, abs(math.tau * f_hz * 1.2e-9 - 1.0 / max(1e-12, math.tau * f_hz * c_in_f)))
-        div_ratio = z_cap / (z_cap + 50.0)
+        # Official CISPR 32 50-Ohm || 50uH LISN shunt impedance magnitude
+        x_l = math.tau * f_hz * 50e-6
+        z_lisn = abs((50.0 * 1j * x_l) / (50.0 + 1j * x_l))
+        div_ratio = z_cap / (z_cap + z_lisn)
         pi_atten = 1.0
         if has_pi_filter and pi_fc_hz > 0.0:
             ratio = f_hz / pi_fc_hz
             # 2nd-order damped LC Pi-filter rolloff with realistic 36 dB HF parasitic ceiling
             lc_gain = 1.0 / math.hypot(max(0.25, 1.0 - ratio * ratio), 0.72 * ratio)
             pi_atten = max(0.015, min(1.0, lc_gain))
+
+        i_fft_bin = 0.0
+        if f_nyq_fft >= f_hz > 0 and len(fft_freqs_hz) > 2:
+            i_fft_bin = float(np.interp(f_hz, fft_freqs_hz, fft_i_amps))
+
         if not is_switching:
-            # Linear regulator / quiescent analog floor + weak rectifier noise
-            v_lisn = max(1e-6, (1.5e-5 * div_ratio + (i_rip_pk * 0.08) * (150.0 / fk)) * pi_atten)
+            # Linear regulator / quiescent analog floor + steady-state FFT residual
+            v_fft = i_fft_bin * z_lisn * div_ratio * 0.25
+            v_lisn = max(1e-6, (1.5e-5 * div_ratio + (i_rip_pk * 0.08) * (150.0 / fk) + v_fft) * pi_atten)
         else:
-            # Fundamental + odd/even harmonics envelope with switching dv/dt ring around 12 MHz
+            # Fundamental + harmonics blended with actual time-domain LISN FFT bins where below Nyquist
             harm = max(1.0, fk / max(80.0, fsw_khz))
             spike = 1.0 + 3.2 * math.exp(-((math.log10(fk / max(160.0, fsw_khz))) ** 2) / 0.03)
             hf_ring = 0.45 * math.exp(-((math.log10(fk / 12000.0)) ** 2) / 0.06)
             i_drive = max(0.03, i_rip_pk * 0.45 + 0.09)
-            i_h = i_drive * (spike / (harm ** 1.15) + hf_ring)
-            v_lisn = max(1e-6, i_h * 50.0 * div_ratio * 0.22 * pi_atten)
+            i_env = i_drive * (spike / (harm ** 1.15) + hf_ring)
+            i_h = 0.65 * i_env + 0.35 * i_fft_bin if i_fft_bin > 0 else i_env
+            v_lisn = max(1e-6, i_h * z_lisn * div_ratio * 0.22 * pi_atten)
         emi_dbuv.append(round(20.0 * math.log10(v_lisn / 1e-6), 2))
 
     peak_idx = max(range(len(emi_dbuv)), key=lambda i: emi_dbuv[i] - limits[i])
@@ -114,6 +137,8 @@ def compute_conducted_emi(tran_result: dict[str, Any] | None, netlist_text: str 
         "marginDb": margin_db,
         "hasPiFilter": has_pi_filter,
         "piCutoffKhz": round(pi_fc_hz / 1e3, 1) if has_pi_filter else None,
+        "method": "LISN-FFT-Coupled",
+        "fftBinsUsed": int(len(fft_freqs_hz)),
         "sourceSignal": sig_name,
         "status": status,
         "recommendation": (

@@ -1160,6 +1160,38 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === '/api/calibrate/thermal' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      const result = await physics.call({
+        action: 'calibrate_thermal',
+        project: proj || {},
+        pcb: body.pcb || proj?.pcb || {},
+        netlist: body.netlist || proj?.spiceNetlist || '',
+        componentPowerW: body.componentPowerW || null,
+        componentCurrentA: body.componentCurrentA || null,
+        measuredTempC: body.measuredTempC ?? 45.0,
+        targetDes: body.targetDes || '',
+        ambientC: body.ambientC ?? 25.0,
+        copperOz: body.copperOz ?? 1.0,
+        convectionH: body.convectionH ?? 12.5,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/project/domains' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      const result = await physics.call({
+        action: 'slice_domains',
+        project: proj || {},
+        netlist: body.netlist || proj?.spiceNetlist || '',
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
     if (pathname === '/api/ai/autonomous-fix' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const proj = body.project || projectStore.get(body.projectId);

@@ -18,6 +18,7 @@ if str(REPO_ROOT) not in sys.path:
 from engine.autonomous_agent import run_zero_violation_agent
 from engine.cli import dispatch_rpc, run_doctor
 from engine.datasheet_parser import parse_datasheet_pdf_or_text
+from engine.domain_slicer import slice_project_domains
 from engine.dvt_runner import run_dvt_suite
 from engine.emc_surge import compute_conducted_emi, run_esd_surge_test
 from engine.epro2_writer import compute_eco_diff, export_patched_epro2
@@ -27,10 +28,11 @@ from engine.lcsc_models import estimate_bom_cost_cny, find_lcsc_alternatives, lo
 from engine.loop_stability import analyze_digital_bus_timing, compute_loop_stability
 from engine.ngspice_bridge import run_ngspice_batch
 from engine.optimizer import compute_instant_optimizations, run_pareto_optimization, verify_ai_action
+from engine.pcb_crosstalk import analyze_pcb_crosstalk
 from engine.pcb_physics import solve_pcb_thermal_and_pdn
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
 from engine.schematic_synth import synthesize_schematic_from_spice
-from engine.sim_calibrator import calibrate_from_measured_csv
+from engine.sim_calibrator import calibrate_from_measured_csv, calibrate_thermal_from_ir
 from engine.spice_solver import run_spice_bundle
 from engine.subcircuit_extractor import extract_subcircuit_from_selection
 
@@ -650,6 +652,92 @@ Thermal Resistance Rtheta_JC: 40 C/W
         self.assertIn("busTiming", full)
         self.assertEqual(full["loopStability"]["topology"], "BUCK")
         self.assertIn(full["busTiming"]["status"], ("PASS", "WARN", "CRITICAL"))
+
+    def test_35_pcb_geometry_crosstalk_next_fext(self):
+        """Verifies real track geometry NEXT/FEXT extractor reacts monotonically to trace gap."""
+        pcb_tight = {
+            "wMm": 60.0,
+            "hMm": 40.0,
+            "tracks": [
+                {"lyr": 1, "net": "USB_DP", "w": 0.15, "pts": [5.0, 10.0, 45.0, 10.0]},
+                {"lyr": 1, "net": "USB_DM", "w": 0.15, "pts": [5.0, 10.30, 45.0, 10.30]},
+            ],
+        }
+        pcb_wide = {
+            "wMm": 60.0,
+            "hMm": 40.0,
+            "tracks": [
+                {"lyr": 1, "net": "USB_DP", "w": 0.15, "pts": [5.0, 10.0, 45.0, 10.0]},
+                {"lyr": 1, "net": "USB_DM", "w": 0.15, "pts": [5.0, 12.50, 45.0, 12.50]},
+            ],
+        }
+        r_tight = analyze_pcb_crosstalk(pcb_tight, stackup_id="JLC04161H-7628", data_rate_mbps=480.0)
+        r_wide = analyze_pcb_crosstalk(pcb_wide, stackup_id="JLC04161H-7628", data_rate_mbps=480.0)
+        self.assertGreater(len(r_tight["pairs"]), 0)
+        self.assertGreater(r_tight["worstNextMv"], r_wide["worstNextMv"])
+
+    def test_36_lisn_fft_coupled_conducted_emi(self):
+        """Verifies compute_conducted_emi exposes real LISN-FFT coupled solver metadata."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        sp = run_spice_bundle(buck["spiceNetlist"], analyses=["OP", "TRAN"])
+        emi = compute_conducted_emi(sp["tran"], buck["spiceNetlist"])
+        self.assertEqual(emi["method"], "LISN-FFT-Coupled")
+        self.assertGreater(emi["fftBinsUsed"], 10)
+
+    def test_37_auto_functional_domain_slicer(self):
+        """Verifies auto domain slicer partitions project into named functional circuit domains."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        ldo = projs["jlc-ldo-3v3-mcu"]
+        doms = slice_project_domains(ldo, ldo["spiceNetlist"])
+        self.assertGreaterEqual(len(doms), 2)
+        self.assertTrue(all(len(d["designators"]) >= 1 for d in doms))
+
+    def test_38_thermal_ir_sim_to_real_calibrator(self):
+        """Verifies IR thermal hotspot inverse solver recovers convection coefficient h cleanly."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        ldo = projs["jlc-ldo-3v3-mcu"]
+        sp_op = run_spice_bundle(ldo["spiceNetlist"], analyses=["OP"])["op"]
+        ref_pcb = solve_pcb_thermal_and_pdn(
+            ldo["pcb"],
+            comp_power_w=sp_op["componentPowerW"],
+            comp_current_a=sp_op["componentCurrentA"],
+            ambient_c=25.0,
+            convection_h=28.0,
+            copper_oz=1.0,
+        )
+        u1_meas = next(h["tJunctionC"] for h in ref_pcb["thermal"]["hotspots"] if h["des"] == "U1")
+        cal = calibrate_thermal_from_ir(
+            ldo["pcb"],
+            sp_op["componentPowerW"],
+            sp_op["componentCurrentA"],
+            measured_temp_c=u1_meas,
+            target_des="U1",
+            ambient_c=25.0,
+            copper_oz=1.0,
+        )
+        self.assertLess(cal["errorAfterC"], 1.5)
+        self.assertAlmostEqual(cal["fittedConvectionH"], 28.0, delta=2.0)
+
+    def test_39_full_run_includes_crosstalk_and_domains(self):
+        """Verifies full_run RPC attaches crosstalk matrix and domain slices."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        usb = projs["jlc-usb-hs-diff"]
+        full = dispatch_rpc({"action": "full_run", "project": usb})
+        self.assertIn("crosstalk", full)
+        self.assertIn("domains", full)
+        self.assertGreaterEqual(len(full["domains"]), 1)
+
+    def test_40_phase5_rpc_actions_roundtrip(self):
+        """Verifies pcb_crosstalk, slice_domains, and calibrate_thermal RPC actions roundtrip cleanly."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        xt = dispatch_rpc({"action": "pcb_crosstalk", "project": buck})
+        dm = dispatch_rpc({"action": "slice_domains", "project": buck})
+        th = dispatch_rpc({"action": "calibrate_thermal", "project": buck, "measuredTempC": 36.0})
+        self.assertIn("worstNextMv", xt)
+        self.assertGreaterEqual(len(dm["domains"]), 1)
+        self.assertIn("fittedConvectionH", th)
 
 
 if __name__ == "__main__":

@@ -28,10 +28,12 @@ export default function SchematicCanvas({
   onRunSubcircuit,
   subcircuitActive = false,
   onRestoreFullNetlist,
+  onQuickEditPart,
 }) {
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [marquee, setMarquee] = useState(null); // { x0, y0, x1, y1 } in SVG coords
   const [boxSelectedDes, setBoxSelectedDes] = useState([]);
+  const [quickEdit, setQuickEdit] = useState(null); // { des, val }
   const svgRef = useRef(null);
   const dragRef = useRef(null);
   const boxDragRef = useRef(null);
@@ -446,6 +448,12 @@ export default function SchematicCanvas({
                       e.stopPropagation();
                       if (onSelectPart) onSelectPart(pt);
                     }}
+                    onDoubleClick={(e) => {
+                      if (boxSelectMode || !onQuickEditPart) return;
+                      e.stopPropagation();
+                      setQuickEdit({ des: pt.des, val: String(pt.val || '') });
+                      if (onSelectPart) onSelectPart(pt);
+                    }}
                   >
                     {isSel && (
                       <rect
@@ -624,6 +632,71 @@ export default function SchematicCanvas({
               </g>
             </svg>
           </div>
+
+          {quickEdit && (
+            <div
+              style={{
+                position: 'absolute',
+                top: 10,
+                right: 12,
+                zIndex: 20,
+                background: 'var(--bg-surface)',
+                border: '1.5px solid var(--accent)',
+                borderRadius: 4,
+                padding: '8px 10px',
+                boxShadow: '0 8px 20px rgba(0,0,0,0.18)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 11.5,
+              }}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <span className="mono" style={{ fontWeight: 700, color: 'var(--accent)' }}>
+                {quickEdit.des}
+              </span>
+              <input
+                type="text"
+                autoFocus
+                className="es-input mono"
+                style={{ width: 98, height: 24, fontSize: 11.5 }}
+                value={quickEdit.val}
+                onChange={(e) => setQuickEdit({ ...quickEdit, val: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (onQuickEditPart && quickEdit.val.trim()) {
+                      onQuickEditPart(quickEdit.des, quickEdit.val.trim());
+                    }
+                    setQuickEdit(null);
+                  } else if (e.key === 'Escape') {
+                    setQuickEdit(null);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="es-tbtn es-tbtn-primary"
+                style={{ height: 24, padding: '0 8px' }}
+                onClick={() => {
+                  if (onQuickEditPart && quickEdit.val.trim()) {
+                    onQuickEditPart(quickEdit.des, quickEdit.val.trim());
+                  }
+                  setQuickEdit(null);
+                }}
+              >
+                应用重算
+              </button>
+              <button
+                type="button"
+                className="es-tbtn es-tbtn-outline"
+                style={{ height: 24, padding: '0 6px' }}
+                onClick={() => setQuickEdit(null)}
+              >
+                取消
+              </button>
+            </div>
+          )}
 
           {sheets.length > 1 && (
             <div className="es-sheet-tabs">

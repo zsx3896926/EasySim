@@ -8,6 +8,7 @@ export default function StackupSiView({
   onSiConfigChange,
   onReSolveSi,
   pcbPhysics,
+  crosstalk = null,
   onImportTouchstone,
   customSParamsName = '',
   simRunning,
@@ -65,6 +66,9 @@ export default function StackupSiView({
               <button type="button" className={`es-chip ${upperTab === 'SPARAM' ? 'active' : ''}`} onClick={() => setUpperTab('SPARAM')}>
                 S参数 (S11/S21)
               </button>
+              <button type="button" className={`es-chip ${upperTab === 'XTALK' ? 'active' : ''}`} onClick={() => setUpperTab('XTALK')}>
+                几何串扰
+              </button>
             </div>
             <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 10.5, whiteSpace: 'nowrap' }}>
               实测={res.zActualOhm}Ω | 目标={res.zTargetOhm}Ω | 偏差={res.mismatchPct}%
@@ -77,11 +81,13 @@ export default function StackupSiView({
             </button>
           )}
         </div>
-        <div ref={tdrRef} style={{ flex: 1, minHeight: 0, background: 'var(--scope-bg)', overflow: 'hidden' }}>
+        <div ref={tdrRef} style={{ flex: 1, minHeight: 0, background: upperTab === 'XTALK' ? 'var(--bg-surface)' : 'var(--scope-bg)', overflow: upperTab === 'XTALK' ? 'auto' : 'hidden' }}>
           {upperTab === 'TDR' ? (
             <TdrChart tdr={tdr} zTarget={res.zTargetOhm || 90} W={tdrSize.width} H={tdrSize.height} />
-          ) : (
+          ) : upperTab === 'SPARAM' ? (
             <SParamChart sParams={sParams} W={tdrSize.width} H={tdrSize.height} />
+          ) : (
+            <CrosstalkTable crosstalk={crosstalk} />
           )}
         </div>
       </div>
@@ -417,6 +423,59 @@ function TdrChart({ tdr, zTarget, W, H }) {
       ))}
       <path d={d} fill="none" stroke="var(--ch2)" strokeWidth="2.0" />
     </svg>
+  );
+}
+
+function CrosstalkTable({ crosstalk }) {
+  const pairs = crosstalk?.pairs || [];
+  return (
+    <div style={{ padding: '8px 12px', height: '100%', overflowY: 'auto' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8, flexWrap: 'wrap' }}>
+        <div className="mono" style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-primary)' }}>
+          PCB 真实几何耦合串扰矩阵 (NEXT/FEXT) | {crosstalk?.stackupId || '--'} (H={crosstalk?.hDielectricMm || '--'}mm)
+        </div>
+        <span className={`es-badge ${crosstalk?.status || 'PASS'}`}>
+          最差 NEXT={crosstalk?.worstNextMv ?? 0}mV ({crosstalk?.worstNextDb ?? -80}dB)
+        </span>
+      </div>
+      {crosstalk?.recommendation && (
+        <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 8 }}>{crosstalk.recommendation}</div>
+      )}
+      {pairs.length > 0 ? (
+        <table className="es-table" style={{ fontSize: 10.5 }}>
+          <thead>
+            <tr>
+              <th>攻击网络</th>
+              <th>受扰网络</th>
+              <th className="num">层</th>
+              <th className="num">线距</th>
+              <th className="num">耦合长</th>
+              <th className="num">NEXT</th>
+              <th className="num">FEXT</th>
+              <th>状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            {pairs.map((pr, idx) => (
+              <tr key={idx}>
+                <td className="mono" style={{ fontWeight: 600 }}>{pr.aggressorNet}</td>
+                <td className="mono" style={{ fontWeight: 600 }}>{pr.victimNet}</td>
+                <td className="mono num">L{pr.layer}</td>
+                <td className="mono num">{pr.gapMm} mm</td>
+                <td className="mono num">{pr.coupledLenMm} mm</td>
+                <td className="mono num">{pr.nextMv} mV ({pr.nextDb} dB)</td>
+                <td className="mono num">{pr.fextMv} mV</td>
+                <td><span className={`es-badge ${pr.status}`}>{pr.status}</span></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <div style={{ fontSize: 11.5, color: 'var(--text-muted)', padding: '12px 0' }}>
+          同层邻近网络间距均高于耦合阈值，未检出显著平行串扰对。
+        </div>
+      )}
+    </div>
   );
 }
 

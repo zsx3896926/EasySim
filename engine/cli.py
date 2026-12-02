@@ -30,6 +30,7 @@ import scipy
 
 from engine.autonomous_agent import run_zero_violation_agent
 from engine.datasheet_parser import parse_datasheet_pdf_or_text
+from engine.domain_slicer import slice_project_domains
 from engine.dvt_runner import run_dvt_suite
 from engine.emc_surge import compute_conducted_emi, run_esd_surge_test
 from engine.epro2_writer import compute_eco_diff, export_patched_epro2
@@ -38,10 +39,11 @@ from engine.jlceda_parser import ingest_jlceda_path
 from engine.lcsc_models import estimate_bom_cost_cny, find_lcsc_alternatives
 from engine.loop_stability import analyze_digital_bus_timing, compute_loop_stability
 from engine.optimizer import compute_instant_optimizations, run_pareto_optimization, verify_ai_action
+from engine.pcb_crosstalk import analyze_pcb_crosstalk
 from engine.pcb_physics import solve_pcb_thermal_and_pdn
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
 from engine.schematic_synth import netlist_matches_sheets, synthesize_schematic_from_spice
-from engine.sim_calibrator import calibrate_from_measured_csv
+from engine.sim_calibrator import calibrate_from_measured_csv, calibrate_thermal_from_ir
 from engine.spice_solver import run_spice_bundle
 from engine.subcircuit_extractor import extract_subcircuit_from_selection
 
@@ -219,9 +221,15 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             "pcbPhysics": pcb_res,
             "electroThermal": et_info,
             "si": si_res,
+            "crosstalk": analyze_pcb_crosstalk(
+                pcb_geom,
+                stackup_id=str(si_cfg.get("stackupId", "JLC04161H-7628")),
+                data_rate_mbps=float(si_cfg.get("dataRateMbps", 480.0)),
+            ),
             "emi": compute_conducted_emi(spice_res.get("tran", {}), netlist),
             "loopStability": compute_loop_stability(netlist),
             "busTiming": analyze_digital_bus_timing(project, netlist),
+            "domains": slice_project_domains(project, netlist),
             "dfmChecks": dfm,
             "bomCost": estimate_bom_cost_cny(project.get("bom") or []),
             "bomAlternatives": find_lcsc_alternatives(project.get("bom") or []),
@@ -376,6 +384,43 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             bus_type=str(req.get("busType") or "I2C_FAST"),
             r_pullup_ohm=float(req.get("rPullupOhm", 4700.0)),
             c_bus_pf=float(req.get("cBusPf", 45.0)),
+        )
+
+    if action == "pcb_crosstalk":
+        project = req.get("project") or {}
+        pcb = req.get("pcb") or project.get("pcb") or {}
+        si_cfg = req.get("siConfig") or project.get("siConfig") or {}
+        return analyze_pcb_crosstalk(
+            pcb,
+            stackup_id=str(si_cfg.get("stackupId", "JLC04161H-7628")),
+            data_rate_mbps=float(si_cfg.get("dataRateMbps", 480.0)),
+            v_swing_v=float(req.get("vSwingV", 3.3)),
+        )
+
+    if action == "slice_domains":
+        project = req.get("project") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        return {"domains": slice_project_domains(project, netlist)}
+
+    if action == "calibrate_thermal":
+        project = req.get("project") or {}
+        pcb = req.get("pcb") or project.get("pcb") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        comp_p = req.get("componentPowerW")
+        comp_i = req.get("componentCurrentA")
+        if comp_p is None:
+            sp_op = run_spice_bundle(netlist, analyses=["OP"], temp_c=float(req.get("ambientC", 25.0))).get("op", {})
+            comp_p = sp_op.get("componentPowerW", {})
+            comp_i = sp_op.get("componentCurrentA", {})
+        return calibrate_thermal_from_ir(
+            pcb,
+            comp_p,
+            comp_i or {},
+            measured_temp_c=float(req.get("measuredTempC", 45.0)),
+            target_des=str(req.get("targetDes") or ""),
+            ambient_c=float(req.get("ambientC", 25.0)),
+            copper_oz=float(req.get("copperOz", 1.0)),
+            initial_h=float(req.get("convectionH", 12.5)),
         )
 
     raise ValueError(f"Unknown RPC action: {action}")

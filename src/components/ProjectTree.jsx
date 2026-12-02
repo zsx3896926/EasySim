@@ -29,9 +29,12 @@ export default function ProjectTree({
   onOpenBom,
   onOpenImport,
   onCloseTree,
+  domains = [],
+  onSelectDomain,
 }) {
   const [secSch, setSecSch] = useState(true);
   const [secPhys, setSecPhys] = useState(true);
+  const [secDom, setSecDom] = useState(true);
   const [secWk, setSecWk] = useState(true);
 
   const bomCount = activeProject?.bom?.length || 0;
@@ -133,6 +136,36 @@ export default function ProjectTree({
               <span className="es-tree-item-lbl">立创 BOM 与签核 ({bomCount})</span>
             </button>
           </div>
+        )}
+
+        {/* Functional Domain Auto-Slices */}
+        {domains.length > 0 && (
+          <>
+            <div className="es-tree-divider" />
+            <button type="button" className="es-tree-group" onClick={() => setSecDom((v) => !v)}>
+              {secDom ? <CaretDown size={11} /> : <CaretRight size={11} />}
+              <span>智能功能域切片 ({domains.length})</span>
+            </button>
+            {secDom && (
+              <div className="es-tree-children">
+                {domains.map((dom) => (
+                  <button
+                    key={dom.id}
+                    type="button"
+                    className="es-tree-item"
+                    title={dom.description}
+                    onClick={() => onSelectDomain && onSelectDomain(dom)}
+                  >
+                    <Circuitry size={12} color="var(--accent)" />
+                    <span className="es-tree-item-lbl">{dom.name}</span>
+                    <span className="mono" style={{ fontSize: 9.5, color: 'var(--text-muted)' }}>
+                      {dom.partCount}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
         )}
 
         {/* Workspace Projects Switcher List */}

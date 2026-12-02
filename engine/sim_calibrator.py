@@ -14,8 +14,9 @@ import re
 from typing import Any
 
 import numpy as np
-from scipy.optimize import minimize
+from scipy.optimize import minimize, minimize_scalar
 
+from engine.pcb_physics import solve_pcb_thermal_and_pdn
 from engine.spice_solver import parse_eng, run_spice_bundle
 
 
@@ -168,4 +169,64 @@ def calibrate_from_measured_csv(
             "simBefore": [round(float(v), 5) for v in sim_before[:120]],
             "simAfter": [round(float(v), 5) for v in sim_after[:120]],
         },
+    }
+
+
+def calibrate_thermal_from_ir(
+    pcb: dict[str, Any],
+    comp_power_w: dict[str, float] | None,
+    comp_current_a: dict[str, float] | None,
+    measured_temp_c: float,
+    target_des: str = "",
+    ambient_c: float = 25.0,
+    copper_oz: float = 1.0,
+    initial_h: float = 12.5,
+) -> dict[str, Any]:
+    """
+    Back-solves effective surface convection coefficient h [W/(m^2*K)] on the 2D FVM PCB thermal solver
+    to match an actual IR thermal camera hotspot measurement.
+    """
+    cp = comp_power_w or {}
+    ci = comp_current_a or {}
+    t_meas = float(measured_temp_c)
+
+    def _get_target_temp(res_pcb: dict[str, Any], chosen_des: str) -> tuple[float, str]:
+        spots = res_pcb.get("thermal", {}).get("hotspots") or []
+        if chosen_des:
+            hit = next((h for h in spots if str(h.get("des", "")).upper() == chosen_des.upper()), None)
+            if hit:
+                return float(hit["tJunctionC"]), str(hit["des"])
+        if spots:
+            top = max(spots, key=lambda h: float(h.get("tJunctionC", 0.0)))
+            return float(top["tJunctionC"]), str(top["des"])
+        return float(res_pcb.get("thermal", {}).get("maxJunctionC", ambient_c)), chosen_des or "U1"
+
+    base_res = solve_pcb_thermal_and_pdn(pcb, comp_power_w=cp, comp_current_a=ci, ambient_c=ambient_c, convection_h=initial_h, copper_oz=copper_oz)
+    sim_before, resolved_des = _get_target_temp(base_res, target_des)
+
+    def _obj_h(h_val: float) -> float:
+        r_p = solve_pcb_thermal_and_pdn(pcb, comp_power_w=cp, comp_current_a=ci, ambient_c=ambient_c, convection_h=float(h_val), copper_oz=copper_oz)
+        t_cur, _ = _get_target_temp(r_p, resolved_des)
+        return (t_cur - t_meas) ** 2
+
+    opt = minimize_scalar(_obj_h, bounds=(4.0, 95.0), method="bounded", options={"xatol": 0.15, "maxiter": 22})
+    fitted_h = round(float(opt.x), 2)
+    after_res = solve_pcb_thermal_and_pdn(pcb, comp_power_w=cp, comp_current_a=ci, ambient_c=ambient_c, convection_h=fitted_h, copper_oz=copper_oz)
+    sim_after, _ = _get_target_temp(after_res, resolved_des)
+
+    err_before = round(abs(sim_before - t_meas), 2)
+    err_after = round(abs(sim_after - t_meas), 2)
+    status = "PASS" if err_after <= 2.5 else ("WARN" if err_after <= 6.0 else "CRITICAL")
+
+    return {
+        "targetDes": resolved_des,
+        "measuredC": round(t_meas, 2),
+        "simBeforeC": round(sim_before, 2),
+        "simAfterC": round(sim_after, 2),
+        "errorBeforeC": err_before,
+        "errorAfterC": err_after,
+        "fittedConvectionH": fitted_h,
+        "ambientC": round(float(ambient_c), 1),
+        "status": status,
+        "recommendation": f"已反演标定实效散热对流系数 h = {fitted_h} W/(m^2*K)",
     }

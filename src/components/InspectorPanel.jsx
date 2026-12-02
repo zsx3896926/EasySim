@@ -67,6 +67,9 @@ export default function InspectorPanel({
   bomAlternatives = [],
   ecoDiff = null,
   electroThermal = null,
+  thermalCal = null,
+  onCalibrateThermal,
+  onApplyThermalCal,
   onImportTouchstone,
   customSParamsName = '',
   onJumpToPcb,
@@ -330,6 +333,9 @@ export default function InspectorPanel({
               selectedPartDes={selectedPart?.des || null}
               onSelectPartDes={onSelectPartDes}
               electroThermal={electroThermal}
+              thermalCal={thermalCal}
+              onCalibrateThermal={onCalibrateThermal}
+              onApplyThermalCal={onApplyThermalCal}
               simRunning={simRunning}
             />
           )}

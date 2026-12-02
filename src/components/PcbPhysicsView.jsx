@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Fire, Lightning, Play, Stack } from '@phosphor-icons/react';
 
+const round1 = (v) => Math.round(v * 10) / 10;
+
 function thermalColor(u) {
   const t = Math.min(1, Math.max(0, u));
   if (t < 0.25) {
@@ -65,6 +67,11 @@ export default function PcbPhysicsView({
   selectedPartDes = null,
   onSelectPartDes,
   electroThermal = null,
+  onMoveFootprint,
+  onAddThermalVia,
+  thermalCal = null,
+  onCalibrateThermal,
+  onApplyThermalCal,
 }) {
   const [localFieldMode, setLocalFieldMode] = useState('THERMAL');
   const fieldMode = fieldModeProp || localFieldMode;
@@ -72,6 +79,10 @@ export default function PcbPhysicsView({
 
   const [showTracks, setShowTracks] = useState(true);
   const [hoverProbe, setHoverProbe] = useState(null);
+  const [editTool, setEditTool] = useState('PROBE'); // 'PROBE' | 'DRAG' | 'VIA'
+  const [draggingFp, setDraggingFp] = useState(null); // { des, x, y }
+  const [irTargetDes, setIrTargetDes] = useState('');
+  const [irTempInput, setIrTempInput] = useState('42.0');
   const canvasRef = useRef(null);
 
   const pcb = project?.pcb || { wMm: 50, hMm: 35, footprints: [], tracks: [], vias: [], pours: [] };
@@ -123,11 +134,34 @@ export default function PcbPhysicsView({
     const fy = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
     const xMm = fx * wMm;
     const yMm = fy * hMm;
+    if (draggingFp) {
+      setDraggingFp({
+        ...draggingFp,
+        x: round1(Math.max(2.0, Math.min(wMm - 2.0, xMm))),
+        y: round1(Math.max(2.0, Math.min(hMm - 2.0, yMm))),
+      });
+    }
     const tGrid = thermal?.fieldC;
     const pGrid = pdn?.fieldDropMv;
     const tempC = tGrid?.length ? bilerp(tGrid, fx * (tGrid[0].length - 1), fy * (tGrid.length - 1)) : 25;
     const dropMv = pGrid?.length ? bilerp(pGrid, fx * (pGrid[0].length - 1), fy * (pGrid.length - 1)) : 0;
     setHoverProbe({ xMm, yMm, tempC, dropMv });
+  };
+
+  const handleBoardMouseUp = () => {
+    if (draggingFp) {
+      const done = draggingFp;
+      setDraggingFp(null);
+      if (onMoveFootprint) onMoveFootprint(done.des, done.x, done.y);
+    }
+  };
+
+  const handleBoardClick = (e) => {
+    if (editTool !== 'VIA' || fieldMode === 'PDN_Z' || !onAddThermalVia) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const fx = Math.min(0.96, Math.max(0.04, (e.clientX - rect.left) / rect.width));
+    const fy = Math.min(0.96, Math.max(0.04, (e.clientY - rect.top) / rect.height));
+    onAddThermalVia(round1(fx * wMm), round1(fy * hMm));
   };
 
   const selectedFp = selectedPartDes
@@ -136,7 +170,7 @@ export default function PcbPhysicsView({
 
   const canvasPane = (
     <div className="es-panel" style={{ flex: 1, minHeight: 0 }}>
-      <div className="es-panel-header">
+      <div className="es-panel-header" style={{ height: 'auto', minHeight: 32, padding: '4px 10px', flexWrap: 'wrap', gap: 6 }}>
         <div className="es-panel-title">
           <Fire size={13} color="var(--crit)" weight="fill" style={{ flexShrink: 0 }} />
           <span>PCB 物理场 ({wMm} x {hMm} mm, {pcb.layerCount || 2}L)</span>
@@ -146,36 +180,62 @@ export default function PcbPhysicsView({
             </span>
           )}
         </div>
-        <div className="es-toolbar-inline">
+        <div className="es-toolbar-inline" style={{ flexWrap: 'wrap' }}>
           <button
             type="button"
             className={`es-chip ${fieldMode === 'THERMAL' ? 'active' : ''}`}
             onClick={() => setFieldMode('THERMAL')}
           >
-            <Fire size={12} /> 稳态温度场 T(x,y)
+            <Fire size={12} /> 温度场
           </button>
           <button
             type="button"
             className={`es-chip ${fieldMode === 'PDN' ? 'active' : ''}`}
             onClick={() => setFieldMode('PDN')}
           >
-            <Lightning size={12} /> 电源直流压降 ΔV(x,y)
+            <Lightning size={12} /> 压降
           </button>
           <button
             type="button"
             className={`es-chip ${fieldMode === 'PDN_Z' ? 'active' : ''}`}
             onClick={() => setFieldMode('PDN_Z')}
           >
-            <Stack size={12} /> PDN 频域阻抗 Z(f)
+            <Stack size={12} /> PDN Z(f)
           </button>
           {fieldMode !== 'PDN_Z' && (
-            <button
-              type="button"
-              className={`es-chip ${showTracks ? 'active' : ''}`}
-              onClick={() => setShowTracks((v) => !v)}
-            >
-              <Stack size={12} /> 铜皮走线叠加
-            </button>
+            <>
+              <button
+                type="button"
+                className={`es-chip ${editTool === 'PROBE' ? 'active' : ''}`}
+                onClick={() => setEditTool('PROBE')}
+                title="点击或悬停测温测压"
+              >
+                探针
+              </button>
+              <button
+                type="button"
+                className={`es-chip ${editTool === 'DRAG' ? 'active' : ''}`}
+                onClick={() => setEditTool('DRAG')}
+                title="直接按住芯片拖拽改变布局并重算热场"
+              >
+                拖拽芯片
+              </button>
+              <button
+                type="button"
+                className={`es-chip ${editTool === 'VIA' ? 'active' : ''}`}
+                onClick={() => setEditTool('VIA')}
+                title="在板面任意坐标点放热过孔并即时重算结温"
+              >
+                点放过孔
+              </button>
+              <button
+                type="button"
+                className={`es-chip ${showTracks ? 'active' : ''}`}
+                onClick={() => setShowTracks((v) => !v)}
+              >
+                铜皮
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -209,10 +269,15 @@ export default function PcbPhysicsView({
             border: '1.5px solid #ca9a2e',
             boxShadow: '0 10px 28px rgba(0, 0, 0, 0.55)',
             overflow: 'hidden',
-            cursor: 'crosshair',
+            cursor: editTool === 'DRAG' ? 'grab' : editTool === 'VIA' ? 'cell' : 'crosshair',
           }}
           onMouseMove={handleBoardMouseMove}
-          onMouseLeave={() => setHoverProbe(null)}
+          onMouseUp={handleBoardMouseUp}
+          onClick={handleBoardClick}
+          onMouseLeave={() => {
+            setHoverProbe(null);
+            if (draggingFp) handleBoardMouseUp();
+          }}
         >
           <canvas
             ref={canvasRef}
@@ -272,12 +337,22 @@ export default function PcbPhysicsView({
               const isCrit = hs?.status === 'CRITICAL';
               const isCrossSel =
                 selectedPartDes && String(fp.des).toUpperCase() === String(selectedPartDes).toUpperCase();
+              const isDrag = draggingFp && String(draggingFp.des).toUpperCase() === String(fp.des).toUpperCase();
+              const fx = isDrag ? draggingFp.x : fp.x;
+              const fy = isDrag ? draggingFp.y : fp.y;
               return (
                 <g
                   key={`${fp.des}-${fpIdx}`}
-                  transform={`translate(${fp.x}, ${fp.y})`}
-                  style={{ cursor: 'pointer' }}
+                  transform={`translate(${fx}, ${fy})`}
+                  style={{ cursor: editTool === 'DRAG' ? 'grabbing' : 'pointer' }}
+                  onMouseDown={(e) => {
+                    if (editTool !== 'DRAG') return;
+                    e.stopPropagation();
+                    setDraggingFp({ des: fp.des, x: fp.x, y: fp.y });
+                    if (onSelectPartDes) onSelectPartDes(fp.des);
+                  }}
                   onClick={(e) => {
+                    if (editTool === 'VIA') return;
                     e.stopPropagation();
                     if (onSelectPartDes) onSelectPartDes(fp.des);
                   }}
@@ -451,6 +526,57 @@ export default function PcbPhysicsView({
       >
         <Play size={11} weight="fill" /> 重算热场与直流压降
       </button>
+
+      {onCalibrateThermal && (
+        <div className="es-prop-group" style={{ padding: '7px 8px', marginBottom: 14 }}>
+          <div className="es-section-head" style={{ marginBottom: 5 }}>红外热成像反向标定 (IR)</div>
+          <div style={{ display: 'flex', gap: 5, marginBottom: 5, flexWrap: 'wrap' }}>
+            <input
+              type="text"
+              className="es-input mono"
+              style={{ width: 68, height: 23, fontSize: 10.5 }}
+              placeholder="位号"
+              value={irTargetDes}
+              onChange={(e) => setIrTargetDes(e.target.value)}
+            />
+            <input
+              type="number"
+              step="0.5"
+              className="es-input mono"
+              style={{ width: 68, height: 23, fontSize: 10.5 }}
+              placeholder="实测 °C"
+              value={irTempInput}
+              onChange={(e) => setIrTempInput(e.target.value)}
+            />
+            <button
+              type="button"
+              className="es-tbtn es-tbtn-outline"
+              style={{ height: 23, padding: '0 8px', fontSize: 10.5, flex: '1 0 auto' }}
+              disabled={simRunning}
+              onClick={() => onCalibrateThermal(irTargetDes, Number(irTempInput || 42))}
+            >
+              反演对流 h
+            </button>
+          </div>
+          {thermalCal && (
+            <div className="mono" style={{ fontSize: 10, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+              <div>
+                热点 {thermalCal.targetDes}: 仿真 {thermalCal.simBeforeC}°C -&gt; 实测 {thermalCal.measuredC}°C (反演 h={thermalCal.fittedConvectionH})
+              </div>
+              {onApplyThermalCal && (
+                <button
+                  type="button"
+                  className="es-chip active"
+                  style={{ marginTop: 4 }}
+                  onClick={() => onApplyThermalCal(thermalCal.fittedConvectionH)}
+                >
+                  应用实效对流系数 h={thermalCal.fittedConvectionH}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="es-section-head">器件稳态结温排行 (点击定位)</div>
       <table className="es-table" style={{ marginBottom: 14 }}>
