@@ -78,7 +78,7 @@ def solve_pcb_thermal_and_pdn(
     footprints = pcb.get("footprints", [])
     tracks = pcb.get("tracks", pcb.get("polylines", []))
     vias = pcb.get("vias", [])
-    pours = pcb.get("pours", [])
+    pours = pcb.get("copperPours") or pcb.get("pours") or []
 
     nx = max(28, min(84, int(grid_nx)))
     ny = max(22, min(72, int(round(nx * (h_mm / w_mm)))))
@@ -86,30 +86,63 @@ def solve_pcb_thermal_and_pdn(
     dy_m = (h_mm * 1e-3) / ny
     cell_area = dx_m * dy_m
 
-    # 1. Effective anisotropic in-plane thermal conductivity map k_eff(y, x) [W/(m*K)]
+    # 1. Spatial in-plane conductivity and vertical thermal-via conductance maps
     t_board_m = 1.6e-3
     t_cu_1oz_m = 35e-6 * max(0.5, copper_oz)
-    # Outer layers have ~45% pour coverage, inner plane layers ~78% coverage
     plane_equiv = 0.9 + max(0, layers - 2) * 0.72
     t_cu_eff = t_cu_1oz_m * plane_equiv
     k_fr4 = 0.32
     k_cu = 385.0
     k_base = (k_fr4 * t_board_m + k_cu * t_cu_eff) / (t_board_m + t_cu_eff)
-
-    k_grid = np.full((ny, nx), k_base, dtype=np.float64)
-    q_grid = np.zeros((ny, nx), dtype=np.float64)  # Total power [W] injected per cell
-
-    # Boost thermal spreading on explicit PCB copper pours
+    k_xy_map = np.full((ny, nx), k_base, dtype=np.float64)
+    g_z_via_map = np.zeros((ny, nx), dtype=np.float64)
+    q_grid = np.zeros((ny, nx), dtype=np.float64)
     pour_mask = np.zeros((ny, nx), dtype=bool)
-    for pr in pours:
-        ix0 = max(0, min(nx - 1, int((float(pr.get("x0", 0)) / w_mm) * nx)))
-        ix1 = max(ix0, min(nx - 1, int((float(pr.get("x1", 0)) / w_mm) * nx)))
-        iy0 = max(0, min(ny - 1, int((float(pr.get("y0", 0)) / h_mm) * ny)))
-        iy1 = max(iy0, min(ny - 1, int((float(pr.get("y1", 0)) / h_mm) * ny)))
-        pour_mask[iy0 : iy1 + 1, ix0 : ix1 + 1] = True
-        k_grid[iy0 : iy1 + 1, ix0 : ix1 + 1] = np.minimum(105.0, k_grid[iy0 : iy1 + 1, ix0 : ix1 + 1] + 6.5 * copper_oz)
+    layer_boost = 1.0 + 0.22 * max(0, layers - 1)
+    pour_boost = 6.5 * copper_oz * layer_boost
 
-    # Boost thermal conductivity along copper tracks & thermal vias
+    def _rect_bounds(pr: dict[str, Any]) -> tuple[float, float, float, float]:
+        x = float(pr.get("xMm", pr.get("x", pr.get("x0", 0.0))))
+        y = float(pr.get("yMm", pr.get("y", pr.get("y0", 0.0))))
+        w = float(pr.get("wMm", pr.get("w", float(pr.get("x1", x)) - x)))
+        h = float(pr.get("hMm", pr.get("h", float(pr.get("y1", y)) - y)))
+        return x, y, w, h
+
+    def _polygon_points(pr: dict[str, Any]) -> list[tuple[float, float]]:
+        raw = pr.get("points") or pr.get("polygon") or []
+        if raw and not isinstance(raw[0], (dict, list, tuple)):
+            return [(float(raw[i]), float(raw[i + 1])) for i in range(0, len(raw) - 1, 2)]
+        pts: list[tuple[float, float]] = []
+        for p in raw:
+            if isinstance(p, dict):
+                pts.append((float(p.get("xMm", p.get("x", 0.0))), float(p.get("yMm", p.get("y", 0.0)))))
+            elif len(p) >= 2:
+                pts.append((float(p[0]), float(p[1])))
+        return pts
+
+    xc = (np.arange(nx) + 0.5) * (w_mm / nx)
+    yc = (np.arange(ny) + 0.5) * (h_mm / ny)
+    xg, yg = np.meshgrid(xc, yc)
+    for pr in pours:
+        poly = _polygon_points(pr)
+        if len(poly) >= 3:
+            inside = np.zeros((ny, nx), dtype=bool)
+            for p0, p1 in zip(poly, poly[1:] + poly[:1]):
+                dy_p = p1[1] - p0[1]
+                x_cross = (p1[0] - p0[0]) * (yg - p0[1]) / (dy_p if abs(dy_p) > 1e-12 else 1e-12) + p0[0]
+                inside ^= ((yg > p0[1]) != (yg > p1[1])) & (xg < x_cross)
+            mask = inside
+        else:
+            x, y, w, h = _rect_bounds(pr)
+            ix0 = max(0, min(nx - 1, int((min(x, x + w) / w_mm) * nx)))
+            ix1 = max(ix0, min(nx - 1, int((max(x, x + w) / w_mm) * nx)))
+            iy0 = max(0, min(ny - 1, int((min(y, y + h) / h_mm) * ny)))
+            iy1 = max(iy0, min(ny - 1, int((max(y, y + h) / h_mm) * ny)))
+            mask = np.zeros((ny, nx), dtype=bool)
+            mask[iy0 : iy1 + 1, ix0 : ix1 + 1] = True
+        pour_mask |= mask
+        k_xy_map[mask] = np.minimum(330.0, k_xy_map[mask] + pour_boost)
+
     for tr in tracks:
         pts = tr.get("pts", [])
         tw_mm = max(0.15, float(tr.get("w", 0.25)))
@@ -120,13 +153,29 @@ def solve_pcb_thermal_and_pdn(
                 u = s_i / steps
                 gx = min(nx - 1, max(0, int(((x0 + u * (x1 - x0)) / w_mm) * nx)))
                 gy = min(ny - 1, max(0, int(((y0 + u * (y1 - y0)) / h_mm) * ny)))
-                k_grid[gy, gx] = min(85.0, k_grid[gy, gx] + 4.5 * (tw_mm / 0.5) * copper_oz)
+                k_xy_map[gy, gx] = min(330.0, k_xy_map[gy, gx] + 4.5 * (tw_mm / 0.5) * copper_oz)
 
+    via_xy: list[tuple[float, float]] = []
+    via_g_each = 0.16 * max(0.5, copper_oz)
     for v in vias:
-        vx, vy = float(v[0]), float(v[1])
+        if isinstance(v, dict):
+            vx = float(v.get("xMm", v.get("x", 0.0)))
+            vy = float(v.get("yMm", v.get("y", 0.0)))
+        else:
+            vx, vy = float(v[0]), float(v[1])
+        via_xy.append((vx, vy))
         gx = min(nx - 1, max(0, int((vx / w_mm) * nx)))
         gy = min(ny - 1, max(0, int((vy / h_mm) * ny)))
-        k_grid[gy, gx] = min(110.0, k_grid[gy, gx] + 12.0)
+        k_xy_map[gy, gx] = min(330.0, k_xy_map[gy, gx] + 12.0)
+        g_z_via_map[gy, gx] += via_g_each
+        for dgx, dgy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            nx_i, ny_i = gx + dgx, gy + dgy
+            if 0 <= nx_i < nx and 0 <= ny_i < ny:
+                g_z_via_map[ny_i, nx_i] += 0.12 * via_g_each
+    pour_cells = int(np.count_nonzero(pour_mask))
+    via_cells = int(np.count_nonzero(g_z_via_map > 0.0))
+    via_conductance_w_per_k = float(np.sum(g_z_via_map))
+    via_pde_scale = min(1.0, 0.005 / max(via_conductance_w_per_k, 1e-12))
 
     # Map component power dissipation into footprint cells
     comp_thermal_table: list[dict[str, Any]] = []
@@ -198,10 +247,10 @@ def solve_pcb_thermal_and_pdn(
     t_eff = t_board_m + t_cu_eff
 
     idx_mat = np.arange(n_tot, dtype=np.int32).reshape((ny, nx))
-    kx_harm = (2.0 * k_grid[:, :-1] * k_grid[:, 1:] / (k_grid[:, :-1] + k_grid[:, 1:])) * (t_eff * dy_m / dx_m)
-    ky_harm = (2.0 * k_grid[:-1, :] * k_grid[1:, :] / (k_grid[:-1, :] + k_grid[1:, :])) * (t_eff * dx_m / dy_m)
+    kx_harm = (0.5 * (k_xy_map[:, :-1] + k_xy_map[:, 1:])) * (t_eff * dy_m / dx_m)
+    ky_harm = (0.5 * (k_xy_map[:-1, :] + k_xy_map[1:, :])) * (t_eff * dx_m / dy_m)
 
-    diag_th = np.full((ny, nx), g_conv, dtype=np.float64)
+    diag_th = np.full((ny, nx), g_conv, dtype=np.float64) + g_z_via_map * via_pde_scale
     diag_th[:, :-1] += kx_harm
     diag_th[:, 1:] += kx_harm
     diag_th[:-1, :] += ky_harm
@@ -232,7 +281,6 @@ def solve_pcb_thermal_and_pdn(
     dt_vec = spla.spsolve(A_th, q_grid.ravel())
     t_mat = ambient_c + dt_vec.reshape((ny, nx))
 
-    via_xy = [(float(v[0]), float(v[1])) for v in vias] if vias else []
     hotspots: list[dict[str, Any]] = []
     for item in comp_thermal_table:
         sub = t_mat[item["iy0"] : item["iy1"] + 1, item["ix0"] : item["ix1"] + 1]
@@ -242,9 +290,15 @@ def solve_pcb_thermal_and_pdn(
         half_h = item["fh"] * 0.5 + 1.0
         cx_i, cy_i = item["xMm"], item["yMm"]
         nearby_vias = sum(1 for vx, vy in via_xy if abs(vx - cx_i) <= half_w and abs(vy - cy_i) <= half_h)
-        if nearby_vias >= 2:
+        via_sink_g = 0.0
+        if nearby_vias:
+            via_sink_g = float(np.sum(g_z_via_map[item["iy0"] : item["iy1"] + 1, item["ix0"] : item["ix1"] + 1]))
+            if via_sink_g <= 0.0:
+                via_sink_g = nearby_vias * via_g_each
             r_jc = r_jc / (1.0 + 0.08 * min(8, nearby_vias))
         t_junc = t_board_local + item["powerW"] * r_jc
+        if via_sink_g > 0.0:
+            t_junc -= item["powerW"] * min(r_jc * 0.10, via_sink_g / (via_sink_g + 2.0) * r_jc)
         is_ic_part = item["des"].startswith(("U", "Q", "M", "D")) or any(
             k_p in item["pkg"].upper() for k_p in ("LQFP", "QFN", "DFN", "BGA", "SOIC", "SOP", "MSOP", "SOT")
         )
@@ -478,6 +532,15 @@ def solve_pcb_thermal_and_pdn(
             "totalPowerW": round(float(np.sum(q_grid)), 4),
             "fieldC": np.round(t_mat, 2).tolist(),
             "hotspots": hotspots[:18],
+            "thermalGridMeta": {
+                "pourCells": pour_cells,
+                "viaCells": via_cells,
+                "maxKxy": round(float(np.max(k_xy_map)), 3),
+                "avgKxy": round(float(np.mean(k_xy_map)), 3),
+                "viaConductanceWPerK": round(via_conductance_w_per_k, 4),
+                "pourCount": len(pours),
+                "viaCount": len(vias),
+            },
         },
         "pdn": {
             "sourceDes": str(src_fp.get("des", "VIN")),

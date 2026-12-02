@@ -40,8 +40,10 @@ from engine.optimizer import compute_instant_optimizations, run_pareto_optimizat
 from engine.pcb_crosstalk import analyze_pcb_crosstalk
 from engine.pcb_physics import solve_pcb_thermal_and_pdn, solve_pcb_transient_thermal
 from engine.pdn_cavity import solve_pdn_cavity_resonance
-from engine.power_network import parse_resistance, parse_workload_profile, solve_power_network
+from engine.constraint_optimizer import run_constrained_pareto_eco
+from engine.power_network import REG_PARAMS, VREF_TABLE, parse_resistance, parse_workload_profile, solve_power_network
 from engine.power_tree import _is_power_net, analyze_enable_sources, estimate_ic_workload_power_w, extract_power_tree, extract_regulator_subcircuit, simulate_power_sequencing
+from engine.regulator_subcircuit import run_all_regulators_loop_audit
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
 from engine.schematic_synth import synthesize_schematic_from_spice
 from engine.sim_calibrator import calibrate_from_measured_csv, calibrate_thermal_from_ir
@@ -1573,6 +1575,116 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
         u105_u = next(r for r in user_out["powerNetwork"]["regulators"] if r["des"] == "U105")
         self.assertEqual(u105_u["loadSource"], "user")
         self.assertGreater(user_out["confidence"]["score"], base_out["confidence"]["score"])
+
+    def test_91_lcsc_40plus_power_lib_pfm_and_xpe_mapper(self):
+        """Verifies >=42 LCSC parts with thetaJaCW/pfm, light-load PFM switching scaling, and XPE rail mapping."""
+        self.assertGreaterEqual(len(REG_PARAMS), 42)
+        self.assertGreaterEqual(len(VREF_TABLE), 45)
+        for key, params in REG_PARAMS.items():
+            self.assertIn("thetaJaCW", params, f"{key} missing thetaJaCW")
+            self.assertIn("pfm", params, f"{key} missing pfm")
+
+        # Light-load PFM scaling (< 0.12A)
+        proj = {"id": "pfm-chk", "sheets": [], "spiceNetlist": "* test\nV1 VIN 0 DC 5\n.OP\n"}
+        pt = {
+            "rails": [{"name": "VIN", "stage": 0}, {"name": "V1V8", "stage": 1}],
+            "edges": [{"des": "U1", "mpn": "SY8088", "topology": "BUCK", "fromRail": "VIN", "toRail": "V1V8", "fromV": 5.0, "toV": 1.8, "estPowerW": 0.10}],
+        }
+        pn_pfm = solve_power_network(proj, pt)
+        self.assertTrue(pn_pfm["regulators"][0]["lossModel"]["pfmActive"])
+
+        xpe_csv = "Supply,Voltage (V),Current (A)\nVCCINT,1.0V,3.2A\nVDD_0V9,0.9V,2.1A\n"
+        parsed = parse_workload_profile(xpe_csv, board_rails=["VCCINT_1V0_FPGA", "VDD_0V9_SOC", "VCC_3V3_SYS"])
+        self.assertAlmostEqual(parsed["railLoadsW"]["VCCINT_1V0_FPGA"], 3.2, places=2)
+        self.assertAlmostEqual(parsed["railLoadsW"]["VDD_0V9_SOC"], 1.89, places=2)
+
+    def test_92_comp_rc_and_all_regulators_loop_audit(self):
+        """Verifies real COMP RC handling on U102 and concurrent all-rail ngspice audit on QuadVision."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        audit = run_all_regulators_loop_audit(qproj)
+        self.assertEqual(len(audit["regulators"]), 11)
+        by_des = {r["des"]: r for r in audit["regulators"]}
+        self.assertEqual(by_des["U102"]["compSource"], "schematic")
+        self.assertGreater(by_des["U102"]["phaseMarginDeg"], 35.0)
+        self.assertGreater(by_des["U105"]["phaseMarginDeg"], 45.0)
+
+    def test_93_spatial_3d_pour_via_thermal_grid_cooling(self):
+        """Verifies spatial k_xy copper pours and g_z thermal vias cool hotspots and populate thermalGridMeta."""
+        pcb_base = {
+            "wMm": 60.0,
+            "hMm": 40.0,
+            "layerCount": 4,
+            "footprints": [{"des": "U1", "val": "AMS1117", "pkg": "SOT-223", "xMm": 30.0, "yMm": 20.0}],
+            "vias": [],
+            "copperPours": [],
+        }
+        pcb_cooled = {
+            **pcb_base,
+            "copperPours": [{"xMm": 20.0, "yMm": 10.0, "wMm": 20.0, "hMm": 20.0, "net": "GND", "layer": 1}],
+            "vias": [{"xMm": 29.0 + (i % 4), "yMm": 19.0 + (i // 4), "net": "GND"} for i in range(12)],
+        }
+        th_base = solve_pcb_thermal_and_pdn(pcb_base, comp_power_w={"U1": 2.2})["thermal"]
+        th_cool = solve_pcb_thermal_and_pdn(pcb_cooled, comp_power_w={"U1": 2.2})["thermal"]
+        self.assertGreater(th_base["maxJunctionC"] - th_cool["maxJunctionC"], 10.0)
+        meta = th_cool["thermalGridMeta"]
+        self.assertEqual(meta["pourCount"], 1)
+        self.assertEqual(meta["viaCount"], 12)
+        self.assertGreater(meta["viaConductanceWPerK"], 0.0)
+
+    def test_94_constrained_pareto_eco_improves_u105(self):
+        """Verifies run_constrained_pareto_eco finds allPass Pareto solutions improving U105 Tj and droop."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        eco = run_constrained_pareto_eco(
+            qproj,
+            goals={"targetDes": "U105", "maxDroopPct": 6.0, "maxTjC": 95.0, "minPhaseMarginDeg": 45.0, "maxBomDeltaCny": 5.0},
+        )
+        self.assertGreaterEqual(eco["feasibleCount"], 1)
+        best = eco["solutions"][0]
+        self.assertTrue(best["allPass"])
+        self.assertLess(best["metricsAfter"]["droopPct"], 6.0)
+        self.assertLess(best["metricsAfter"]["tJunctionC"], eco["metricsBefore"]["tJunctionC"])
+        self.assertIsNotNone(best.get("patchedProject"))
+        full_after = dispatch_rpc({"action": "full_run", "project": best["patchedProject"]})
+        self.assertIn("thermal", full_after["pcbPhysics"])
+        self.assertIn("dfmChecks", full_after)
+
+    def test_95_cli_dispatch_audit_and_constrained_eco(self):
+        """Verifies CLI RPC dispatch for all_regulators_audit, constrained_pareto_eco, and XPE parse_workload_profile."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        wl = dispatch_rpc({
+            "action": "parse_workload_profile",
+            "text": "Supply,Power (W)\nVOUT,2.5\n",
+            "boardRails": ["VIN", "VOUT"],
+        })
+        self.assertEqual(wl["railLoadsW"]["VOUT"], 2.5)
+        audit = dispatch_rpc({"action": "all_regulators_audit", "project": buck})
+        self.assertIn("regulators", audit)
+        eco = dispatch_rpc({"action": "constrained_pareto_eco", "project": buck, "goals": {"maxDroopPct": 10.0, "maxTjC": 120.0}})
+        self.assertIn("solutions", eco)
+
+    def test_96_zero_middle_dot_across_phase2_modules(self):
+        """Verifies zero middle-dot characters exist in all new and modified Phase 2 files."""
+        for rel in (
+            "engine/power_network.py",
+            "engine/regulator_subcircuit.py",
+            "engine/pcb_physics.py",
+            "engine/constraint_optimizer.py",
+            "engine/cli.py",
+            "server/index.mjs",
+            "src/App.jsx",
+            "src/components/BomDfmView.jsx",
+            "src/components/OscilloscopePanel.jsx",
+            "tests/test_easysim.py",
+        ):
+            txt = (REPO_ROOT / rel).read_text(encoding="utf-8", errors="replace")
+            self.assertNotIn("\u00b7", txt, f"Found middle dot in {rel}")
 
 
 if __name__ == "__main__":

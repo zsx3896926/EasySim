@@ -1616,6 +1616,43 @@ const server = http.createServer(async (req, res) => {
       const result = await physics.call({
         action: 'parse_workload_profile',
         text: body.text || '',
+        boardRails: body.boardRails || null,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/simulate/all-regulators-audit' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      if (!proj) {
+        sendJson(res, 400, { error: 'Project required for all-regulators loop audit' });
+        return;
+      }
+      const result = await physics.call({
+        action: 'all_regulators_audit',
+        project: proj,
+        netlist: body.netlist || proj.spiceNetlist || '',
+        railLoadsW: body.railLoadsW || null,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/ai/constrained-eco' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      if (!proj) {
+        sendJson(res, 400, { error: 'Project required for constrained Pareto ECO' });
+        return;
+      }
+      const result = await physics.call({
+        action: 'constrained_pareto_eco',
+        project: proj,
+        netlist: body.netlist || proj.spiceNetlist || '',
+        goals: body.goals || null,
+        railLoadsW: body.railLoadsW || null,
+        pcbEnv: body.pcbEnv || null,
       });
       sendJson(res, 200, result);
       return;

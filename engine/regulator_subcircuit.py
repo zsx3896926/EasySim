@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +74,32 @@ def _estimate_cap_esr(cap_f: float, raw_val: str = "", mpn: str = "") -> float:
 
 def _net_eq(a: str, b: str) -> bool:
     return bool(a and b and a.strip().upper() == b.strip().upper())
+
+
+def _extract_comp_rc(passives: dict[str, Any]) -> tuple[float | None, float | None, float | None]:
+    """Returns COMP resistor, Type-II zero cap, and high-frequency pole cap."""
+    comp_parts = passives.get("compParts") or []
+    r_comp_real: float | None = None
+    c_comp_z: float | None = None
+    c_comp_p: float | None = None
+    has_comp_resistor = any(
+        (parse_resistance(str((part or {}).get("val") or "")) or 0.0) > 0.0
+        for part in comp_parts
+    )
+    for part in comp_parts:
+        raw_val = str((part or {}).get("val") or "")
+        r_val = parse_resistance(raw_val)
+        if r_comp_real is None and r_val is not None and r_val > 0.0:
+            r_comp_real = float(r_val)
+        c_val = parse_capacitance(raw_val)
+        if c_val is None or c_val <= 0.0:
+            continue
+        if c_val >= 470e-12 or has_comp_resistor:
+            if c_comp_z is None:
+                c_comp_z = float(c_val)
+        elif c_comp_p is None:
+            c_comp_p = float(c_val)
+    return r_comp_real, c_comp_z, c_comp_p
 
 
 def extract_real_passives(project: dict[str, Any], edge: dict[str, Any]) -> dict[str, Any]:
@@ -194,6 +221,24 @@ def extract_real_passives(project: dict[str, Any], edge: dict[str, Any]) -> dict
         if comp_net and comp_net in nets and (des_u.startswith("R") or des_u.startswith("C")):
             comp_parts.append({"des": des, "val": str(p.get("val") or ""), "nets": nets})
 
+    # Follow COMP series resistors to their mid-node and include the Type-II zero cap.
+    comp_des = {str(p.get("des") or "").upper() for p in comp_parts}
+    comp_mids = {
+        n
+        for p in comp_parts
+        if str(p.get("des") or "").upper().startswith("R")
+        for n in p.get("nets") or []
+        if n.upper() not in GND_SET and not _net_eq(n, comp_net)
+    }
+    if comp_mids:
+        for p in sh_parts:
+            des = str(p.get("des") or "").strip()
+            if not des.upper().startswith("C") or des.upper() in comp_des:
+                continue
+            nets = [str(q.get("net") or "").strip() for q in (p.get("pins") or []) if str(q.get("net") or "").strip()]
+            if any(_net_eq(n, mid) for n in nets for mid in comp_mids) and any(n.upper() in GND_SET for n in nets):
+                comp_parts.append({"des": des, "val": str(p.get("val") or ""), "nets": nets})
+
     mpn = str(edge.get("mpn") or "")
     vref, ref_kind = _lookup_vref(mpn)
     reg_params = _lookup_reg_params(mpn, str(edge.get("des") or ""))
@@ -306,6 +351,7 @@ def _run_ngspice_ac_loop(
     r_bot = float(div.get("botOhm") or 10e3)
     vref = float(passives.get("vref") or (0.8 if vout >= 1.0 else 0.6))
     r_top = float(div.get("topOhm") or max(100.0, r_bot * (vout / max(0.2, vref) - 1.0)))
+    r_comp_real, c_comp_z_real, c_comp_p_real = _extract_comp_rc(passives)
 
     exe = find_ngspice_binary()
     if exe is not None:
@@ -327,6 +373,12 @@ def _run_ngspice_ac_loop(
             f_zero = max(400.0, 1.0 / (math.tau * r_load * c_out_nom) * 1.1)
             c_z = 1.0 / (math.tau * f_zero * r_z)
             c_p = 1.0 / (math.tau * min(f_sw * 0.45, max(f_c_nom * 4.0, f_esr)) * r_z)
+            if r_comp_real is not None:
+                r_z = r_comp_real
+            if c_comp_z_real is not None:
+                c_z = c_comp_z_real
+            if c_comp_p_real is not None and r_comp_real is not None:
+                c_p = c_comp_p_real
 
             lines.extend([
                 "V_INJ vout _fb_inj DC 0 AC 1",
@@ -467,6 +519,7 @@ def _run_ngspice_ac_loop(
                     "phaseMarginDeg": pm_deg,
                     "gainMarginDb": gm_db,
                     "status": status,
+                    "compSource": "schematic" if r_comp_real is not None or c_comp_z_real is not None or c_comp_p_real is not None else "ic-internal",
                     "recommendation": rec,
                     "stdoutTail": (proc.stdout or "")[-200:],
                 }
@@ -480,6 +533,7 @@ def _run_ngspice_ac_loop(
     syn_fb["regulatorDes"] = reg_des
     syn_fb["mpn"] = mpn
     syn_fb["solverBackend"] = "analytical-fallback"
+    syn_fb["compSource"] = "schematic" if r_comp_real is not None or c_comp_z_real is not None or c_comp_p_real is not None else "ic-internal"
     return syn_fb
 
 
@@ -510,6 +564,7 @@ def _run_ngspice_load_step(
     r_bot = float(div.get("botOhm") or 10e3)
     vref = float(passives.get("vref") or (0.8 if vout >= 1.0 else 0.6))
     r_top = float(div.get("topOhm") or max(100.0, r_bot * (vout / max(0.2, vref) - 1.0)))
+    r_comp_real, c_comp_z_real, c_comp_p_real = _extract_comp_rc(passives)
 
     i_high = max(0.2, float(i_load))
     i_low = round(0.25 * i_high, 4)
@@ -536,6 +591,12 @@ def _run_ngspice_load_step(
         c_z = 1.0 / (math.tau * f_zero * r_z)
         f_esr = 1.0 / (math.tau * max(1e-10, c_out_total * esr_eff))
         c_p = 1.0 / (math.tau * min(f_sw * 0.45, max(f_c_nom * 4.0, f_esr)) * r_z)
+        if r_comp_real is not None:
+            r_z = r_comp_real
+        if c_comp_z_real is not None:
+            c_z = c_comp_z_real
+        if c_comp_p_real is not None and r_comp_real is not None:
+            c_p = c_comp_p_real
         lines.extend([
             f"V_REF _vref 0 DC {vref:g}",
             f"R_FB1 vout fb {r_top:g}",
@@ -799,5 +860,92 @@ def extract_and_simulate_regulator(
         "summary": (
             f"已抽取 {edge['des']} ({edge['mpn']}) 真实器件 ({ind_txt}, Cout={cout_txt}, Iout={i_load:.2f}A) "
             f"并完成 {loop_res.get('solverBackend')} 环路复核 (PM={loop_res.get('phaseMarginDeg')}deg)"
+        ),
+    }
+
+
+def run_all_regulators_loop_audit(
+    project: dict[str, Any],
+    netlist_text: str = "",
+    rail_loads_w: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Runs the real subcircuit loop/load-step audit for every regulator edge."""
+    ptree = extract_power_tree(project, netlist_text=netlist_text)
+    edges = list(ptree.get("edges") or [])
+
+    def _audit_one(edge: dict[str, Any]) -> dict[str, Any]:
+        des = str(edge.get("des") or "")
+        try:
+            sub = extract_and_simulate_regulator(
+                project,
+                des,
+                netlist_text=netlist_text,
+                rail_loads_w=rail_loads_w,
+                include_load_step=True,
+            )
+            loop = sub.get("loopStability") or {}
+            load = sub.get("loadStep") or {}
+            reg = sub.get("regulator") or edge
+            status = str(loop.get("status") or "WARN").upper()
+            if status not in ("PASS", "WARN", "CRITICAL"):
+                status = "WARN"
+            return {
+                "des": des,
+                "mpn": str(reg.get("mpn") or edge.get("mpn") or ""),
+                "topology": str(loop.get("topology") or reg.get("topology") or edge.get("topology") or ""),
+                "fromRail": str(reg.get("fromRail") or edge.get("fromRail") or ""),
+                "toRail": str(reg.get("toRail") or edge.get("toRail") or ""),
+                "vSet": round(float(reg.get("toV") or edge.get("toV") or 0.0), 3),
+                "iOutA": round(float(load.get("iHighA") or edge.get("estLoadA") or 0.0), 3),
+                "crossoverHz": float(loop.get("crossoverHz") or 0.0),
+                "phaseMarginDeg": float(loop.get("phaseMarginDeg") or 0.0),
+                "gainMarginDb": float(loop.get("gainMarginDb") or 0.0),
+                "status": status,
+                "solverBackend": str(loop.get("solverBackend") or "unavailable"),
+                "compSource": str(loop.get("compSource") or "ic-internal"),
+                "droopMv": float(load.get("droopMv") or 0.0),
+                "droopPct": float(load.get("droopPct") or 0.0),
+                "overshootMv": float(load.get("overshootMv") or 0.0),
+                "settlingTimeUs": float(load.get("settlingTimeUs") or 0.0),
+                "loadStepPass": bool(load.get("pass", False)),
+            }
+        except Exception as exc:
+            return {
+                "des": des,
+                "mpn": str(edge.get("mpn") or ""),
+                "topology": str(edge.get("topology") or ""),
+                "fromRail": str(edge.get("fromRail") or ""),
+                "toRail": str(edge.get("toRail") or ""),
+                "vSet": round(float(edge.get("toV") or 0.0), 3),
+                "iOutA": round(float(edge.get("estLoadA") or 0.0), 3),
+                "crossoverHz": 0.0,
+                "phaseMarginDeg": 0.0,
+                "gainMarginDb": 0.0,
+                "status": "CRITICAL",
+                "solverBackend": "error",
+                "compSource": "ic-internal",
+                "droopMv": 0.0,
+                "droopPct": 0.0,
+                "overshootMv": 0.0,
+                "settlingTimeUs": 0.0,
+                "loadStepPass": False,
+                "error": str(exc),
+            }
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        futures = [executor.submit(_audit_one, edge) for edge in edges]
+        regulators = [future.result() for future in futures]
+
+    pass_count = sum(1 for item in regulators if item["status"] == "PASS")
+    warn_count = sum(1 for item in regulators if item["status"] == "WARN")
+    critical_count = sum(1 for item in regulators if item["status"] == "CRITICAL")
+    return {
+        "regulators": regulators,
+        "passCount": pass_count,
+        "warnCount": warn_count,
+        "criticalCount": critical_count,
+        "summary": (
+            f"Regulator loop audit: {len(regulators)} regulators, "
+            f"{pass_count} PASS, {warn_count} WARN, {critical_count} CRITICAL"
         ),
     }

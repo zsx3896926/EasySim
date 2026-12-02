@@ -14,56 +14,74 @@ from typing import Any
 from engine.power_tree import GND_SET, _infer_rail_voltage
 
 VREF_TABLE: dict[str, float] = {
-    "TPS54560": 0.8,
-    "TPS54302": 0.596,
-    "MP2315": 0.791,
-    "SY8089": 0.6,
-    "MP1584": 0.8,
-    "TPS5430": 1.221,
-    "LM2596": 1.23,
+    "TPS54560": 0.8, "TPS54302": 0.596, "MP2315": 0.791, "SY8089": 0.6,
+    "MP1584": 0.8, "TPS5430": 1.221, "LM2596": 1.23, "SY8113": 0.6,
+    "SY8088": 0.6, "SY8009": 0.6, "SY8303": 0.8, "MP1470": 0.8,
+    "MP1471": 0.8, "MP2359": 0.81, "MP2155": 0.6, "MP2143": 0.6,
+    "MP2307": 0.925, "MP9943": 0.8, "TLV62569": 0.6, "TPS62130": 0.8,
+    "TPS63020": 0.5, "TPS562201": 0.768, "TPS563201": 0.768, "TPS54331": 0.8,
+    "TPS54202": 0.596, "TPS54325": 0.8, "TPS54225": 0.8, "ETA3410": 0.6,
+    "ETA1471": 0.8, "MT2492": 0.6, "MT3608": 0.6, "XL4015": 1.25,
+    "RY8310": 0.8, "RT8259": 0.8, "JW5068": 0.8, "JW5026": 0.8,
+    "LP3220": 0.6, "SGM6132": 0.8, "LMR14030": 0.8, "TPS51200": 0.5,
+    "TPS65217": 0.6, "AXP209": 0.7, "RK809": 0.6, "RK806": 0.6,
+    "AMS1117": 1.25, "TLV1117": 1.25, "ME6211": 0.6, "RT9013": 0.6,
+    "XC6206": 1.0, "HT7333": 3.3, "AP2112": 0.8, "LP5907": 1.2,
+    "TPS7A02": 1.2, "SGM2019": 0.6,
 }
 
 REG_PARAMS: dict[str, dict[str, Any]] = {
-    "TPS54560": {
-        "sync": False,
-        "rHsOhm": 0.09,
-        "rLsOhm": 0.0,
-        "fswHz": 600e3,
-        "iqA": 0.000146,
-        "trTfNs": 10.0,
-        "vfDiode": 0.45,
-        "source": "TI TPS54560 datasheet (non-sync, Rds(on)=90mOhm, 600kHz)",
-    },
-    "TPS54302": {
-        "sync": True,
-        "rHsOhm": 0.098,
-        "rLsOhm": 0.06,
-        "fswHz": 400e3,
-        "iqA": 0.000045,
-        "trTfNs": 8.0,
-        "vfDiode": 0.0,
-        "source": "TI TPS54302 datasheet (sync, HS=98mOhm/LS=60mOhm, 400kHz)",
-    },
-    "MP2315": {
-        "sync": True,
-        "rHsOhm": 0.09,
-        "rLsOhm": 0.04,
-        "fswHz": 500e3,
-        "iqA": 0.00055,
-        "trTfNs": 20.0,
-        "vfDiode": 0.0,
-        "source": "MPS MP2315 datasheet (sync, HS=90mOhm/LS=40mOhm, 500kHz)",
-    },
-    "SY8089": {
-        "sync": True,
-        "rHsOhm": 0.11,
-        "rLsOhm": 0.08,
-        "fswHz": 1.5e6,
-        "iqA": 0.000055,
-        "trTfNs": 6.0,
-        "vfDiode": 0.0,
-        "source": "Silergy SY8089A approx datasheet (sync, 110/80mOhm, 1.5MHz)",
-    },
+    "TPS54560": {"sync": False, "rHsOhm": 0.09, "rLsOhm": 0.0, "fswHz": 600e3, "iqA": 0.000146, "trTfNs": 10.0, "vfDiode": 0.45, "thetaJaCW": 42.0, "pfm": False, "vref": 0.8, "source": "TI TPS54560 datasheet (non-sync, Rds(on)=90mOhm, 600kHz)"},
+    "TPS54302": {"sync": True, "rHsOhm": 0.098, "rLsOhm": 0.06, "fswHz": 400e3, "iqA": 0.000045, "trTfNs": 8.0, "vfDiode": 0.0, "thetaJaCW": 68.0, "pfm": False, "vref": 0.596, "source": "TI TPS54302 datasheet (sync, HS=98mOhm/LS=60mOhm, 400kHz)"},
+    "MP2315": {"sync": True, "rHsOhm": 0.09, "rLsOhm": 0.04, "fswHz": 500e3, "iqA": 0.00055, "trTfNs": 20.0, "vfDiode": 0.0, "thetaJaCW": 90.0, "pfm": False, "vref": 0.791, "source": "MPS MP2315 datasheet (sync, HS=90mOhm/LS=40mOhm, 500kHz)"},
+    "SY8089": {"sync": True, "rHsOhm": 0.11, "rLsOhm": 0.08, "fswHz": 1.5e6, "iqA": 0.000055, "trTfNs": 6.0, "vfDiode": 0.0, "thetaJaCW": 100.0, "pfm": False, "vref": 0.6, "source": "Silergy SY8089A approx datasheet (sync, 110/80mOhm, 1.5MHz)"},
+    "SY8113": {"sync": True, "rHsOhm": 0.10, "rLsOhm": 0.07, "fswHz": 500e3, "iqA": 0.00004, "trTfNs": 10.0, "vfDiode": 0.0, "thetaJaCW": 90.0, "pfm": True, "vref": 0.6, "source": "Silergy SY8113 approximate datasheet"},
+    "SY8088": {"sync": True, "rHsOhm": 0.12, "rLsOhm": 0.10, "fswHz": 1.5e6, "iqA": 0.000045, "trTfNs": 6.0, "vfDiode": 0.0, "thetaJaCW": 100.0, "pfm": True, "vref": 0.6, "source": "Silergy SY8088 approximate datasheet"},
+    "SY8009": {"sync": True, "rHsOhm": 0.12, "rLsOhm": 0.08, "fswHz": 1.0e6, "iqA": 0.000055, "trTfNs": 8.0, "vfDiode": 0.0, "thetaJaCW": 100.0, "pfm": True, "vref": 0.6, "source": "Silergy SY8009 approximate datasheet"},
+    "SY8303": {"sync": True, "rHsOhm": 0.09, "rLsOhm": 0.05, "fswHz": 500e3, "iqA": 0.00020, "trTfNs": 12.0, "vfDiode": 0.0, "thetaJaCW": 80.0, "pfm": True, "vref": 0.8, "source": "Silergy SY8303 approximate datasheet"},
+    "MP1470": {"sync": True, "rHsOhm": 0.12, "rLsOhm": 0.08, "fswHz": 500e3, "iqA": 0.00030, "trTfNs": 12.0, "vfDiode": 0.0, "thetaJaCW": 95.0, "pfm": True, "vref": 0.8, "source": "MPS MP1470 approximate datasheet"},
+    "MP1471": {"sync": True, "rHsOhm": 0.09, "rLsOhm": 0.06, "fswHz": 500e3, "iqA": 0.00020, "trTfNs": 10.0, "vfDiode": 0.0, "thetaJaCW": 90.0, "pfm": True, "vref": 0.8, "source": "MPS MP1471 approximate datasheet"},
+    "MP2359": {"sync": False, "rHsOhm": 0.20, "rLsOhm": 0.0, "fswHz": 1.4e6, "iqA": 0.00050, "trTfNs": 10.0, "vfDiode": 0.45, "thetaJaCW": 100.0, "pfm": True, "vref": 0.81, "source": "MPS MP2359 approximate datasheet"},
+    "MP2155": {"sync": True, "rHsOhm": 0.09, "rLsOhm": 0.07, "fswHz": 1.5e6, "iqA": 0.00004, "trTfNs": 8.0, "vfDiode": 0.0, "thetaJaCW": 90.0, "pfm": True, "vref": 0.6, "source": "MPS MP2155 approximate datasheet"},
+    "MP2143": {"sync": True, "rHsOhm": 0.09, "rLsOhm": 0.04, "fswHz": 2.0e6, "iqA": 0.00004, "trTfNs": 6.0, "vfDiode": 0.0, "thetaJaCW": 85.0, "pfm": True, "vref": 0.6, "source": "MPS MP2143 approximate datasheet"},
+    "MP2307": {"sync": True, "rHsOhm": 0.10, "rLsOhm": 0.10, "fswHz": 340e3, "iqA": 0.00045, "trTfNs": 15.0, "vfDiode": 0.0, "thetaJaCW": 80.0, "pfm": True, "vref": 0.925, "source": "MPS MP2307 approximate datasheet"},
+    "MP9943": {"sync": True, "rHsOhm": 0.065, "rLsOhm": 0.03, "fswHz": 410e3, "iqA": 0.00050, "trTfNs": 10.0, "vfDiode": 0.0, "thetaJaCW": 65.0, "pfm": True, "vref": 0.8, "source": "MPS MP9943 approximate datasheet"},
+    "TLV62569": {"sync": True, "rHsOhm": 0.12, "rLsOhm": 0.08, "fswHz": 1.5e6, "iqA": 0.000035, "trTfNs": 8.0, "vfDiode": 0.0, "thetaJaCW": 120.0, "pfm": True, "vref": 0.6, "source": "TI TLV62569 approximate datasheet"},
+    "TPS62130": {"sync": True, "rHsOhm": 0.10, "rLsOhm": 0.07, "fswHz": 2.5e6, "iqA": 0.000017, "trTfNs": 8.0, "vfDiode": 0.0, "thetaJaCW": 60.0, "pfm": True, "vref": 0.8, "source": "TI TPS62130 approximate datasheet"},
+    "TPS63020": {"sync": True, "rHsOhm": 0.10, "rLsOhm": 0.07, "fswHz": 2.4e6, "iqA": 0.000025, "trTfNs": 8.0, "vfDiode": 0.0, "thetaJaCW": 55.0, "pfm": True, "vref": 0.5, "source": "TI TPS63020 approximate datasheet"},
+    "TPS562201": {"sync": True, "rHsOhm": 0.08, "rLsOhm": 0.05, "fswHz": 580e3, "iqA": 0.00045, "trTfNs": 10.0, "vfDiode": 0.0, "thetaJaCW": 70.0, "pfm": True, "vref": 0.768, "source": "TI TPS562201 approximate datasheet"},
+    "TPS563201": {"sync": True, "rHsOhm": 0.08, "rLsOhm": 0.05, "fswHz": 580e3, "iqA": 0.00045, "trTfNs": 10.0, "vfDiode": 0.0, "thetaJaCW": 65.0, "pfm": True, "vref": 0.768, "source": "TI TPS563201 approximate datasheet"},
+    "TPS54331": {"sync": False, "rHsOhm": 0.15, "rLsOhm": 0.0, "fswHz": 570e3, "iqA": 0.00040, "trTfNs": 10.0, "vfDiode": 0.45, "thetaJaCW": 75.0, "pfm": False, "vref": 0.8, "source": "TI TPS54331 approximate datasheet"},
+    "TPS54202": {"sync": True, "rHsOhm": 0.10, "rLsOhm": 0.06, "fswHz": 500e3, "iqA": 0.000045, "trTfNs": 10.0, "vfDiode": 0.0, "thetaJaCW": 65.0, "pfm": True, "vref": 0.596, "source": "TI TPS54202 approximate datasheet"},
+    "TPS54325": {"sync": True, "rHsOhm": 0.08, "rLsOhm": 0.04, "fswHz": 600e3, "iqA": 0.00060, "trTfNs": 12.0, "vfDiode": 0.0, "thetaJaCW": 65.0, "pfm": True, "vref": 0.8, "source": "TI TPS54325 approximate datasheet"},
+    "TPS54225": {"sync": True, "rHsOhm": 0.09, "rLsOhm": 0.05, "fswHz": 600e3, "iqA": 0.00060, "trTfNs": 12.0, "vfDiode": 0.0, "thetaJaCW": 70.0, "pfm": True, "vref": 0.8, "source": "TI TPS54225 approximate datasheet"},
+    "ETA3410": {"sync": True, "rHsOhm": 0.08, "rLsOhm": 0.04, "fswHz": 1.0e6, "iqA": 0.00003, "trTfNs": 8.0, "vfDiode": 0.0, "thetaJaCW": 90.0, "pfm": True, "vref": 0.6, "source": "ETA ETA3410 approximate datasheet"},
+    "ETA1471": {"sync": True, "rHsOhm": 0.09, "rLsOhm": 0.05, "fswHz": 500e3, "iqA": 0.00015, "trTfNs": 10.0, "vfDiode": 0.0, "thetaJaCW": 85.0, "pfm": True, "vref": 0.8, "source": "ETA ETA1471 approximate datasheet"},
+    "MT2492": {"sync": True, "rHsOhm": 0.10, "rLsOhm": 0.06, "fswHz": 1.0e6, "iqA": 0.00005, "trTfNs": 8.0, "vfDiode": 0.0, "thetaJaCW": 100.0, "pfm": True, "vref": 0.6, "source": "Aerosemi MT2492 approximate datasheet"},
+    "MT3608": {"sync": False, "rHsOhm": 0.10, "rLsOhm": 0.0, "fswHz": 1.2e6, "iqA": 0.00010, "trTfNs": 10.0, "vfDiode": 0.45, "thetaJaCW": 100.0, "pfm": True, "vref": 0.6, "source": "Aerosemi MT3608 approximate boost datasheet"},
+    "XL4015": {"sync": False, "rHsOhm": 0.05, "rLsOhm": 0.0, "fswHz": 180e3, "iqA": 0.00200, "trTfNs": 20.0, "vfDiode": 0.5, "thetaJaCW": 50.0, "pfm": False, "vref": 1.25, "source": "XLSEMI XL4015 approximate datasheet"},
+    "RY8310": {"sync": True, "rHsOhm": 0.08, "rLsOhm": 0.05, "fswHz": 500e3, "iqA": 0.00005, "trTfNs": 10.0, "vfDiode": 0.0, "thetaJaCW": 85.0, "pfm": True, "vref": 0.8, "source": "Ruiyuan RY8310 approximate datasheet"},
+    "RT8259": {"sync": False, "rHsOhm": 0.20, "rLsOhm": 0.0, "fswHz": 1.4e6, "iqA": 0.00030, "trTfNs": 10.0, "vfDiode": 0.45, "thetaJaCW": 100.0, "pfm": True, "vref": 0.8, "source": "Richtek RT8259 approximate datasheet"},
+    "JW5068": {"sync": True, "rHsOhm": 0.07, "rLsOhm": 0.04, "fswHz": 500e3, "iqA": 0.00012, "trTfNs": 10.0, "vfDiode": 0.0, "thetaJaCW": 70.0, "pfm": True, "vref": 0.8, "source": "Joulwatt JW5068 approximate datasheet"},
+    "JW5026": {"sync": True, "rHsOhm": 0.09, "rLsOhm": 0.05, "fswHz": 500e3, "iqA": 0.00020, "trTfNs": 10.0, "vfDiode": 0.0, "thetaJaCW": 80.0, "pfm": True, "vref": 0.8, "source": "Joulwatt JW5026 approximate datasheet"},
+    "LP3220": {"sync": True, "rHsOhm": 0.10, "rLsOhm": 0.08, "fswHz": 1.5e6, "iqA": 0.00004, "trTfNs": 8.0, "vfDiode": 0.0, "thetaJaCW": 100.0, "pfm": True, "vref": 0.6, "source": "Lowpower LP3220 approximate datasheet"},
+    "SGM6132": {"sync": True, "rHsOhm": 0.09, "rLsOhm": 0.05, "fswHz": 500e3, "iqA": 0.00050, "trTfNs": 10.0, "vfDiode": 0.0, "thetaJaCW": 80.0, "pfm": True, "vref": 0.8, "source": "SG Micro SGM6132 approximate datasheet"},
+    "LMR14030": {"sync": True, "rHsOhm": 0.09, "rLsOhm": 0.05, "fswHz": 500e3, "iqA": 0.00004, "trTfNs": 12.0, "vfDiode": 0.0, "thetaJaCW": 60.0, "pfm": False, "vref": 0.75, "source": "TI LMR14030 approximate datasheet"},
+    "TPS51200": {"sync": True, "rHsOhm": 0.10, "rLsOhm": 0.06, "fswHz": 500e3, "iqA": 0.00050, "trTfNs": 12.0, "vfDiode": 0.0, "thetaJaCW": 70.0, "pfm": False, "vref": 0.5, "source": "TI TPS51200 approximate DDR tracking regulator datasheet"},
+    "TPS65217": {"sync": True, "rHsOhm": 0.10, "rLsOhm": 0.06, "fswHz": 2.25e6, "iqA": 0.00020, "trTfNs": 8.0, "vfDiode": 0.0, "thetaJaCW": 45.0, "pfm": True, "vref": 0.6, "source": "TI TPS65217 PMIC approximate datasheet"},
+    "AXP209": {"sync": True, "rHsOhm": 0.12, "rLsOhm": 0.08, "fswHz": 1.5e6, "iqA": 0.00015, "trTfNs": 8.0, "vfDiode": 0.0, "thetaJaCW": 50.0, "pfm": True, "vref": 0.7, "source": "X-Powers AXP209 PMIC approximate datasheet"},
+    "RK809": {"sync": True, "rHsOhm": 0.09, "rLsOhm": 0.05, "fswHz": 2.0e6, "iqA": 0.00010, "trTfNs": 8.0, "vfDiode": 0.0, "thetaJaCW": 45.0, "pfm": True, "vref": 0.6, "source": "Rockchip RK809 PMIC approximate datasheet"},
+    "RK806": {"sync": True, "rHsOhm": 0.08, "rLsOhm": 0.04, "fswHz": 2.0e6, "iqA": 0.00010, "trTfNs": 8.0, "vfDiode": 0.0, "thetaJaCW": 40.0, "pfm": True, "vref": 0.6, "source": "Rockchip RK806 PMIC approximate datasheet"},
+    "AMS1117": {"sync": False, "rHsOhm": 0.0, "rLsOhm": 0.0, "fswHz": 0.0, "iqA": 0.005, "trTfNs": 0.0, "vfDiode": 0.0, "thetaJaCW": 60.0, "pfm": False, "vref": 1.25, "source": "AMS1117 LDO approximate datasheet"},
+    "TLV1117": {"sync": False, "rHsOhm": 0.0, "rLsOhm": 0.0, "fswHz": 0.0, "iqA": 0.005, "trTfNs": 0.0, "vfDiode": 0.0, "thetaJaCW": 60.0, "pfm": False, "vref": 1.25, "source": "TI TLV1117 LDO approximate datasheet"},
+    "ME6211": {"sync": False, "rHsOhm": 0.0, "rLsOhm": 0.0, "fswHz": 0.0, "iqA": 0.00004, "trTfNs": 0.0, "vfDiode": 0.0, "thetaJaCW": 120.0, "pfm": False, "vref": 0.6, "source": "Microne ME6211 LDO approximate datasheet"},
+    "RT9013": {"sync": False, "rHsOhm": 0.0, "rLsOhm": 0.0, "fswHz": 0.0, "iqA": 0.00005, "trTfNs": 0.0, "vfDiode": 0.0, "thetaJaCW": 120.0, "pfm": False, "vref": 0.6, "source": "Richtek RT9013 LDO approximate datasheet"},
+    "XC6206": {"sync": False, "rHsOhm": 0.0, "rLsOhm": 0.0, "fswHz": 0.0, "iqA": 0.00001, "trTfNs": 0.0, "vfDiode": 0.0, "thetaJaCW": 130.0, "pfm": False, "vref": 1.0, "source": "Torex XC6206 LDO approximate datasheet"},
+    "HT7333": {"sync": False, "rHsOhm": 0.0, "rLsOhm": 0.0, "fswHz": 0.0, "iqA": 0.000004, "trTfNs": 0.0, "vfDiode": 0.0, "thetaJaCW": 130.0, "pfm": False, "vref": 3.3, "source": "Holtek HT7333 fixed LDO approximate datasheet"},
+    "AP2112": {"sync": False, "rHsOhm": 0.0, "rLsOhm": 0.0, "fswHz": 0.0, "iqA": 0.000055, "trTfNs": 0.0, "vfDiode": 0.0, "thetaJaCW": 110.0, "pfm": False, "vref": 0.8, "source": "Diodes AP2112 LDO approximate datasheet"},
+    "LP5907": {"sync": False, "rHsOhm": 0.0, "rLsOhm": 0.0, "fswHz": 0.0, "iqA": 0.000012, "trTfNs": 0.0, "vfDiode": 0.0, "thetaJaCW": 120.0, "pfm": False, "vref": 1.2, "source": "TI LP5907 LDO approximate datasheet"},
+    "TPS7A02": {"sync": False, "rHsOhm": 0.0, "rLsOhm": 0.0, "fswHz": 0.0, "iqA": 0.000001, "trTfNs": 0.0, "vfDiode": 0.0, "thetaJaCW": 150.0, "pfm": False, "vref": 1.2, "source": "TI TPS7A02 LDO approximate datasheet"},
+    "SGM2019": {"sync": False, "rHsOhm": 0.0, "rLsOhm": 0.0, "fswHz": 0.0, "iqA": 0.00003, "trTfNs": 0.0, "vfDiode": 0.0, "thetaJaCW": 120.0, "pfm": False, "vref": 0.6, "source": "SG Micro SGM2019 LDO approximate datasheet"},
 }
 
 DEFAULT_BUCK_PARAMS: dict[str, Any] = {
@@ -400,8 +418,8 @@ def solve_power_network(
             tj_c = temps_map.get(str(reg["des"]).upper(), 25.0)
             si_scale = max(0.75, 1.0 + 0.0045 * (tj_c - 25.0))
             cu_scale = max(0.75, 1.0 + 0.00393 * (tj_c - 25.0))
+            rp = reg["regParams"]
             if reg["topology"] in ("BUCK", "PMIC"):
-                rp = reg["regParams"]
                 duty = max(0.02, min(0.98, v_out / max(0.5, v_in)))
                 r_hs = float(rp.get("rHsOhm", 0.10)) * si_scale
                 r_ls = float(rp.get("rLsOhm", 0.08)) * si_scale
@@ -413,7 +431,10 @@ def solve_power_network(
                 is_sync = bool(rp.get("sync", True))
                 conduction_w = (i_out ** 2) * (duty * r_hs + (1.0 - duty) * r_ls + dcr_eff)
                 diode_w = (1.0 - duty) * i_out * vf if not is_sync else 0.0
+                pfm_active = bool(rp.get("pfm", False)) and i_out < 0.12
                 switching_w = 0.5 * v_in * i_out * (tr_tf * 1e-9) * fsw * 2.0
+                if pfm_active:
+                    switching_w *= 0.35
                 quiescent_w = iq * v_in
                 p_loss = conduction_w + diode_w + switching_w + quiescent_w
                 reg["lossModel"] = {
@@ -422,6 +443,8 @@ def solve_power_network(
                     "switchingW": round(switching_w, 4),
                     "diodeW": round(diode_w, 4),
                     "quiescentW": round(quiescent_w, 4),
+                    "thetaJaCW": float(rp.get("thetaJaCW", 80.0)),
+                    "pfmActive": pfm_active,
                     "tJunctionUsedC": round(tj_c, 2),
                     "tempScaleRds": round(si_scale, 4),
                 }
@@ -441,6 +464,8 @@ def solve_power_network(
                     "switchingW": 0.0,
                     "diodeW": 0.0,
                     "quiescentW": round(quiescent_w, 4),
+                    "thetaJaCW": float(rp.get("thetaJaCW", 80.0)),
+                    "pfmActive": False,
                     "tJunctionUsedC": round(tj_c, 2),
                     "tempScaleRds": 1.0,
                 }
@@ -520,18 +545,21 @@ def solve_power_network(
     }
 
 
-def parse_workload_profile(raw_text: str) -> dict[str, Any]:
+def parse_workload_profile(
+    raw_text: str, board_rails: list[str] | None = None
+) -> dict[str, Any]:
     """
-    Parses external rail load power & optional firmware EN timing CSV/TSV or JSON.
-    CSV columns: rail, power_w [, enable_net, enable_ms]
-    JSON shape: { "railLoadsW": {...}, "enableTimingMs": {...}, "rootVoltages": {...} }
+    Parses rail power CSV/TSV (including XPE/SoC exports) or JSON.
+    Supports Supply/Rail plus Power, or Voltage multiplied by Current.
     """
     import json
+    from difflib import SequenceMatcher
 
     txt = str(raw_text or "").strip()
     rail_loads: dict[str, float] = {}
     enable_timing: dict[str, float] = {}
     root_voltages: dict[str, float] = {}
+    matched_mappings: dict[str, str] = {}
 
     if not txt:
         return {"railLoadsW": {}, "enableTimingMs": {}, "rootVoltages": {}, "parsedRails": 0, "parsedTimings": 0}
@@ -560,6 +588,7 @@ def parse_workload_profile(raw_text: str) -> dict[str, Any]:
             except (TypeError, ValueError):
                 pass
     else:
+        header: list[str] = []
         for raw_ln in txt.splitlines():
             ln = raw_ln.strip()
             if not ln or ln.startswith("#"):
@@ -567,9 +596,61 @@ def parse_workload_profile(raw_text: str) -> dict[str, Any]:
             cols = [c.strip() for c in re.split(r"[,;\t]+", ln)]
             if len(cols) < 2:
                 continue
-            rail = cols[0]
-            if rail.lower() in ("rail", "railname", "net", "powerrail", "电源轨"):
+            low = [re.sub(r"[^a-z0-9]", "", c.lower()) for c in cols]
+
+            def col(*names: str) -> int:
+                return next((i for i, h in enumerate(low) if h in names), -1)
+
+            if not header and col("supply", "rail", "railname", "net", "powerrail") >= 0:
+                header = low
                 continue
+            if header:
+                hcol = lambda *names: next(
+                    (i for i, h in enumerate(header) if h in names), -1
+                )
+                i_rail = hcol("supply", "rail", "railname", "net", "powerrail")
+                i_power = hcol("power", "powerw", "powerwatts", "w")
+                i_volt = hcol("voltage", "voltagev", "volt", "v")
+                i_curr = hcol("current", "currenta", "amps", "a")
+                i_en = hcol("ennet", "enable", "enablenet")
+                i_ms = hcol("enms", "enablems", "delayms")
+                if i_rail < 0 or i_rail >= len(cols):
+                    continue
+                rail = cols[i_rail]
+
+                def _num_val(raw_str: str, milli_unit: str, base_unit: str) -> float:
+                    s = str(raw_str or "").strip()
+                    mult = 1.0
+                    if re.search(rf"{milli_unit}$", s, flags=re.IGNORECASE):
+                        mult = 1e-3
+                        s = re.sub(rf"{milli_unit}$", "", s, flags=re.IGNORECASE).strip()
+                    elif re.search(rf"{base_unit}$", s, flags=re.IGNORECASE):
+                        s = re.sub(rf"{base_unit}$", "", s, flags=re.IGNORECASE).strip()
+                    return float(s) * mult
+
+                try:
+                    if i_power >= 0:
+                        pw = _num_val(cols[i_power], "mw", "w")
+                    elif i_volt >= 0 and i_curr >= 0:
+                        pw = _num_val(cols[i_volt], "mv", "v") * _num_val(cols[i_curr], "ma", "a")
+                    else:
+                        pw = -1.0
+                    if rail and pw >= 0.0:
+                        rail_loads[rail] = round(pw, 4)
+                except (ValueError, IndexError):
+                    pass
+                try:
+                    if 0 <= i_en < len(cols) and i_ms >= 0:
+                        ms = float(
+                            re.sub(r"ms$", "", cols[i_ms], flags=re.IGNORECASE)
+                        )
+                        enable_timing[cols[i_en]] = round(ms, 3)
+                except (ValueError, IndexError):
+                    pass
+                continue
+
+            # Legacy two-or-more column rail,power_w[,en_net,en_ms] format.
+            rail = cols[0]
             try:
                 pw = float(re.sub(r"w$", "", cols[1], flags=re.IGNORECASE).strip())
                 if rail and pw >= 0.0:
@@ -584,10 +665,34 @@ def parse_workload_profile(raw_text: str) -> dict[str, Any]:
                 except ValueError:
                     pass
 
+    if board_rails:
+        def _rail_sim(src_raw: str, cand_raw: str) -> float:
+            src_n = re.sub(r"[^a-z0-9]", "", src_raw.lower())
+            tgt_n = re.sub(r"[^a-z0-9]", "", str(cand_raw).lower())
+            if not src_n or not tgt_n:
+                return 0.0
+            if src_n == tgt_n:
+                return 1.0
+            base = SequenceMatcher(None, src_n, tgt_n).ratio()
+            if len(src_n) >= 4 and (src_n in tgt_n or tgt_n in src_n):
+                shorter, longer = min(len(src_n), len(tgt_n)), max(len(src_n), len(tgt_n))
+                return max(base, 0.78 + 0.2 * (shorter / longer))
+            return base
+
+        for source, load in list(rail_loads.items()):
+            best = max(board_rails, key=lambda r: _rail_sim(source, str(r)))
+            score = _rail_sim(source, str(best))
+            if score >= 0.72:
+                matched_mappings[source] = best
+                if best != source and best not in rail_loads:
+                    rail_loads.pop(source, None)
+                    rail_loads[best] = load
+
     return {
         "railLoadsW": rail_loads,
         "enableTimingMs": enable_timing,
         "rootVoltages": root_voltages,
+        "matchedMappings": matched_mappings,
         "parsedRails": len(rail_loads),
         "parsedTimings": len(enable_timing),
     }

@@ -51,8 +51,10 @@ from engine.optimizer import compute_instant_optimizations, run_pareto_optimizat
 from engine.pcb_crosstalk import analyze_pcb_crosstalk
 from engine.pcb_physics import solve_pcb_thermal_and_pdn, solve_pcb_transient_thermal
 from engine.pdn_cavity import solve_pdn_cavity_resonance
+from engine.constraint_optimizer import run_constrained_pareto_eco
 from engine.power_network import parse_workload_profile, solve_power_network
 from engine.power_tree import extract_power_tree, extract_regulator_subcircuit, simulate_power_sequencing
+from engine.regulator_subcircuit import run_all_regulators_loop_audit
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
 from engine.schematic_synth import netlist_matches_sheets, synthesize_schematic_from_spice
 from engine.sim_calibrator import calibrate_from_measured_csv, calibrate_thermal_from_ir
@@ -678,7 +680,27 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
         return res
 
     if action == "parse_workload_profile":
-        return parse_workload_profile(str(req.get("text") or ""))
+        return parse_workload_profile(str(req.get("text") or ""), board_rails=req.get("boardRails"))
+
+    if action == "all_regulators_audit":
+        project = req.get("project") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        return run_all_regulators_loop_audit(
+            project,
+            netlist_text=netlist,
+            rail_loads_w=req.get("railLoadsW"),
+        )
+
+    if action == "constrained_pareto_eco":
+        project = req.get("project") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        return run_constrained_pareto_eco(
+            project,
+            netlist_text=netlist,
+            goals=req.get("goals"),
+            rail_loads_w=req.get("railLoadsW"),
+            pcb_env=req.get("pcbEnv"),
+        )
 
     if action == "power_network":
         project = req.get("project") or {}

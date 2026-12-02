@@ -108,6 +108,8 @@ export default function App() {
   const [enableTimingMs, setEnableTimingMs] = useState({});
   const [railLoadsW, setRailLoadsW] = useState({});
   const [autoFixResult, setAutoFixResult] = useState(null);
+  const [allRegAudit, setAllRegAudit] = useState(null);
+  const [constrainedEco, setConstrainedEco] = useState(null);
   const [vaultModels, setVaultModels] = useState([]);
   const [bridgeStatus, setBridgeStatus] = useState(null);
   const [bridgeToast, setBridgeToast] = useState('');
@@ -239,6 +241,8 @@ export default function App() {
       setEnableTimingMs({});
       setRailLoadsW({});
       setAutoFixResult(null);
+      setAllRegAudit(null);
+      setConstrainedEco(null);
       setUndoStack([]);
       setRedoStack([]);
       setSchZoom(1.0);
@@ -1325,7 +1329,10 @@ export default function App() {
       const resp = await fetch('/api/project/import-workload', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: rawText || '' }),
+        body: JSON.stringify({
+          text: rawText || '',
+          boardRails: (simData?.powerTree?.rails || []).map((r) => r.name).filter(Boolean),
+        }),
       });
       const parsed = await resp.json();
       if (!resp.ok) throw new Error(parsed.error || 'Workload import failed');
@@ -1359,6 +1366,74 @@ export default function App() {
     if (!activeProject) return;
     setRailLoadsW({});
     await runFullSimulation(activeProject, netlist, pcbEnv, siConfig, true, null, null, {});
+  };
+
+  const handleRunAllRegAudit = async () => {
+    if (!activeProject) return;
+    setErrorBanner('');
+    setSimRunning(true);
+    try {
+      const resp = await fetch('/api/simulate/all-regulators-audit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: activeProject,
+          netlist,
+          railLoadsW: Object.keys(railLoadsW || {}).length > 0 ? railLoadsW : null,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'All-regulator audit failed');
+      setAllRegAudit(data);
+    } catch (err) {
+      setErrorBanner(`全板电源稳定性体检失败: ${err.message}`);
+    } finally {
+      setSimRunning(false);
+    }
+  };
+
+  const handleRunConstrainedEco = async (goals) => {
+    if (!activeProject) return;
+    setErrorBanner('');
+    setSimRunning(true);
+    try {
+      const resp = await fetch('/api/ai/constrained-eco', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: activeProject,
+          netlist,
+          goals: goals || {},
+          railLoadsW: Object.keys(railLoadsW || {}).length > 0 ? railLoadsW : null,
+          pcbEnv,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Constrained Pareto ECO failed');
+      setConstrainedEco(data);
+    } catch (err) {
+      setErrorBanner(`多目标约束改板搜索失败: ${err.message}`);
+    } finally {
+      setSimRunning(false);
+    }
+  };
+
+  const handleApplyConstrainedEco = async (sol) => {
+    if (!activeProject || !sol?.patchedProject) return;
+    pushUndoSnapshot(activeProject, netlist, pcbEnv, siConfig);
+    setActiveProject(sol.patchedProject);
+    setConstrainedEco((prev) => (prev ? { ...prev, appliedId: sol.id, appliedTitle: sol.title } : prev));
+    await runFullSimulation(sol.patchedProject, netlist, pcbEnv, siConfig, true);
+    try {
+      const seqResp = await fetch('/api/simulate/power-sequencing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: sol.patchedProject, netlist, enableTimingMs }),
+      });
+      if (seqResp.ok) setPowerSequencing(await seqResp.json());
+    } catch {
+      // Non-fatal follow-up refresh
+    }
   };
 
   const handleRunAutoFix = async () => {
@@ -1718,6 +1793,24 @@ export default function App() {
       setWorkspaceTab('PCB_PHYS');
     },
     [handleSelectPartDes]
+  );
+
+  const handleLocateTarget = useCallback(
+    (targetDes, mode = 'SCH') => {
+      if (!targetDes) return;
+      if (mode === 'PCB') {
+        handleJumpToPcb(targetDes);
+        return;
+      }
+      if (mode === 'SUB') {
+        handleInspectRegulator({ des: targetDes });
+        return;
+      }
+      handleSelectPartDes(targetDes);
+      setSchMode('schematic');
+      setWorkspaceTab('SCH_SPICE');
+    },
+    [handleJumpToPcb, handleSelectPartDes]
   );
 
   const handleExportEpro2 = async () => {
@@ -2516,6 +2609,13 @@ export default function App() {
                 onImportWorkload={handleImportWorkload}
                 onResetWorkload={handleResetWorkload}
                 onInspectRegulator={handleInspectRegulator}
+                electroThermal={simData?.electroThermal || null}
+                allRegAudit={allRegAudit}
+                onRunAllRegAudit={handleRunAllRegAudit}
+                constrainedEco={constrainedEco}
+                onRunConstrainedEco={handleRunConstrainedEco}
+                onApplyConstrainedEco={handleApplyConstrainedEco}
+                onLocateTarget={handleLocateTarget}
                 simRunning={simRunning}
                 onReplaceBomPart={handleReplaceBomPart}
                 onResetBaseline={() =>

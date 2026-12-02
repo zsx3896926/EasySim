@@ -547,7 +547,11 @@ def run_jlc_dfm_audit(project: dict[str, Any], spice_op: dict[str, Any] | None, 
     )
 
     vias = pcb.get("vias", [])
-    min_drill = min([float(v[2]) for v in vias], default=0.30)
+    via_drills = [
+        float(v.get("drillMm", v.get("drill", 0.30))) if isinstance(v, dict) else float(v[2])
+        for v in vias
+    ]
+    min_drill = min(via_drills, default=0.30)
     checks.append(
         {
             "id": "DFM-VIA-DRILL",

@@ -33,6 +33,13 @@ export default function BomDfmView({
   onImportWorkload = null,
   onResetWorkload = null,
   onInspectRegulator = null,
+  electroThermal = null,
+  allRegAudit = null,
+  onRunAllRegAudit = null,
+  constrainedEco = null,
+  onRunConstrainedEco = null,
+  onApplyConstrainedEco = null,
+  onLocateTarget = null,
   simRunning = false,
   onResetBaseline = null,
   onReplaceBomPart = null,
@@ -47,6 +54,11 @@ export default function BomDfmView({
   const [measTol, setMeasTol] = useState('3');
   const [wlOpen, setWlOpen] = useState(false);
   const [wlText, setWlText] = useState('');
+  const [ecoTarget, setEcoTarget] = useState('');
+  const [ecoMaxTj, setEcoMaxTj] = useState('90');
+  const [ecoMaxDroop, setEcoMaxDroop] = useState('6.0');
+  const [ecoMinPm, setEcoMinPm] = useState('45');
+  const [ecoMaxBom, setEcoMaxBom] = useState('5.0');
   const bom = project?.bom || [];
   const powerMap = spiceOp?.componentPowerW || {};
   const hotspots = pcbPhysics?.thermal?.hotspots || [];
@@ -140,6 +152,28 @@ export default function BomDfmView({
           `<tr><td><span class="badge ${esc(c.status)}">${esc(c.status)}</span></td><td>${esc(c.category)}</td><td>${esc(c.title)}</td><td>${esc(c.measured)}</td><td>${esc(c.detail)}</td></tr>`
       )
       .join('');
+    const auditRowsHtml = (allRegAudit?.regulators || [])
+      .map(
+        (r) =>
+          `<tr><td><strong>${esc(r.des)}</strong></td><td>${esc(r.mpn)}</td><td>${esc(r.toRail)}</td><td>${esc(r.crossoverHz)} Hz</td><td>${esc(r.phaseMarginDeg)} deg</td><td>${esc(r.gainMarginDb)} dB</td><td>${esc(r.droopMv)} mV (${esc(r.droopPct)}%)</td><td>${esc(r.compSource || '--')}</td><td><span class="badge ${esc(r.status)}">${esc(r.status)}</span></td></tr>`
+      )
+      .join('');
+    const autoFixHtml = (autoFixResult?.iterations || [])
+      .map(
+        (it) =>
+          `<tr><td>${esc(it.round)}</td><td>${esc(it.proposer)}</td><td>${esc(it.verificationKind || '--')}</td><td>${esc(it.findingId)}</td><td>${esc(it.accepted ? 'ACCEPTED' : 'REJECTED')}</td><td>${esc(it.reason)}</td></tr>`
+      )
+      .join('');
+    const auditHtmlSection = allRegAudit?.regulators?.length
+      ? `<h2>4. 全板稳压器 ngspice 环路与负载阶跃体检 (${esc(allRegAudit.summary)})</h2><table><thead><tr><th>位号</th><th>型号</th><th>电源轨</th><th>穿越频率</th><th>相位裕度</th><th>增益裕度</th><th>负载阶跃跌落</th><th>COMP来源</th><th>状态</th></tr></thead><tbody>${auditRowsHtml}</tbody></table>`
+      : '';
+    const etSummaryLine = electroThermal
+      ? `<div><strong>电热耦合反馈:</strong> ${esc(electroThermal.initialTjC ?? '--')} °C -&gt; ${esc(electroThermal.convergedTjC ?? '--')} °C (Rds温漂=${electroThermal.powerNetworkCoupled ? '已耦合' : '未触发'})</div>`
+      : '';
+    const autoFixSection =
+      autoFixHtml || constrainedEco?.appliedTitle
+        ? `<h2>5. AI 闭环复核与约束改板记录</h2>${constrainedEco?.appliedTitle ? `<p><strong>已应用帕累托约束方案:</strong> ${esc(constrainedEco.appliedTitle)} (${esc(constrainedEco.targetDes)})</p>` : ''}${autoFixHtml ? `<table><thead><tr><th>轮次</th><th>提出者</th><th>验证类型</th><th>告警</th><th>结论</th><th>说明</th></tr></thead><tbody>${autoFixHtml}</tbody></table>` : ''}`
+        : '';
     const bomHtml = bom
       .map((b) => {
         const pwr = powerMap[b.des] ?? powerMap[`X_${b.des}`] ?? 0;
@@ -180,12 +214,15 @@ export default function BomDfmView({
     <div><strong>特性阻抗:</strong> ${esc(si.zActualOhm ?? '--')} Ω (偏差 ${esc(si.mismatchPct ?? '--')}%)</div>
     <div><strong>传导 EMI:</strong> ${emiResult ? `${emiResult.marginDb} dB (${emiResult.status})` : '--'}</div>
     <div><strong>环路 PM / 总线:</strong> ${loopStability ? `${loopStability.phaseMarginDeg}° (${loopStability.status})` : '--'}${busTiming ? ` | ${busTiming.busType} tr=${busTiming.riseTimeNs}ns` : ''}</div>
+    ${etSummaryLine}
   </div>
   ${diffRows.length ? `<h2>1. 基线 vs 当前优化对比</h2><table><thead><tr><th>KPI 指标</th><th>初始基线</th><th>当前结果</th><th>优化变化</th></tr></thead><tbody>${diffHtml}</tbody></table>` : ''}
   <h2>2. 嘉立创 DFM 与物理门禁签核</h2>
   <table><thead><tr><th>状态</th><th>域</th><th>检查项</th><th>实测值</th><th>工程说明</th></tr></thead><tbody>${dfmHtml}</tbody></table>
   <h2>3. 立创商城 BOM 与电热降额明细</h2>
   <table><thead><tr><th>位号</th><th>参数</th><th>MPN</th><th>封装</th><th>立创 C号</th><th>功耗</th><th>结温</th><th>状态</th></tr></thead><tbody>${bomHtml}</tbody></table>
+  ${auditHtmlSection}
+  ${autoFixSection}
 </body>
 </html>`;
 
@@ -230,6 +267,30 @@ export default function BomDfmView({
       ``,
       `## 3. 嘉立创制造与仿真签核检查项`,
       ...(dfmChecks || []).map((c) => `- **[${c.status}] ${c.category} - ${c.title}**: ${c.measured} (${c.detail})`),
+      ...(allRegAudit?.regulators?.length
+        ? [
+            ``,
+            `## 4. 全板稳压器 ngspice 环路与负载阶跃体检 (${allRegAudit.summary})`,
+            `| 位号 | 型号 | 输出轨 | 穿越频率 | 相位裕度 | 增益裕度 | 阶跃跌落 | COMP | 状态 |`,
+            `|---|---|---|---|---|---|---|---|---|`,
+            ...allRegAudit.regulators.map(
+              (r) =>
+                `| ${r.des} | ${r.mpn} | ${r.toRail} | ${r.crossoverHz}Hz | ${r.phaseMarginDeg}deg | ${r.gainMarginDb}dB | ${r.droopMv}mV (${r.droopPct}%) | ${r.compSource || '--'} | ${r.status} |`
+            ),
+          ]
+        : []),
+      ...(autoFixResult?.iterations?.length || constrainedEco?.appliedTitle
+        ? [
+            ``,
+            `## 5. AI 闭环与约束改板记录`,
+            ...(constrainedEco?.appliedTitle
+              ? [`- 已应用帕累托约束方案: ${constrainedEco.appliedTitle} (${constrainedEco.targetDes})`]
+              : []),
+            ...(autoFixResult?.iterations || []).map(
+              (it) => `- 第${it.round}轮 [${it.proposer}/${it.verificationKind || '--'}] ${it.findingId}: ${it.accepted ? 'ACCEPTED' : 'REJECTED'} (${it.reason})`
+            ),
+          ]
+        : []),
     ].join('\n');
 
     const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
@@ -356,35 +417,61 @@ export default function BomDfmView({
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    {consistency.findings.map((f, idx) => (
-                      <div
-                        key={`${f.id}-${idx}`}
-                        style={{
-                          padding: '4px 8px',
-                          borderRadius: 3,
-                          border: '1px solid var(--border)',
-                          background: 'var(--bg-subtle)',
-                          fontSize: 10.5,
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span className={`es-badge ${f.severity === 'CRITICAL' ? 'CRITICAL' : f.severity === 'WARN' ? 'WARN' : 'PASS'}`}>
-                            {f.severity}
-                          </span>
-                          <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{f.message}</span>
+                    {consistency.findings.map((f, idx) => {
+                      const mDes = String(f.message || '').match(/\b(U\d+)\b/);
+                      const desHit = mDes ? mDes[1] : null;
+                      return (
+                        <div
+                          key={`${f.id}-${idx}`}
+                          style={{
+                            padding: '4px 8px',
+                            borderRadius: 3,
+                            border: '1px solid var(--border)',
+                            background: 'var(--bg-subtle)',
+                            fontSize: 10.5,
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <span className={`es-badge ${f.severity === 'CRITICAL' ? 'CRITICAL' : f.severity === 'WARN' ? 'WARN' : 'PASS'}`}>
+                                {f.severity}
+                              </span>
+                              <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{f.message}</span>
+                            </div>
+                            {desHit && onLocateTarget && (
+                              <div style={{ display: 'flex', gap: 4 }}>
+                                <button
+                                  type="button"
+                                  className="es-chip"
+                                  style={{ fontSize: 9.5, padding: '1px 5px' }}
+                                  onClick={() => onLocateTarget(desHit, 'SCH')}
+                                >
+                                  定位原理图
+                                </button>
+                                <button
+                                  type="button"
+                                  className="es-chip"
+                                  style={{ fontSize: 9.5, padding: '1px 5px' }}
+                                  onClick={() => onLocateTarget(desHit, 'PCB')}
+                                >
+                                  定位热图
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          {f.evidence && (
+                            <div className="mono" style={{ fontSize: 10, color: 'var(--text-secondary)', marginTop: 2 }}>
+                              依据: {f.evidence}
+                            </div>
+                          )}
+                          {f.suggestion && (
+                            <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 1 }}>
+                              建议: {f.suggestion}
+                            </div>
+                          )}
                         </div>
-                        {f.evidence && (
-                          <div className="mono" style={{ fontSize: 10, color: 'var(--text-secondary)', marginTop: 2 }}>
-                            依据: {f.evidence}
-                          </div>
-                        )}
-                        {f.suggestion && (
-                          <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 1 }}>
-                            建议: {f.suggestion}
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -920,17 +1007,29 @@ export default function BomDfmView({
                           {rg.loadSource}
                         </td>
                         <td>
-                          {onInspectRegulator && (
-                            <button
-                              type="button"
-                              className="es-chip"
-                              style={{ fontSize: 9.5, padding: '1px 5px' }}
-                              disabled={simRunning}
-                              onClick={() => onInspectRegulator(rg)}
-                            >
-                              子电路环路
-                            </button>
-                          )}
+                          <div style={{ display: 'flex', gap: 4 }}>
+                            {onInspectRegulator && (
+                              <button
+                                type="button"
+                                className="es-chip"
+                                style={{ fontSize: 9.5, padding: '1px 5px' }}
+                                disabled={simRunning}
+                                onClick={() => onInspectRegulator(rg)}
+                              >
+                                子电路环路
+                              </button>
+                            )}
+                            {onLocateTarget && (
+                              <button
+                                type="button"
+                                className="es-chip"
+                                style={{ fontSize: 9.5, padding: '1px 5px' }}
+                                onClick={() => onLocateTarget(rg.des, 'PCB')}
+                              >
+                                热图
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -941,6 +1040,172 @@ export default function BomDfmView({
             {powerNetwork.assumptions?.length > 0 && (
               <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
                 计算假设: {powerNetwork.assumptions.join(' | ')}
+              </div>
+            )}
+
+            {(onRunAllRegAudit || allRegAudit) && (
+              <div style={{ marginTop: 8, padding: 8, border: '1px solid var(--border)', borderRadius: 4, background: 'var(--bg-subtle)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
+                  <span className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+                    全板电源稳定性体检 (ngspice AC + 负载阶跃){allRegAudit ? `: ${allRegAudit.summary}` : ''}
+                  </span>
+                  {onRunAllRegAudit && (
+                    <button type="button" className="es-chip" disabled={simRunning} onClick={onRunAllRegAudit}>
+                      一键全板环路体检
+                    </button>
+                  )}
+                </div>
+                {allRegAudit?.regulators?.length > 0 && (
+                  <div style={{ overflowX: 'auto' }}>
+                    <table className="es-table" style={{ fontSize: 10 }}>
+                      <thead>
+                        <tr>
+                          <th>位号</th>
+                          <th>型号</th>
+                          <th>输出轨</th>
+                          <th className="num">穿越 fc</th>
+                          <th className="num">PM</th>
+                          <th className="num">GM</th>
+                          <th className="num">阶跃跌落</th>
+                          <th>COMP</th>
+                          <th>状态</th>
+                          <th>操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {allRegAudit.regulators.map((ar) => (
+                          <tr key={`audit-${ar.des}`}>
+                            <td className="mono" style={{ fontWeight: 700 }}>{ar.des}</td>
+                            <td className="mono">{ar.mpn}</td>
+                            <td className="mono">{ar.toRail}</td>
+                            <td className="mono num">{(Number(ar.crossoverHz || 0) / 1000).toFixed(1)}kHz</td>
+                            <td className="mono num">{ar.phaseMarginDeg}°</td>
+                            <td className="mono num">{ar.gainMarginDb}dB</td>
+                            <td className="mono num" style={{ color: ar.loadStepPass ? 'var(--pass)' : 'var(--warn)' }}>
+                              {ar.droopMv}mV ({ar.droopPct}%)
+                            </td>
+                            <td className="mono">{ar.compSource}</td>
+                            <td>
+                              <span className={`es-badge ${ar.status}`}>{ar.status}</span>
+                            </td>
+                            <td>
+                              {onInspectRegulator && (
+                                <button
+                                  type="button"
+                                  className="es-chip"
+                                  style={{ fontSize: 9.5, padding: '1px 5px' }}
+                                  disabled={simRunning}
+                                  onClick={() => onInspectRegulator(ar)}
+                                >
+                                  查看
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(onRunConstrainedEco || constrainedEco) && (
+              <div style={{ marginTop: 8, padding: 8, border: '1px solid var(--border)', borderRadius: 4, background: 'var(--bg-subtle)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+                  <span className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+                    多目标约束 AI 改板 (帕累托物理寻优)
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                    <select
+                      className="es-select mono"
+                      style={{ height: 22, fontSize: 10, width: 92 }}
+                      value={ecoTarget}
+                      onChange={(e) => setEcoTarget(e.target.value)}
+                    >
+                      <option value="">自动寻靶</option>
+                      {powerNetwork.regulators
+                        .filter((r) => r.topology === 'BUCK' || r.topology === 'PMIC')
+                        .map((r) => (
+                          <option key={`eco-opt-${r.des}`} value={r.des}>
+                            {r.des} ({r.toRail})
+                          </option>
+                        ))}
+                    </select>
+                    <label className="mono" style={{ fontSize: 10 }}>
+                      Tj&lt;=
+                      <input type="number" className="es-input mono" style={{ width: 46, height: 20, fontSize: 10, marginLeft: 2 }} value={ecoMaxTj} onChange={(e) => setEcoMaxTj(e.target.value)} />
+                    </label>
+                    <label className="mono" style={{ fontSize: 10 }}>
+                      跌落&lt;=%
+                      <input type="number" step="0.5" className="es-input mono" style={{ width: 46, height: 20, fontSize: 10, marginLeft: 2 }} value={ecoMaxDroop} onChange={(e) => setEcoMaxDroop(e.target.value)} />
+                    </label>
+                    <label className="mono" style={{ fontSize: 10 }}>
+                      PM&gt;=
+                      <input type="number" className="es-input mono" style={{ width: 42, height: 20, fontSize: 10, marginLeft: 2 }} value={ecoMinPm} onChange={(e) => setEcoMinPm(e.target.value)} />
+                    </label>
+                    <label className="mono" style={{ fontSize: 10 }}>
+                      BOM&lt;=¥
+                      <input type="number" step="0.5" className="es-input mono" style={{ width: 44, height: 20, fontSize: 10, marginLeft: 2 }} value={ecoMaxBom} onChange={(e) => setEcoMaxBom(e.target.value)} />
+                    </label>
+                    {onRunConstrainedEco && (
+                      <button
+                        type="button"
+                        className="es-btn"
+                        disabled={simRunning}
+                        onClick={() =>
+                          onRunConstrainedEco({
+                            targetDes: ecoTarget,
+                            maxTjC: Number(ecoMaxTj) || 90,
+                            maxDroopPct: Number(ecoMaxDroop) || 6.0,
+                            minPhaseMarginDeg: Number(ecoMinPm) || 45,
+                            maxBomDeltaCny: Number(ecoMaxBom) || 5.0,
+                          })
+                        }
+                      >
+                        搜索约束最优方案
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {constrainedEco && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div className="mono" style={{ fontSize: 10, color: 'var(--text-secondary)' }}>
+                      目标 {constrainedEco.metricsBefore?.des} ({constrainedEco.metricsBefore?.toRail}): 基线 Tj={constrainedEco.metricsBefore?.tJunctionC}°C | 阶跃跌落={constrainedEco.metricsBefore?.droopPct}% ({constrainedEco.metricsBefore?.droopMv}mV) | PM={constrainedEco.metricsBefore?.phaseMarginDeg}° | 效率={(Number(constrainedEco.metricsBefore?.efficiency || 0) * 100).toFixed(1)}% (评估 {constrainedEco.evaluatedCount} 组，全达标 {constrainedEco.feasibleCount} 组)
+                    </div>
+                    {(constrainedEco.solutions || []).map((sol) => (
+                      <div
+                        key={`sol-${sol.id}`}
+                        style={{ padding: 6, border: '1px solid var(--border)', borderRadius: 3, background: 'var(--bg-surface)' }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span className={`es-badge ${sol.allPass ? 'PASS' : 'WARN'}`}>
+                              {sol.allPass ? 'ALL PASS' : `未达标: ${(sol.failedConstraints || []).join(',')}`}
+                            </span>
+                            <span className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+                              [{sol.id}] {sol.title} (BOM +¥{Number(sol.bomDeltaCny || 0).toFixed(2)})
+                            </span>
+                          </div>
+                          {onApplyConstrainedEco && (
+                            <button
+                              type="button"
+                              className="es-chip"
+                              disabled={simRunning || constrainedEco.appliedId === sol.id}
+                              onClick={() => onApplyConstrainedEco(sol)}
+                            >
+                              {constrainedEco.appliedId === sol.id ? '已应用' : '应用方案并重仿'}
+                            </button>
+                          )}
+                        </div>
+                        <div className="mono" style={{ fontSize: 10, color: 'var(--text-secondary)', marginTop: 3 }}>
+                          方案后: Tj={sol.metricsAfter?.tJunctionC}°C | 跌落={sol.metricsAfter?.droopPct}% ({sol.metricsAfter?.droopMv}mV) | PM={sol.metricsAfter?.phaseMarginDeg}° | 效率={(Number(sol.metricsAfter?.efficiency || 0) * 100).toFixed(1)}%
+                        </div>
+                        <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>{sol.summary}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
