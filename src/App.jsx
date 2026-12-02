@@ -374,25 +374,24 @@ export default function App() {
 
   return (
     <div className="es-shell">
-      {/* Top Instrument Bar */}
+      {/* Flat Industrial CAD Top Bar */}
       <header className="es-topbar">
         <div className="es-brand">
           <div className="es-logo-mark">
-            <Cpu size={18} weight="duotone" />
+            <Cpu size={14} weight="regular" />
           </div>
-          <div>
-            <div className="es-brand-title">
-              <span>EasySim 智仿</span>
-              <span className="es-brand-tag">嘉立创生态</span>
-            </div>
-            <div className="es-brand-sub">原理图 SPICE 与 PCB 多物理场仿真工作台</div>
+          <div className="es-brand-title">
+            <span>EasySim 智仿</span>
+            <span className="es-brand-tag">/ JLC EDA</span>
           </div>
         </div>
 
-        <div className="es-project-bar" style={{ minWidth: 0 }}>
+        <div className="es-vsep" />
+
+        <div className="es-project-bar">
           <select
             className="es-select"
-            style={{ width: 195, maxWidth: '18vw', textOverflow: 'ellipsis' }}
+            style={{ width: 196, maxWidth: '18vw', textOverflow: 'ellipsis' }}
             value={activeProject?.id || ''}
             onChange={(e) => selectProjectById(e.target.value)}
           >
@@ -403,8 +402,8 @@ export default function App() {
             ))}
           </select>
 
-          <button type="button" className="es-btn" style={{ padding: '6px 9px' }} onClick={() => setImportModalOpen(true)}>
-            <UploadSimple size={14} weight="bold" /> 导入工程
+          <button type="button" className="es-btn" onClick={() => setImportModalOpen(true)}>
+            <UploadSimple size={13} weight="bold" /> 导入工程
           </button>
         </div>
 
@@ -414,48 +413,46 @@ export default function App() {
             className={`es-tab ${workspaceTab === 'SCH_SPICE' ? 'active' : ''}`}
             onClick={() => setWorkspaceTab('SCH_SPICE')}
           >
-            <Circuitry size={14} /> 原理图仿真
+            <Circuitry size={13} /> 原理图仿真
           </button>
           <button
             type="button"
             className={`es-tab ${workspaceTab === 'PCB_PHYS' ? 'active' : ''}`}
             onClick={() => setWorkspaceTab('PCB_PHYS')}
           >
-            <Fire size={14} /> PCB 热与压降
+            <Fire size={13} /> PCB 热与压降
           </button>
           <button
             type="button"
             className={`es-tab ${workspaceTab === 'JLC_SI' ? 'active' : ''}`}
             onClick={() => setWorkspaceTab('JLC_SI')}
           >
-            <Stack size={14} /> 层叠与眼图
+            <Stack size={13} /> 层叠与眼图
           </button>
           <button
             type="button"
             className={`es-tab ${workspaceTab === 'BOM_DFM' ? 'active' : ''}`}
             onClick={() => setWorkspaceTab('BOM_DFM')}
           >
-            <ShieldCheck size={14} /> BOM 与签核
+            <ShieldCheck size={13} /> BOM 与签核
           </button>
         </nav>
 
-        <div className="es-actions" style={{ flexShrink: 0, gap: 6 }}>
+        <div className="es-actions">
           <button
             type="button"
             className="es-btn es-btn-primary"
-            style={{ padding: '6px 10px' }}
             disabled={simRunning || !activeProject}
             onClick={() => runFullSimulation(activeProject, netlist, pcbEnv, siConfig, true)}
           >
-            <Play size={12} weight="fill" /> {simRunning ? '求解中...' : '全量联仿'}
+            <Play size={11} weight="fill" /> {simRunning ? '求解中...' : '全量联仿'}
           </button>
 
           <button
             type="button"
             className="es-gateway-pill"
-            style={{ padding: '5px 8px' }}
             onClick={() => setGatewayModalOpen(true)}
-            title="点击查看或配置 JLC-API-KEY 与 claude.jlcops.com 中转设置"
+            title="查看或配置 JLC-API-KEY 与 claude.jlcops.com 中转设置"
           >
             <span className={`es-dot ${gatewayInfo?.configured ? '' : 'off'}`} />
             <span className="mono">claude.jlcops.com</span>
@@ -463,58 +460,16 @@ export default function App() {
 
           <button
             type="button"
-            className="es-btn"
-            style={{ padding: '6px 8px' }}
+            className={`es-btn ${showCopilot ? 'active' : ''}`}
             onClick={() => setShowCopilot((v) => !v)}
             title="展开或收起右侧智仿 AI 副驾"
           >
-            <Robot size={14} color="#60a5fa" weight="fill" /> AI
+            <Robot size={13} weight={showCopilot ? 'fill' : 'regular'} /> AI 副驾
           </button>
         </div>
       </header>
 
-      {/* Live Multi-Physics Telemetry Strip */}
-      <div className="es-kpi-strip">
-        <div className="es-kpi-group">
-          <div className="es-kpi-item">
-            <span className="es-kpi-label">当前工程:</span>
-            <span style={{ fontWeight: 600, color: '#93c5fd' }}>{activeProject?.subtitle || '--'}</span>
-          </div>
-          {errorBanner && (
-            <span style={{ color: '#f87171', fontWeight: 600 }}>告警: {errorBanner}</span>
-          )}
-        </div>
-
-        <div className="es-kpi-group">
-          <div className="es-kpi-item">
-            <span className="es-kpi-label">整板热耗散:</span>
-            <span className="es-kpi-val">{op ? `${(op.totalPowerW * 1000).toFixed(0)} mW` : '--'}</span>
-          </div>
-          <div className="es-kpi-item">
-            <span className="es-kpi-label">最高芯片结温:</span>
-            <span
-              className="es-kpi-val"
-              style={{ color: th?.maxJunctionC > 105 ? '#f87171' : th?.maxJunctionC > 75 ? '#fbbf24' : '#34d399' }}
-            >
-              {th ? `${th.maxJunctionC.toFixed(1)} °C` : '--'}
-            </span>
-          </div>
-          <div className="es-kpi-item">
-            <span className="es-kpi-label">电源最大压降:</span>
-            <span className="es-kpi-val">{pdn ? `${pdn.maxDropMv.toFixed(1)} mV` : '--'}</span>
-          </div>
-          <div className="es-kpi-item">
-            <span className="es-kpi-label">层叠特性阻抗:</span>
-            <span className="es-kpi-val">{siRes ? `${siRes.zActualOhm} Ω` : '--'}</span>
-          </div>
-          <div className="es-kpi-item">
-            <span className="es-kpi-label">SPICE 耗时:</span>
-            <span className="es-kpi-val">{simData?.spice?.elapsedMs ? `${simData.spice.elapsedMs} ms` : '--'}</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Main Split Body */}
+      {/* Main Docked Split Body */}
       <div className={`es-body ${showCopilot ? '' : 'copilot-collapsed'}`}>
         <main className="es-stage">
           {workspaceTab === 'SCH_SPICE' && (
@@ -584,6 +539,49 @@ export default function App() {
           />
         )}
       </div>
+
+      {/* Docked Bottom CAD Status Bar */}
+      <footer className="es-statusbar">
+        <div className="es-status-left">
+          <span className="es-kpi-label">当前工程:</span>
+          <span className="es-status-proj" title={activeProject?.subtitle || activeProject?.name || ''}>
+            {activeProject?.subtitle || activeProject?.name || '--'}
+          </span>
+          {errorBanner && (
+            <span className="mono" style={{ color: '#f87171', fontWeight: 600, flexShrink: 0 }}>
+              [告警] {errorBanner}
+            </span>
+          )}
+        </div>
+
+        <div className="es-status-right">
+          <div className="es-status-cell">
+            <span className="es-kpi-label">整板热耗散:</span>
+            <span className="es-kpi-val">{op ? `${(op.totalPowerW * 1000).toFixed(0)} mW` : '--'}</span>
+          </div>
+          <div className="es-status-cell">
+            <span className="es-kpi-label">最高芯片结温:</span>
+            <span
+              className="es-kpi-val"
+              style={{ color: th?.maxJunctionC > 105 ? '#f87171' : th?.maxJunctionC > 75 ? '#fbbf24' : '#4ade80' }}
+            >
+              {th ? `${th.maxJunctionC.toFixed(1)} °C` : '--'}
+            </span>
+          </div>
+          <div className="es-status-cell">
+            <span className="es-kpi-label">电源最大压降:</span>
+            <span className="es-kpi-val">{pdn ? `${pdn.maxDropMv.toFixed(1)} mV` : '--'}</span>
+          </div>
+          <div className="es-status-cell">
+            <span className="es-kpi-label">层叠特性阻抗:</span>
+            <span className="es-kpi-val">{siRes ? `${siRes.zActualOhm} Ω` : '--'}</span>
+          </div>
+          <div className="es-status-cell">
+            <span className="es-kpi-label">SPICE 耗时:</span>
+            <span className="es-kpi-val">{simData?.spice?.elapsedMs ? `${simData.spice.elapsedMs} ms` : '--'}</span>
+          </div>
+        </div>
+      </footer>
 
       <ImportModal
         open={importModalOpen}

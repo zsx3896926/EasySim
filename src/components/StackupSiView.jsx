@@ -29,19 +29,19 @@ export default function StackupSiView({
         <div className="es-panel">
           <div className="es-panel-header">
             <div className="es-panel-title">
-              <Stack size={15} color="#38bdf8" />
+              <Stack size={14} color="#38bdf8" />
               <span>TDR 时域反射阻抗连续性剖析 Z(t)</span>
-              <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 11 }}>
-                实测={res.zActualOhm}Ω | 目标={res.zTargetOhm}Ω | 偏差={res.mismatchPct}% | 反射系数 Γ={res.reflectionGamma}
+              <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 10.5 }}>
+                实测={res.zActualOhm}Ω | 目标={res.zTargetOhm}Ω | 偏差={res.mismatchPct}% | Γ={res.reflectionGamma}
               </span>
             </div>
             {res.mismatchPct > 3.0 && (
-              <button type="button" className="es-btn es-btn-emerald" style={{ padding: '3px 9px', fontSize: 11 }} onClick={applyRecommendedWidth}>
-                <MagicWand size={13} /> 一键匹配嘉立创最佳线宽 ({res.recommendedWidthMm} mm)
+              <button type="button" className="es-btn es-btn-emerald" style={{ height: 22, padding: '0 8px', fontSize: 10.5 }} onClick={applyRecommendedWidth}>
+                <MagicWand size={12} /> 匹配最佳线宽 ({res.recommendedWidthMm} mm)
               </button>
             )}
           </div>
-          <div style={{ flex: 1, minHeight: 0, background: '#050911' }}>
+          <div style={{ flex: 1, minHeight: 0, background: '#0b0c0f' }}>
             <TdrChart tdr={tdr} zTarget={res.zTargetOhm || 90} />
           </div>
         </div>
@@ -50,14 +50,14 @@ export default function StackupSiView({
         <div className="es-panel" style={{ borderBottom: 'none' }}>
           <div className="es-panel-header">
             <div className="es-panel-title">
-              <Eye size={15} color="#34d399" />
+              <Eye size={14} color="#4ade80" />
               <span>高速数字链路 PRBS-7 接收端眼图 ({siConfig.dataRateMbps} Mbps)</span>
             </div>
-            <div className="mono" style={{ fontSize: 11, color: '#6ee7b7' }}>
+            <div className="mono" style={{ fontSize: 10.5, color: '#4ade80' }}>
               眼高={res.eyeHeightV}V ({res.eyeHeightPct}%) | 眼宽={res.eyeWidthPs}ps / {res.uiPs}ps | 插损=-{res.insertionLossDb}dB
             </div>
           </div>
-          <div style={{ flex: 1, minHeight: 0, background: '#040810' }}>
+          <div style={{ flex: 1, minHeight: 0, background: '#0b0c0f' }}>
             <EyeChart eye={eye} />
           </div>
         </div>
@@ -65,10 +65,10 @@ export default function StackupSiView({
 
       {/* Right: Official JLC Lamination Stackup Selector & Geometry Controls */}
       <div className="es-scroll-pane">
-        <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 8 }}>嘉立创官方阻抗层压结构</div>
-        <div className="es-param-card" style={{ marginBottom: 12 }}>
-          <div style={{ marginBottom: 8 }}>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>层压板编码 (JLC Stackup)</div>
+        <div className="es-section-head">嘉立创官方阻抗层压结构</div>
+        <div className="es-prop-group" style={{ marginBottom: 12 }}>
+          <div style={{ marginBottom: 7 }}>
+            <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginBottom: 3 }}>层压板编码 (JLC Stackup)</div>
             <select
               className="es-select"
               style={{ width: '100%' }}
@@ -84,7 +84,7 @@ export default function StackupSiView({
           </div>
 
           <div style={{ marginBottom: 8 }}>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>传输线模型</div>
+            <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginBottom: 3 }}>传输线模型</div>
             <select
               className="es-select"
               style={{ width: '100%' }}
@@ -110,7 +110,7 @@ export default function StackupSiView({
               type="number"
               step="0.01"
               className="es-input"
-              style={{ width: 92 }}
+              style={{ width: 88, textAlign: 'right' }}
               value={siConfig.traceWidthMm}
               onChange={(e) => onSiConfigChange({ ...siConfig, traceWidthMm: Number(e.target.value) })}
             />
@@ -123,7 +123,7 @@ export default function StackupSiView({
                 type="number"
                 step="0.01"
                 className="es-input"
-                style={{ width: 92 }}
+                style={{ width: 88, textAlign: 'right' }}
                 value={siConfig.traceGapMm}
                 onChange={(e) => onSiConfigChange({ ...siConfig, traceGapMm: Number(e.target.value) })}
               />
@@ -136,7 +136,7 @@ export default function StackupSiView({
               type="number"
               step="5"
               className="es-input"
-              style={{ width: 92 }}
+              style={{ width: 88, textAlign: 'right' }}
               value={siConfig.targetZOhm}
               onChange={(e) => onSiConfigChange({ ...siConfig, targetZOhm: Number(e.target.value) })}
             />
@@ -148,7 +148,7 @@ export default function StackupSiView({
               type="number"
               step="2"
               className="es-input"
-              style={{ width: 92 }}
+              style={{ width: 88, textAlign: 'right' }}
               value={siConfig.traceLenMm}
               onChange={(e) => onSiConfigChange({ ...siConfig, traceLenMm: Number(e.target.value) })}
             />
@@ -160,7 +160,7 @@ export default function StackupSiView({
               type="number"
               step="20"
               className="es-input"
-              style={{ width: 92 }}
+              style={{ width: 88, textAlign: 'right' }}
               value={siConfig.dataRateMbps}
               onChange={(e) => onSiConfigChange({ ...siConfig, dataRateMbps: Number(e.target.value) })}
             />
@@ -172,7 +172,7 @@ export default function StackupSiView({
               type="number"
               step="0.2"
               className="es-input"
-              style={{ width: 92 }}
+              style={{ width: 88, textAlign: 'right' }}
               value={siConfig.cParasiticPf}
               onChange={(e) => onSiConfigChange({ ...siConfig, cParasiticPf: Number(e.target.value) })}
             />
@@ -185,22 +185,22 @@ export default function StackupSiView({
             disabled={simRunning}
             onClick={() => onReSolveSi(siConfig)}
           >
-            <Play size={12} weight="fill" /> 重算阻抗、TDR 与眼图
+            <Play size={11} weight="fill" /> 重算阻抗、TDR 与眼图
           </button>
         </div>
 
-        {/* Visual JLC Cross-Section Stackup Diagram */}
+        {/* Authentic Polar-style Cross-Section Stackup Diagram */}
         {stackup && (
           <div>
-            <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
-              层压横截面示意 ({stackup.prepregCode}, εr={stackup.er})
+            <div className="es-section-head">
+              <span>层压横截面示意 ({stackup.prepregCode}, εr={stackup.er})</span>
             </div>
             <div
               style={{
-                borderRadius: 6,
+                borderRadius: 3,
                 border: '1px solid var(--border-subtle)',
                 overflow: 'hidden',
-                marginBottom: 12,
+                marginBottom: 10,
               }}
             >
               {(stackup.stack || []).map((ly, idx) => {
@@ -210,17 +210,17 @@ export default function StackupSiView({
                     key={idx}
                     className="mono"
                     style={{
-                      padding: isCu ? '5px 10px' : '8px 10px',
+                      padding: isCu ? '4px 9px' : '7px 9px',
                       background: isCu
-                        ? 'linear-gradient(90deg, rgba(217, 119, 6, 0.45), rgba(245, 158, 11, 0.25))'
+                        ? 'rgba(180, 108, 28, 0.34)'
                         : ly.role === 'PREPREG'
-                        ? 'rgba(16, 185, 129, 0.14)'
-                        : 'rgba(30, 58, 95, 0.28)',
-                      borderBottom: '1px solid rgba(15, 23, 42, 0.6)',
+                        ? '#1d2621'
+                        : '#232a27',
+                      borderBottom: '1px solid #14161a',
                       display: 'flex',
                       justifyContent: 'space-between',
-                      fontSize: 11,
-                      color: isCu ? '#fde68a' : '#cbd5e1',
+                      fontSize: 10.5,
+                      color: isCu ? '#e5c07b' : ly.role === 'PREPREG' ? '#a3b8ac' : '#b6c0ba',
                     }}
                   >
                     <span>{ly.name}</span>
@@ -230,12 +230,27 @@ export default function StackupSiView({
               })}
             </div>
 
-            <div className="es-param-card mono" style={{ fontSize: 11.5, lineHeight: 1.7 }}>
-              <div>单端特性阻抗 Z0: <strong>{res.z0SingleOhm} Ω</strong></div>
-              <div>差分特性阻抗 Zdiff: <strong>{res.zDiffOhm} Ω</strong></div>
-              <div>传播延时 Tpd: <strong>{res.delayPsPerMm} ps/mm</strong> (全程 {res.flightTimePs} ps)</div>
-              <div>近端串扰估算 NEXT: <strong>{res.nextCrosstalkDb} dB</strong></div>
-              <div>签核结论: <span className={`es-badge ${res.status}`}>{res.status}</span></div>
+            <div className="es-prop-group mono" style={{ fontSize: 11, lineHeight: 1.7 }}>
+              <div className="es-param-row">
+                <span>单端特性阻抗 Z0</span>
+                <strong style={{ color: 'var(--text-primary)' }}>{res.z0SingleOhm} Ω</strong>
+              </div>
+              <div className="es-param-row">
+                <span>差分特性阻抗 Zdiff</span>
+                <strong style={{ color: 'var(--text-primary)' }}>{res.zDiffOhm} Ω</strong>
+              </div>
+              <div className="es-param-row">
+                <span>传播延时 Tpd</span>
+                <strong style={{ color: 'var(--text-primary)' }}>{res.delayPsPerMm} ps/mm ({res.flightTimePs} ps)</strong>
+              </div>
+              <div className="es-param-row">
+                <span>近端串扰 NEXT</span>
+                <strong style={{ color: 'var(--text-primary)' }}>{res.nextCrosstalkDb} dB</strong>
+              </div>
+              <div className="es-param-row">
+                <span>签核结论</span>
+                <span className={`es-badge ${res.status}`}>{res.status}</span>
+              </div>
             </div>
           </div>
         )}
@@ -264,23 +279,26 @@ function TdrChart({ tdr, zTarget }) {
 
   return (
     <svg width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+      {[0, 0.25, 0.5, 0.75, 1].map((f, i) => (
+        <line key={`tg-${i}`} x1={PAD.l} y1={PAD.t + f * ph} x2={W - PAD.r} y2={PAD.t + f * ph} stroke="#1d2026" />
+      ))}
       <rect
         x={PAD.l}
         y={toY(zTarget * 1.1)}
         width={pw}
         height={Math.abs(toY(zTarget * 0.9) - toY(zTarget * 1.1))}
-        fill="rgba(16, 185, 129, 0.09)"
+        fill="rgba(34, 197, 94, 0.08)"
       />
-      <line x1={PAD.l} y1={yRef} x2={W - PAD.r} y2={yRef} stroke="#10b981" strokeDasharray="5 4" strokeWidth="1.2" />
-      <text x={W - PAD.r - 6} y={yRef - 5} textAnchor="end" fill="#34d399" fontSize="9.5" fontFamily="Consolas">
-        目标 {zTarget}Ω (±10% 绿色容差带)
+      <line x1={PAD.l} y1={yRef} x2={W - PAD.r} y2={yRef} stroke="#22c55e" strokeDasharray="5 4" strokeWidth="1.1" />
+      <text x={W - PAD.r - 6} y={yRef - 5} textAnchor="end" fill="#4ade80" fontSize="9.5" fontFamily="Consolas">
+        目标 {zTarget}Ω (±10% 容差带)
       </text>
       {[yMin, (yMin + yMax) * 0.5, yMax].map((yv, idx) => (
-        <text key={idx} x={PAD.l - 6} y={toY(yv) + 3} textAnchor="end" fill="#64748b" fontSize="9.5" fontFamily="Consolas">
+        <text key={idx} x={PAD.l - 6} y={toY(yv) + 3} textAnchor="end" fill="#6b7280" fontSize="9.5" fontFamily="Consolas">
           {yv.toFixed(0)}Ω
         </text>
       ))}
-      <path d={d} fill="none" stroke="#38bdf8" strokeWidth="2.4" />
+      <path d={d} fill="none" stroke="#38bdf8" strokeWidth="2.1" />
     </svg>
   );
 }
@@ -301,7 +319,6 @@ function EyeChart({ eye }) {
   const toX = (x) => PAD.l + (x / xMax) * pw;
   const toY = (y) => PAD.t + (1 - (y - yMin) / (yMax - yMin)) * ph;
 
-  // Hexagonal eye mask in center UI (0.35..0.65 of 2-UI window = center of first UI or 0.5 UI)
   const cx = PAD.l + pw * 0.5;
   const cy = toY(vSwing * 0.5);
   const mw = pw * 0.16;
@@ -312,16 +329,16 @@ function EyeChart({ eye }) {
     <svg width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
       {[0, 0.5 * vSwing, vSwing].map((yv, idx) => (
         <g key={idx}>
-          <line x1={PAD.l} y1={toY(yv)} x2={W - PAD.r} y2={toY(yv)} stroke="#132036" />
-          <text x={PAD.l - 6} y={toY(yv) + 3} textAnchor="end" fill="#64748b" fontSize="9.5" fontFamily="Consolas">
+          <line x1={PAD.l} y1={toY(yv)} x2={W - PAD.r} y2={toY(yv)} stroke="#1d2026" />
+          <text x={PAD.l - 6} y={toY(yv) + 3} textAnchor="end" fill="#6b7280" fontSize="9.5" fontFamily="Consolas">
             {yv.toFixed(2)}V
           </text>
         </g>
       ))}
-      <polygon points={maskPts} fill="rgba(239, 68, 68, 0.16)" stroke="#f43f5e" strokeWidth="1.3" strokeDasharray="3 2" />
+      <polygon points={maskPts} fill="rgba(239, 68, 68, 0.14)" stroke="#ef4444" strokeWidth="1.2" strokeDasharray="3 2" />
       {eye.traces.map((seg, idx) => {
         const d = seg.map((v, i) => `${i === 0 ? 'M' : 'L'}${toX(xs[i]).toFixed(1)},${toY(v).toFixed(1)}`).join(' ');
-        return <path key={idx} d={d} fill="none" stroke="#34d399" strokeWidth="1.4" opacity="0.42" />;
+        return <path key={idx} d={d} fill="none" stroke="#4ade80" strokeWidth="1.35" opacity="0.42" />;
       })}
     </svg>
   );

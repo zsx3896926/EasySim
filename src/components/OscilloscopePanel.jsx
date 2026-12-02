@@ -9,8 +9,8 @@ import {
   WaveSine,
 } from '@phosphor-icons/react';
 
-const CH_COLORS = ['#22d3ee', '#f59e0b', '#34d399', '#fb7185'];
-const SWEEP_COLORS = ['#38bdf8', '#f59e0b', '#34d399', '#a78bfa', '#fb7185', '#facc15'];
+const CH_COLORS = ['#f5b82e', '#38bdf8', '#4ade80', '#fb7185'];
+const SWEEP_COLORS = ['#f5b82e', '#38bdf8', '#4ade80', '#c084fc', '#fb7185', '#e2e8f0'];
 
 function fmtTime(sec) {
   const a = Math.abs(sec);
@@ -100,7 +100,6 @@ export default function OscilloscopePanel({
     URL.revokeObjectURL(url);
   };
 
-  // Compute transient bounds & cursor readouts
   const tranRender = useMemo(() => {
     if (!tran?.timeS?.length || !probesToPlot.length) return null;
     const times = tran.timeS;
@@ -169,7 +168,6 @@ export default function OscilloscopePanel({
     };
   }, [tran, baselineSpice, probesToPlot, cursorAFrac, cursorBFrac, pw, ph]);
 
-  // Compute AC Bode Gain & Phase paths
   const acRender = useMemo(() => {
     if (!ac?.freqHz?.length || !acProbes.length) return null;
     const freqs = ac.freqHz;
@@ -220,23 +218,23 @@ export default function OscilloscopePanel({
     <div className="es-panel" style={{ borderBottom: 'none' }}>
       <div className="es-panel-header">
         <div className="es-panel-title">
-          <WaveSine size={15} color="#22d3ee" weight="bold" />
-          <span>数字荧光示波器与频域分析仪</span>
-          <div className="es-toolbar-inline" style={{ marginLeft: 8 }}>
+          <WaveSine size={14} color="#f5b82e" weight="bold" />
+          <span>数字示波器与频域分析仪</span>
+          <div className="es-toolbar-inline" style={{ marginLeft: 6 }}>
             <button type="button" className={`es-chip ${mode === 'TRAN' ? 'active' : ''}`} onClick={() => setMode('TRAN')}>
-              <ChartLine size={12} /> 瞬态时域 (.TRAN)
+              <ChartLine size={11} /> 瞬态时域 (.TRAN)
             </button>
             <button type="button" className={`es-chip ${mode === 'AC' ? 'active' : ''}`} onClick={() => setMode('AC')}>
-              <WaveSine size={12} /> 波特图 (.AC)
+              <WaveSine size={11} /> 波特图 (.AC)
             </button>
             <button type="button" className={`es-chip ${mode === 'FFT' ? 'active' : ''}`} onClick={() => setMode('FFT')}>
-              <ChartBar size={12} /> FFT 频谱
+              <ChartBar size={11} /> FFT 频谱
             </button>
             <button type="button" className={`es-chip ${mode === 'STEP' ? 'active' : ''}`} onClick={() => setMode('STEP')}>
-              <SlidersHorizontal size={12} /> 参数扫描 (.STEP)
+              <SlidersHorizontal size={11} /> 参数扫描 (.STEP)
             </button>
             <button type="button" className={`es-chip ${mode === 'MC' ? 'active' : ''}`} onClick={() => setMode('MC')}>
-              <ChartBar size={12} /> 蒙特卡洛 (.MC)
+              <ChartBar size={11} /> 蒙特卡洛 (.MC)
             </button>
           </div>
         </div>
@@ -244,11 +242,11 @@ export default function OscilloscopePanel({
         <div className="es-toolbar-inline">
           {baselineSpice && (
             <button type="button" className="es-chip" onClick={onClearBaseline} title="清除调参前对比虚线">
-              <Eraser size={12} /> 清除对比基准
+              <Eraser size={11} /> 清除对比基准
             </button>
           )}
           <button type="button" className="es-chip" onClick={exportCsv}>
-            <DownloadSimple size={12} /> 导出 CSV
+            <DownloadSimple size={11} /> 导出 CSV
           </button>
         </div>
       </div>
@@ -257,27 +255,41 @@ export default function OscilloscopePanel({
       {mode === 'TRAN' && tranRender && (
         <div
           style={{
-            padding: '4px 12px',
-            background: '#090e19',
+            padding: '4px 10px',
+            background: '#131519',
             borderBottom: '1px solid var(--border-subtle)',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
-            fontSize: 11,
-            gap: 10,
+            fontSize: 10.5,
+            gap: 8,
             flexWrap: 'wrap',
           }}
         >
-          <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
             {probesToPlot.map((sig, i) => {
               const m = tran?.metrics?.[sig] || {};
               const isCur = sig.startsWith('I(');
               const uMain = isCur ? 'A' : 'V';
               const uSub = isCur ? 'mA' : 'mV';
+              const col = CH_COLORS[i % CH_COLORS.length];
               return (
-                <span key={sig} className="mono" style={{ color: CH_COLORS[i % CH_COLORS.length] }}>
-                  <strong>{sig}</strong> Avg={m.avgSteady?.toFixed(3)}{uMain} | Rip={(m.vppRipple * 1000 || 0).toFixed(1)}{uSub}
-                  {m.freqHz > 0 ? ` | f=${fmtFreq(m.freqHz)}` : ''}
+                <span
+                  key={sig}
+                  className="mono"
+                  style={{
+                    color: '#d6dce6',
+                    borderLeft: `2px solid ${col}`,
+                    paddingLeft: 5,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                  }}
+                >
+                  <strong style={{ color: col }}>CH{i + 1} {sig}</strong>
+                  <span>Avg={m.avgSteady?.toFixed(3)}{uMain}</span>
+                  <span style={{ color: 'var(--text-muted)' }}>Rip={(m.vppRipple * 1000 || 0).toFixed(1)}{uSub}</span>
+                  {m.freqHz > 0 ? <span style={{ color: 'var(--text-muted)' }}>f={fmtFreq(m.freqHz)}</span> : null}
                 </span>
               );
             })}
@@ -292,20 +304,21 @@ export default function OscilloscopePanel({
       {mode === 'AC' && acRender && (
         <div
           style={{
-            padding: '4px 12px',
-            background: '#090e19',
+            padding: '4px 10px',
+            background: '#131519',
             borderBottom: '1px solid var(--border-subtle)',
             display: 'flex',
-            gap: 16,
-            fontSize: 11,
+            gap: 12,
+            fontSize: 10.5,
             flexWrap: 'wrap',
           }}
         >
           {acProbes.map((sig, i) => {
             const m = ac?.metrics?.[sig] || {};
+            const col = CH_COLORS[i % CH_COLORS.length];
             return (
-              <span key={sig} className="mono" style={{ color: CH_COLORS[i % CH_COLORS.length] }}>
-                <strong>{sig}</strong> DC={m.dcGainDb}dB | f(-3dB)={fmtFreq(m.bw3dbHz)} | Peak={m.peakGainDb}dB @ {fmtFreq(m.peakFreqHz)}
+              <span key={sig} className="mono" style={{ color: '#d6dce6', borderLeft: `2px solid ${col}`, paddingLeft: 5 }}>
+                <strong style={{ color: col }}>CH{i + 1} {sig}</strong> DC={m.dcGainDb}dB | f(-3dB)={fmtFreq(m.bw3dbHz)} | Peak={m.peakGainDb}dB @ {fmtFreq(m.peakFreqHz)}
                 {m.phaseMarginDeg ? ` | PM=${m.phaseMarginDeg}°` : ''}
               </span>
             );
@@ -316,12 +329,12 @@ export default function OscilloscopePanel({
       {mode === 'FFT' && (
         <div
           style={{
-            padding: '4px 12px',
-            background: '#090e19',
+            padding: '4px 10px',
+            background: '#131519',
             borderBottom: '1px solid var(--border-subtle)',
             display: 'flex',
-            gap: 16,
-            fontSize: 11,
+            gap: 12,
+            fontSize: 10.5,
             flexWrap: 'wrap',
           }}
         >
@@ -329,9 +342,10 @@ export default function OscilloscopePanel({
             const pkHz = tran?.fft?.peakFreqHz?.[sig] || 0;
             const vals = tran?.fft?.magDbv?.[sig] || [];
             const maxDbv = vals.length ? Math.max(...vals) : -120;
+            const col = CH_COLORS[i % CH_COLORS.length];
             return (
-              <span key={sig} className="mono" style={{ color: CH_COLORS[i % CH_COLORS.length] }}>
-                <strong>{sig}</strong> 主谐波={pkHz > 0 ? fmtFreq(pkHz) : '直流稳态'} | 峰值幅度={maxDbv.toFixed(1)} dBV
+              <span key={sig} className="mono" style={{ color: '#d6dce6', borderLeft: `2px solid ${col}`, paddingLeft: 5 }}>
+                <strong style={{ color: col }}>CH{i + 1} {sig}</strong> 主谐波={pkHz > 0 ? fmtFreq(pkHz) : '直流稳态'} | 峰值幅度={maxDbv.toFixed(1)} dBV
               </span>
             );
           })}
@@ -341,29 +355,29 @@ export default function OscilloscopePanel({
       {mode === 'STEP' && (
         <div
           style={{
-            padding: '5px 12px',
-            background: '#090e19',
+            padding: '4px 10px',
+            background: '#131519',
             borderBottom: '1px solid var(--border-subtle)',
             display: 'flex',
             alignItems: 'center',
             gap: 8,
-            fontSize: 11.5,
+            fontSize: 11,
           }}
         >
           <span>扫描元件:</span>
-          <input className="es-input" style={{ width: 76 }} value={stepTarget} onChange={(e) => setStepTarget(e.target.value)} />
+          <input className="es-input" style={{ width: 72 }} value={stepTarget} onChange={(e) => setStepTarget(e.target.value)} />
           <span>起始值:</span>
-          <input className="es-input" style={{ width: 68 }} value={stepStart} onChange={(e) => setStepStart(e.target.value)} />
+          <input className="es-input" style={{ width: 64 }} value={stepStart} onChange={(e) => setStepStart(e.target.value)} />
           <span>终止值:</span>
-          <input className="es-input" style={{ width: 68 }} value={stepStop} onChange={(e) => setStepStop(e.target.value)} />
-          <select className="es-select" style={{ padding: '4px 6px', fontSize: 11.5 }} value={stepDomain} onChange={(e) => setStepDomain(e.target.value)}>
+          <input className="es-input" style={{ width: 64 }} value={stepStop} onChange={(e) => setStepStop(e.target.value)} />
+          <select className="es-select" style={{ height: 24, padding: '0 6px', fontSize: 11 }} value={stepDomain} onChange={(e) => setStepDomain(e.target.value)}>
             <option value="TRAN">时域瞬态</option>
             <option value="AC">频域幅频</option>
           </select>
           <button
             type="button"
             className="es-btn es-btn-primary"
-            style={{ padding: '4px 10px', fontSize: 11 }}
+            style={{ height: 24, padding: '0 9px', fontSize: 11 }}
             disabled={simRunning}
             onClick={() =>
               onRunSweep({
@@ -375,7 +389,7 @@ export default function OscilloscopePanel({
               })
             }
           >
-            <Play size={11} weight="fill" /> 运行扫描簇
+            <Play size={10} weight="fill" /> 运行扫描簇
           </button>
         </div>
       )}
@@ -383,18 +397,18 @@ export default function OscilloscopePanel({
       {mode === 'MC' && (
         <div
           style={{
-            padding: '5px 12px',
-            background: '#090e19',
+            padding: '4px 10px',
+            background: '#131519',
             borderBottom: '1px solid var(--border-subtle)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            fontSize: 11.5,
+            fontSize: 11,
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span>高斯阻容容差抽样次数:</span>
-            <select className="es-select" style={{ padding: '3px 8px', fontSize: 11.5 }} value={mcCount} onChange={(e) => setMcCount(Number(e.target.value))}>
+            <select className="es-select" style={{ height: 24, padding: '0 6px', fontSize: 11 }} value={mcCount} onChange={(e) => setMcCount(Number(e.target.value))}>
               <option value={20}>20 次</option>
               <option value={30}>30 次</option>
               <option value={50}>50 次</option>
@@ -402,15 +416,15 @@ export default function OscilloscopePanel({
             <button
               type="button"
               className="es-btn es-btn-primary"
-              style={{ padding: '4px 10px', fontSize: 11 }}
+              style={{ height: 24, padding: '0 9px', fontSize: 11 }}
               disabled={simRunning}
               onClick={() => onRunMonteCarlo(mcCount)}
             >
-              <Play size={11} weight="fill" /> 执行蒙特卡洛良率仿真
+              <Play size={10} weight="fill" /> 执行蒙特卡洛良率仿真
             </button>
           </div>
           {mc && (
-            <span className="mono" style={{ color: '#6ee7b7' }}>
+            <span className="mono" style={{ color: '#4ade80' }}>
               {mc.kpiName}: μ={mc.kpiMean.toFixed(3)} | σ={mc.kpiStd.toFixed(4)} | Range=[{mc.kpiMin.toFixed(3)}, {mc.kpiMax.toFixed(3)}]
             </span>
           )}
@@ -419,7 +433,7 @@ export default function OscilloscopePanel({
 
       {/* Main Oscilloscope SVG Plot Area */}
       <div
-        style={{ flex: 1, minHeight: 0, background: '#050911', position: 'relative' }}
+        style={{ flex: 1, minHeight: 0, background: '#0b0c0f', position: 'relative' }}
         onMouseMove={handleSvgPointerMove}
         onMouseUp={() => setDraggingCursor(null)}
         onMouseLeave={() => {
@@ -429,14 +443,14 @@ export default function OscilloscopePanel({
       >
         {mode === 'TRAN' && tranRender && (
           <svg ref={svgRef} width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
-            {/* Oscilloscope Graticule */}
+            {/* Oscilloscope 10x4 Major Graticule */}
             {[0, 0.25, 0.5, 0.75, 1].map((f, idx) => {
               const y = PAD.t + f * ph;
               const val = tranRender.yMax - f * (tranRender.yMax - tranRender.yMin);
               return (
                 <g key={idx}>
-                  <line x1={PAD.l} y1={y} x2={W - PAD.r} y2={y} stroke="#162238" strokeWidth="1" />
-                  <text x={PAD.l - 6} y={y + 3} textAnchor="end" fill="#64748b" fontSize="9.5" fontFamily="Consolas">
+                  <line x1={PAD.l} y1={y} x2={W - PAD.r} y2={y} stroke="#1d2026" strokeWidth="1" />
+                  <text x={PAD.l - 6} y={y + 3} textAnchor="end" fill="#6b7280" fontSize="9.5" fontFamily="Consolas">
                     {val.toFixed(2)}
                   </text>
                 </g>
@@ -447,48 +461,48 @@ export default function OscilloscopePanel({
               const tVal = tranRender.tMin + f * (tranRender.tMax - tranRender.tMin);
               return (
                 <g key={idx}>
-                  <line x1={x} y1={PAD.t} x2={x} y2={H - PAD.b} stroke="#162238" strokeWidth="1" />
-                  <text x={x} y={H - 10} textAnchor="middle" fill="#64748b" fontSize="9.5" fontFamily="Consolas">
+                  <line x1={x} y1={PAD.t} x2={x} y2={H - PAD.b} stroke="#1d2026" strokeWidth="1" />
+                  <text x={x} y={H - 10} textAnchor="middle" fill="#6b7280" fontSize="9.5" fontFamily="Consolas">
                     {fmtTime(tVal)}
                   </text>
                 </g>
               );
             })}
 
-            {/* Ghost Baseline & Live Phosphor Waveforms */}
+            {/* Ghost Baseline & Live Trace Waveforms */}
             {tranRender.paths.map((p) => (
               <g key={p.sig}>
                 {p.ghostD && (
-                  <path d={p.ghostD} fill="none" stroke={p.color} strokeWidth="1.4" strokeDasharray="4 4" opacity="0.42" />
+                  <path d={p.ghostD} fill="none" stroke={p.color} strokeWidth="1.3" strokeDasharray="4 4" opacity="0.40" />
                 )}
-                <path d={p.d} fill="none" stroke={p.color} strokeWidth="2.1" />
+                <path d={p.d} fill="none" stroke={p.color} strokeWidth="1.85" />
               </g>
             ))}
 
             {/* Draggable Cursor A & B */}
             <g style={{ cursor: 'ew-resize' }} onMouseDown={() => setDraggingCursor('A')}>
-              <line x1={tranRender.cursorAx} y1={PAD.t} x2={tranRender.cursorAx} y2={H - PAD.b} stroke="#38bdf8" strokeWidth="1.2" strokeDasharray="4 3" />
-              <rect x={tranRender.cursorAx - 8} y={PAD.t} width="16" height="13" rx="2" fill="#0284c7" />
-              <text x={tranRender.cursorAx} y={PAD.t + 9.5} textAnchor="middle" fill="#fff" fontSize="8.5" fontFamily="Consolas" fontWeight="bold">
+              <line x1={tranRender.cursorAx} y1={PAD.t} x2={tranRender.cursorAx} y2={H - PAD.b} stroke="#38bdf8" strokeWidth="1.1" strokeDasharray="4 3" />
+              <rect x={tranRender.cursorAx - 7} y={PAD.t} width="14" height="12" rx="1" fill="#0369a1" />
+              <text x={tranRender.cursorAx} y={PAD.t + 9} textAnchor="middle" fill="#fff" fontSize="8" fontFamily="Consolas" fontWeight="bold">
                 A
               </text>
             </g>
             <g style={{ cursor: 'ew-resize' }} onMouseDown={() => setDraggingCursor('B')}>
-              <line x1={tranRender.cursorBx} y1={PAD.t} x2={tranRender.cursorBx} y2={H - PAD.b} stroke="#f59e0b" strokeWidth="1.2" strokeDasharray="4 3" />
-              <rect x={tranRender.cursorBx - 8} y={PAD.t} width="16" height="13" rx="2" fill="#d97706" />
-              <text x={tranRender.cursorBx} y={PAD.t + 9.5} textAnchor="middle" fill="#fff" fontSize="8.5" fontFamily="Consolas" fontWeight="bold">
+              <line x1={tranRender.cursorBx} y1={PAD.t} x2={tranRender.cursorBx} y2={H - PAD.b} stroke="#f59e0b" strokeWidth="1.1" strokeDasharray="4 3" />
+              <rect x={tranRender.cursorBx - 7} y={PAD.t} width="14" height="12" rx="1" fill="#b45309" />
+              <text x={tranRender.cursorBx} y={PAD.t + 9} textAnchor="middle" fill="#fff" fontSize="8" fontFamily="Consolas" fontWeight="bold">
                 B
               </text>
             </g>
 
-            {/* Hover Crosshair & Live Readout */}
+            {/* Hover Crosshair */}
             {hoverFrac !== null && (
               <line
                 x1={PAD.l + hoverFrac * pw}
                 y1={PAD.t}
                 x2={PAD.l + hoverFrac * pw}
                 y2={H - PAD.b}
-                stroke="rgba(148, 163, 184, 0.45)"
+                stroke="rgba(156, 163, 175, 0.45)"
                 strokeWidth="1"
               />
             )}
@@ -500,12 +514,12 @@ export default function OscilloscopePanel({
             className="mono"
             style={{
               position: 'absolute',
-              top: 8,
-              right: 14,
-              padding: '4px 9px',
-              borderRadius: 5,
-              background: 'rgba(9, 14, 25, 0.90)',
-              border: '1px solid var(--border-subtle)',
+              top: 6,
+              right: 12,
+              padding: '3px 8px',
+              borderRadius: 2,
+              background: '#14161a',
+              border: '1px solid #323741',
               fontSize: 10.5,
               pointerEvents: 'none',
               display: 'flex',
@@ -516,7 +530,7 @@ export default function OscilloscopePanel({
               const idx = Math.min(tran.timeS.length - 1, Math.max(0, Math.round(hoverFrac * (tran.timeS.length - 1))));
               return (
                 <>
-                  <span style={{ color: '#94a3b8' }}>t={fmtTime(tran.timeS[idx])}</span>
+                  <span style={{ color: '#9ba3b0' }}>t={fmtTime(tran.timeS[idx])}</span>
                   {probesToPlot.map((sig, i) => (
                     <span key={sig} style={{ color: CH_COLORS[i % CH_COLORS.length] }}>
                       {sig}={(tran.traces[sig]?.[idx] ?? 0).toFixed(3)}
@@ -535,8 +549,8 @@ export default function OscilloscopePanel({
               const db = acRender.gMax - f * (acRender.gMax - acRender.gMin);
               return (
                 <g key={i}>
-                  <line x1={PAD.l} y1={y} x2={W - PAD.r} y2={y} stroke="#162238" />
-                  <text x={PAD.l - 6} y={y + 3} textAnchor="end" fill="#64748b" fontSize="9" fontFamily="Consolas">
+                  <line x1={PAD.l} y1={y} x2={W - PAD.r} y2={y} stroke="#1d2026" />
+                  <text x={PAD.l - 6} y={y + 3} textAnchor="end" fill="#6b7280" fontSize="9" fontFamily="Consolas">
                     {db.toFixed(0)}dB
                   </text>
                 </g>
@@ -547,8 +561,8 @@ export default function OscilloscopePanel({
               const deg = acRender.pMax - f * (acRender.pMax - acRender.pMin);
               return (
                 <g key={i}>
-                  <line x1={PAD.l} y1={y} x2={W - PAD.r} y2={y} stroke="#162238" />
-                  <text x={PAD.l - 6} y={y + 3} textAnchor="end" fill="#64748b" fontSize="9" fontFamily="Consolas">
+                  <line x1={PAD.l} y1={y} x2={W - PAD.r} y2={y} stroke="#1d2026" />
+                  <text x={PAD.l - 6} y={y + 3} textAnchor="end" fill="#6b7280" fontSize="9" fontFamily="Consolas">
                     {deg.toFixed(0)}°
                   </text>
                 </g>
@@ -560,18 +574,18 @@ export default function OscilloscopePanel({
               const x = acRender.toX(fq);
               return (
                 <g key={i}>
-                  <line x1={x} y1={PAD.t} x2={x} y2={H - PAD.b} stroke="#162238" />
-                  <text x={x} y={H - 10} textAnchor="middle" fill="#64748b" fontSize="9.5" fontFamily="Consolas">
+                  <line x1={x} y1={PAD.t} x2={x} y2={H - PAD.b} stroke="#1d2026" />
+                  <text x={x} y={H - 10} textAnchor="middle" fill="#6b7280" fontSize="9.5" fontFamily="Consolas">
                     {fmtFreq(fq)}
                   </text>
                 </g>
               );
             })}
             {acRender.gainPaths.map((p) => (
-              <path key={`g-${p.sig}`} d={p.d} fill="none" stroke={p.color} strokeWidth="2.1" />
+              <path key={`g-${p.sig}`} d={p.d} fill="none" stroke={p.color} strokeWidth="1.9" />
             ))}
             {acRender.phasePaths.map((p) => (
-              <path key={`p-${p.sig}`} d={p.d} fill="none" stroke={p.color} strokeWidth="1.6" strokeDasharray="5 3" />
+              <path key={`p-${p.sig}`} d={p.d} fill="none" stroke={p.color} strokeWidth="1.4" strokeDasharray="5 3" />
             ))}
             {hoverFrac !== null && (
               <line
@@ -579,7 +593,7 @@ export default function OscilloscopePanel({
                 y1={PAD.t}
                 x2={PAD.l + hoverFrac * pw}
                 y2={H - PAD.b}
-                stroke="rgba(148, 163, 184, 0.45)"
+                stroke="rgba(156, 163, 175, 0.45)"
                 strokeWidth="1"
               />
             )}
@@ -591,12 +605,12 @@ export default function OscilloscopePanel({
             className="mono"
             style={{
               position: 'absolute',
-              top: 8,
-              right: 14,
-              padding: '4px 9px',
-              borderRadius: 5,
-              background: 'rgba(9, 14, 25, 0.90)',
-              border: '1px solid var(--border-subtle)',
+              top: 6,
+              right: 12,
+              padding: '3px 8px',
+              borderRadius: 2,
+              background: '#14161a',
+              border: '1px solid #323741',
               fontSize: 10.5,
               pointerEvents: 'none',
               display: 'flex',
@@ -607,7 +621,7 @@ export default function OscilloscopePanel({
               const idx = Math.min(ac.freqHz.length - 1, Math.max(0, Math.round(hoverFrac * (ac.freqHz.length - 1))));
               return (
                 <>
-                  <span style={{ color: '#94a3b8' }}>f={fmtFreq(ac.freqHz[idx])}</span>
+                  <span style={{ color: '#9ba3b0' }}>f={fmtFreq(ac.freqHz[idx])}</span>
                   {acProbes.map((sig, i) => (
                     <span key={sig} style={{ color: CH_COLORS[i % CH_COLORS.length] }}>
                       {sig}={(ac.magDb[sig]?.[idx] ?? 0).toFixed(1)}dB
@@ -638,7 +652,7 @@ export default function OscilloscopePanel({
 function SweepSvg({ sweep, W, H, PAD, pw, ph }) {
   if (!sweep?.curves?.length) {
     return (
-      <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: 12.5 }}>
+      <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
         点击上方「运行扫描簇」对比不同阻容负载参数下的波形变化簇
       </div>
     );
@@ -665,12 +679,15 @@ function SweepSvg({ sweep, W, H, PAD, pw, ph }) {
 
   return (
     <svg width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+      {[0, 0.25, 0.5, 0.75, 1].map((f, idx) => (
+        <line key={`h-${idx}`} x1={PAD.l} y1={PAD.t + f * ph} x2={W - PAD.r} y2={PAD.t + f * ph} stroke="#1d2026" />
+      ))}
       {curves.map((c, idx) => {
         const col = SWEEP_COLORS[idx % SWEEP_COLORS.length];
         const d = (c.y || []).map((v, i) => `${i === 0 ? 'M' : 'L'}${toX(c.x[i]).toFixed(1)},${toY(v).toFixed(1)}`).join(' ');
         return (
           <g key={idx}>
-            <path d={d} fill="none" stroke={col} strokeWidth="2.0" />
+            <path d={d} fill="none" stroke={col} strokeWidth="1.8" />
             <text x={PAD.l + 12 + idx * 125} y={PAD.t + 14} fill={col} fontSize="10" fontFamily="Consolas" fontWeight="bold">
               {sweep.target}={c.paramValue}
             </text>
@@ -684,7 +701,7 @@ function SweepSvg({ sweep, W, H, PAD, pw, ph }) {
 function MonteCarloSvg({ mc, W, H, PAD, pw, ph }) {
   if (!mc?.x?.length) {
     return (
-      <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: 12.5 }}>
+      <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
         点击上方「执行蒙特卡洛良率仿真」评估立创 SMT 阻容公差 (1% / 5% / 10%) 造成的包络漂移与直方分布
       </div>
     );
@@ -715,14 +732,17 @@ function MonteCarloSvg({ mc, W, H, PAD, pw, ph }) {
 
   return (
     <svg width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
-      <polygon points={envPoly} fill="rgba(34, 211, 238, 0.20)" stroke="rgba(34, 211, 238, 0.45)" strokeWidth="1" />
-      <path d={meanPath} fill="none" stroke="#22d3ee" strokeWidth="2.2" />
-      <text x={PAD.l + 10} y={PAD.t + 14} fill="#22d3ee" fontSize="10" fontFamily="Consolas" fontWeight="bold">
+      {[0, 0.25, 0.5, 0.75, 1].map((f, idx) => (
+        <line key={`mc-g-${idx}`} x1={PAD.l} y1={PAD.t + f * ph} x2={PAD.l + leftW} y2={PAD.t + f * ph} stroke="#1d2026" />
+      ))}
+      <polygon points={envPoly} fill="rgba(56, 189, 248, 0.16)" stroke="rgba(56, 189, 248, 0.4)" strokeWidth="1" />
+      <path d={meanPath} fill="none" stroke="#38bdf8" strokeWidth="1.9" />
+      <text x={PAD.l + 10} y={PAD.t + 14} fill="#38bdf8" fontSize="10" fontFamily="Consolas" fontWeight="bold">
         {mc.signal} ({mc.runs} Runs 包络带 + 均值)
       </text>
 
       {/* Right Sub-Panel: Yield Histogram */}
-      <text x={histX0} y={PAD.t + 14} fill="#fbbf24" fontSize="10" fontFamily="Consolas" fontWeight="bold">
+      <text x={histX0} y={PAD.t + 14} fill="#f5b82e" fontSize="10" fontFamily="Consolas" fontWeight="bold">
         良率分布直方图 ({mc.kpiName})
       </text>
       {bins.map((b, idx) => {
@@ -732,7 +752,7 @@ function MonteCarloSvg({ mc, W, H, PAD, pw, ph }) {
         const by = PAD.t + ph - bh;
         return (
           <g key={idx}>
-            <rect x={bx} y={by} width={Math.max(4, bw)} height={bh} rx="2" fill="rgba(245, 158, 11, 0.72)" stroke="#f59e0b" />
+            <rect x={bx} y={by} width={Math.max(4, bw)} height={bh} rx="1" fill="rgba(245, 184, 46, 0.65)" stroke="#f5b82e" strokeWidth="0.8" />
           </g>
         );
       })}
@@ -744,7 +764,7 @@ function FftSvg({ fft, probes, W, H, PAD, pw, ph }) {
   const freqs = fft?.freqHz || [];
   if (!freqs.length || !probes.length) {
     return (
-      <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: 12.5 }}>
+      <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
         暂无足够稳态周期采样点生成 FFT 频谱
       </div>
     );
@@ -759,16 +779,16 @@ function FftSvg({ fft, probes, W, H, PAD, pw, ph }) {
     <svg width="100%" height="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
       {[-100, -60, -20, 0].map((db) => (
         <g key={db}>
-          <line x1={PAD.l} y1={toY(db)} x2={W - PAD.r} y2={toY(db)} stroke="#162238" />
-          <text x={PAD.l - 6} y={toY(db) + 3} textAnchor="end" fill="#64748b" fontSize="9.5" fontFamily="Consolas">
+          <line x1={PAD.l} y1={toY(db)} x2={W - PAD.r} y2={toY(db)} stroke="#1d2026" />
+          <text x={PAD.l - 6} y={toY(db) + 3} textAnchor="end" fill="#6b7280" fontSize="9.5" fontFamily="Consolas">
             {db}dBV
           </text>
         </g>
       ))}
       {[0.1, 0.3, 0.5, 0.7, 0.9].map((fr, idx) => (
         <g key={idx}>
-          <line x1={PAD.l + fr * pw} y1={PAD.t} x2={PAD.l + fr * pw} y2={H - PAD.b} stroke="#162238" />
-          <text x={PAD.l + fr * pw} y={H - 10} textAnchor="middle" fill="#64748b" fontSize="9.5" fontFamily="Consolas">
+          <line x1={PAD.l + fr * pw} y1={PAD.t} x2={PAD.l + fr * pw} y2={H - PAD.b} stroke="#1d2026" />
+          <text x={PAD.l + fr * pw} y={H - 10} textAnchor="middle" fill="#6b7280" fontSize="9.5" fontFamily="Consolas">
             {fmtFreq(fr * fMax)}
           </text>
         </g>
@@ -781,9 +801,9 @@ function FftSvg({ fft, probes, W, H, PAD, pw, ph }) {
         const pkF = fft.peakFreqHz?.[sig] || 0;
         return (
           <g key={sig}>
-            <path d={d} fill="none" stroke={col} strokeWidth="2.0" />
+            <path d={d} fill="none" stroke={col} strokeWidth="1.8" />
             {pkF > 0 && (
-              <circle cx={toX(pkF)} cy={toY(Math.max(...vals))} r="3.5" fill={col} />
+              <circle cx={toX(pkF)} cy={toY(Math.max(...vals))} r="3" fill={col} />
             )}
           </g>
         );

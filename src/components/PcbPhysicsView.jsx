@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Fire, Lightning, Play, Stack } from '@phosphor-icons/react';
 
 function thermalColor(u) {
-  // Scientific Inferno-inspired colormap (0..1 -> [R, G, B])
   const t = Math.min(1, Math.max(0, u));
   if (t < 0.25) {
     const k = t / 0.25;
@@ -88,8 +87,8 @@ export default function PcbPhysicsView({
 
     const ny = grid.length;
     const nx = grid[0].length;
-    let vMin = fieldMode === 'THERMAL' ? thermal.minBoardC : 0;
-    let vMax = fieldMode === 'THERMAL' ? Math.max(thermal.minBoardC + 4, thermal.maxBoardC) : Math.max(5, pdn.maxDropMv);
+    const vMin = fieldMode === 'THERMAL' ? thermal.minBoardC : 0;
+    const vMax = fieldMode === 'THERMAL' ? Math.max(thermal.minBoardC + 4, thermal.maxBoardC) : Math.max(5, pdn.maxDropMv);
 
     for (let py = 0; py < H; py++) {
       const gy = (py / (H - 1)) * (ny - 1);
@@ -127,8 +126,8 @@ export default function PcbPhysicsView({
       <div className="es-panel" style={{ borderBottom: 'none' }}>
         <div className="es-panel-header">
           <div className="es-panel-title">
-            <Fire size={15} color="#fb7185" weight="fill" />
-            <span>PCB 多物理场实板叠加台 ({wMm} x {hMm} mm, {pcb.layerCount || 2} 层板)</span>
+            <Fire size={14} color="#fb7185" weight="fill" style={{ flexShrink: 0 }} />
+            <span>PCB 物理场 ({wMm} x {hMm} mm, {pcb.layerCount || 2}L)</span>
           </div>
           <div className="es-toolbar-inline">
             <button
@@ -136,28 +135,28 @@ export default function PcbPhysicsView({
               className={`es-chip ${fieldMode === 'THERMAL' ? 'active' : ''}`}
               onClick={() => setFieldMode('THERMAL')}
             >
-              <Fire size={13} /> 稳态温度场 T(x,y)
+              <Fire size={12} /> 稳态温度场 T(x,y)
             </button>
             <button
               type="button"
               className={`es-chip ${fieldMode === 'PDN' ? 'active' : ''}`}
               onClick={() => setFieldMode('PDN')}
             >
-              <Lightning size={13} /> 电源直流压降 ΔV(x,y)
+              <Lightning size={12} /> 电源直流压降 ΔV(x,y)
             </button>
             <button
               type="button"
               className={`es-chip ${showTracks ? 'active' : ''}`}
               onClick={() => setShowTracks((v) => !v)}
             >
-              <Stack size={13} /> 铜皮走线叠加
+              <Stack size={12} /> 铜皮走线叠加
             </button>
           </div>
         </div>
 
         <div
           className="es-canvas-wrap"
-          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 26 }}
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}
         >
           <div
             style={{
@@ -165,9 +164,9 @@ export default function PcbPhysicsView({
               width: 'min(92%, 600px)',
               maxHeight: '82%',
               aspectRatio: `${wMm} / ${hMm}`,
-              borderRadius: 6,
-              border: '2px solid #eab308',
-              boxShadow: '0 20px 50px rgba(0, 0, 0, 0.7)',
+              borderRadius: 2,
+              border: '1.5px solid #ca9a2e',
+              boxShadow: '0 10px 28px rgba(0, 0, 0, 0.55)',
               overflow: 'hidden',
               cursor: 'crosshair',
             }}
@@ -192,7 +191,7 @@ export default function PcbPhysicsView({
                   for (let k = 0; k < pts.length - 1; k += 2) {
                     polyPts.push(`${pts[k]},${pts[k + 1]}`);
                   }
-                  const col = tr.lyr === 2 ? 'rgba(56, 189, 248, 0.78)' : 'rgba(250, 204, 21, 0.85)';
+                  const col = tr.lyr === 2 ? 'rgba(56, 189, 248, 0.72)' : 'rgba(234, 179, 8, 0.80)';
                   return (
                     <polyline
                       key={idx}
@@ -209,32 +208,32 @@ export default function PcbPhysicsView({
               {/* Vias */}
               {(pcb.vias || []).map((v, idx) => (
                 <g key={idx}>
-                  <circle cx={v[0]} cy={v[1]} r={Math.max(0.35, (v[3] || 0.6) * 0.5)} fill="#fde047" stroke="#0f172a" strokeWidth="0.08" />
-                  <circle cx={v[0]} cy={v[1]} r={Math.max(0.16, (v[2] || 0.3) * 0.5)} fill="#090d16" />
+                  <circle cx={v[0]} cy={v[1]} r={Math.max(0.35, (v[3] || 0.6) * 0.5)} fill="#eab308" stroke="#0b0c0f" strokeWidth="0.08" />
+                  <circle cx={v[0]} cy={v[1]} r={Math.max(0.16, (v[2] || 0.3) * 0.5)} fill="#0b0c0f" />
                 </g>
               ))}
 
               {/* Component Footprints */}
-              {(pcb.footprints || []).map((fp) => {
+              {(pcb.footprints || []).map((fp, fpIdx) => {
                 const hs = (thermal?.hotspots || []).find((h) => h.des === fp.des);
                 const isCrit = hs?.status === 'CRITICAL';
                 return (
-                  <g key={fp.des} transform={`translate(${fp.x}, ${fp.y})`}>
+                  <g key={`${fp.des}-${fpIdx}`} transform={`translate(${fp.x}, ${fp.y})`}>
                     <rect
                       x={-fp.w * 0.5}
                       y={-fp.h * 0.5}
                       width={fp.w}
                       height={fp.h}
-                      rx="0.35"
-                      fill="rgba(15, 23, 42, 0.58)"
-                      stroke={isCrit ? '#ef4444' : '#e2e8f0'}
-                      strokeWidth={isCrit ? 0.32 : 0.18}
+                      rx="0.2"
+                      fill="rgba(16, 18, 21, 0.62)"
+                      stroke={isCrit ? '#ef4444' : '#cbd5e1'}
+                      strokeWidth={isCrit ? 0.32 : 0.16}
                     />
                     <text
                       x="0"
                       y="0.45"
                       textAnchor="middle"
-                      fill="#ffffff"
+                      fill="#f3f4f6"
                       fontSize={Math.min(1.65, Math.max(0.95, fp.w * 0.28))}
                       fontFamily="Consolas"
                       fontWeight="bold"
@@ -247,37 +246,39 @@ export default function PcbPhysicsView({
             </svg>
           </div>
 
-          {/* Floating Field Probe Readout */}
+          {/* Floating Field Probe Readout HUD */}
           {hoverProbe && (
             <div
               className="mono"
               style={{
                 position: 'absolute',
-                bottom: 14,
-                left: 16,
-                padding: '6px 10px',
-                borderRadius: 6,
-                background: 'rgba(9, 14, 25, 0.92)',
-                border: '1px solid var(--border-strong)',
-                fontSize: 11.5,
+                bottom: 12,
+                left: 14,
+                padding: '4px 8px',
+                borderRadius: 3,
+                background: '#14161a',
+                border: '1px solid #323741',
+                fontSize: 11,
+                color: '#e6e8ec',
               }}
             >
               坐标=({hoverProbe.xMm.toFixed(1)}, {hoverProbe.yMm.toFixed(1)})mm | 板温={hoverProbe.tempC.toFixed(2)}°C | 压降={hoverProbe.dropMv.toFixed(2)}mV
             </div>
           )}
 
-          {/* Colorbar Legend */}
+          {/* Colorbar Legend HUD */}
           <div
             className="mono"
             style={{
               position: 'absolute',
-              bottom: 14,
-              right: 16,
-              padding: '6px 10px',
-              borderRadius: 6,
-              background: 'rgba(9, 14, 25, 0.92)',
-              border: '1px solid var(--border-subtle)',
-              fontSize: 11,
+              bottom: 12,
+              right: 14,
+              padding: '4px 9px',
+              borderRadius: 3,
+              background: '#14161a',
+              border: '1px solid #2e333d',
+              fontSize: 10.5,
+              color: '#d6dce6',
               display: 'flex',
               alignItems: 'center',
               gap: 8,
@@ -291,8 +292,8 @@ export default function PcbPhysicsView({
             <div
               style={{
                 width: 96,
-                height: 8,
-                borderRadius: 4,
+                height: 7,
+                borderRadius: 1,
                 background:
                   fieldMode === 'THERMAL'
                     ? 'linear-gradient(90deg, #12183a 0%, #8a237e 38%, #ee5b2b 72%, #fcf49c 100%)'
@@ -310,14 +311,14 @@ export default function PcbPhysicsView({
 
       {/* Right Physics Boundary Conditions & Hotspot / PDN Ranking */}
       <div className="es-scroll-pane">
-        <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 8 }}>边界条件与嘉立创铜厚设置</div>
-        <div className="es-param-card" style={{ marginBottom: 12 }}>
+        <div className="es-section-head">边界条件与嘉立创铜厚设置</div>
+        <div className="es-prop-group" style={{ marginBottom: 12 }}>
           <div className="es-param-row">
             <span>环境温度 Ta (°C)</span>
             <input
               type="number"
               className="es-input"
-              style={{ width: 78 }}
+              style={{ width: 84, textAlign: 'right' }}
               value={pcbEnv.ambientC}
               onChange={(e) => onPcbEnvChange({ ...pcbEnv, ambientC: Number(e.target.value) })}
             />
@@ -326,7 +327,7 @@ export default function PcbPhysicsView({
             <span>对流换热系数 h (W/m²K)</span>
             <select
               className="es-select"
-              style={{ width: 125, padding: '4px 6px', fontSize: 11.5 }}
+              style={{ width: 128, height: 24, padding: '0 6px', fontSize: 11 }}
               value={pcbEnv.convectionH}
               onChange={(e) => onPcbEnvChange({ ...pcbEnv, convectionH: Number(e.target.value) })}
             >
@@ -340,7 +341,7 @@ export default function PcbPhysicsView({
             <span>外层完成铜厚 (oz)</span>
             <select
               className="es-select"
-              style={{ width: 125, padding: '4px 6px', fontSize: 11.5 }}
+              style={{ width: 128, height: 24, padding: '0 6px', fontSize: 11 }}
               value={pcbEnv.copperOz}
               onChange={(e) => onPcbEnvChange({ ...pcbEnv, copperOz: Number(e.target.value) })}
             >
@@ -355,32 +356,30 @@ export default function PcbPhysicsView({
             disabled={simRunning}
             onClick={onReSolvePcb}
           >
-            <Play size={12} weight="fill" /> 重算热场与直流压降
+            <Play size={11} weight="fill" /> 重算热场与直流压降
           </button>
         </div>
 
-        <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 6 }}>
-          器件稳态结温排行 (耦合 SPICE 功耗)
-        </div>
+        <div className="es-section-head">器件稳态结温排行 (耦合 SPICE 功耗)</div>
         <table className="es-table" style={{ marginBottom: 14 }}>
           <thead>
             <tr>
               <th>位号</th>
-              <th>功耗</th>
-              <th>板温</th>
-              <th>结温 Tj</th>
+              <th className="num">功耗</th>
+              <th className="num">板温</th>
+              <th className="num">结温 Tj</th>
               <th>状态</th>
             </tr>
           </thead>
           <tbody>
-            {(thermal?.hotspots || []).slice(0, 8).map((h) => (
-              <tr key={h.des}>
-                <td className="mono" style={{ fontWeight: 700, color: '#93c5fd' }}>
+            {(thermal?.hotspots || []).slice(0, 8).map((h, idx) => (
+              <tr key={`${h.des}-${idx}`}>
+                <td className="mono" style={{ fontWeight: 700, color: '#e6e8ec' }}>
                   {h.des}
                 </td>
-                <td className="mono">{(h.powerW * 1000).toFixed(0)}mW</td>
-                <td className="mono">{h.tBoardC.toFixed(1)}°C</td>
-                <td className="mono" style={{ fontWeight: 700, color: h.status === 'CRITICAL' ? '#f87171' : '#e2e8f0' }}>
+                <td className="mono num">{(h.powerW * 1000).toFixed(0)}mW</td>
+                <td className="mono num">{h.tBoardC.toFixed(1)}°C</td>
+                <td className="mono num" style={{ fontWeight: 700, color: h.status === 'CRITICAL' ? '#f87171' : '#e6e8ec' }}>
                   {h.tJunctionC.toFixed(1)}°C
                 </td>
                 <td>
@@ -391,25 +390,23 @@ export default function PcbPhysicsView({
           </tbody>
         </table>
 
-        <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 6 }}>
-          关键走线直流压降与 IPC-2152 温升
-        </div>
+        <div className="es-section-head">关键走线直流压降与 IPC-2152 温升</div>
         <table className="es-table">
           <thead>
             <tr>
               <th>网络</th>
-              <th>线宽</th>
-              <th>压降</th>
-              <th>电流密度</th>
+              <th className="num">线宽</th>
+              <th className="num">压降</th>
+              <th className="num">电流密度</th>
             </tr>
           </thead>
           <tbody>
             {(pdn?.tracks || []).slice(0, 8).map((tr, i) => (
-              <tr key={i}>
-                <td className="mono" style={{ color: '#fcd34d' }}>{tr.net}</td>
-                <td className="mono">{tr.widthMm}mm</td>
-                <td className="mono">{tr.irDropMv}mV</td>
-                <td className="mono">{tr.currentDensityAMm2} A/mm²</td>
+              <tr key={`${tr.net}-${i}`}>
+                <td className="mono" style={{ color: '#e5c07b' }}>{tr.net}</td>
+                <td className="mono num">{tr.widthMm}mm</td>
+                <td className="mono num">{tr.irDropMv}mV</td>
+                <td className="mono num">{tr.currentDensityAMm2} A/mm²</td>
               </tr>
             ))}
           </tbody>

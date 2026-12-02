@@ -235,7 +235,7 @@ def solve_pcb_thermal_and_pdn(
     for idx_tr, tr in enumerate(tracks):
         pts = tr.get("pts", [])
         tw_mm = max(0.127, float(tr.get("w", 0.254)))
-        net_name = str(tr.get("net", f"NET_{idx_tr + 1}"))
+        net_name = str(tr.get("net") or f"L{tr.get('lyr', 1)}_TRK_{idx_tr + 1}")
         len_mm = 0.0
         for k_i in range(0, len(pts) - 3, 2):
             x0, y0, x1, y1 = float(pts[k_i]), float(pts[k_i + 1]), float(pts[k_i + 2]), float(pts[k_i + 3])

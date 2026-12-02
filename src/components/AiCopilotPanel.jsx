@@ -11,10 +11,10 @@ import {
 } from '@phosphor-icons/react';
 
 const QUICK_PROMPTS = [
-  '全面排雷当前电路与PCB热场隐患，并给出可一键应用的优化方案',
-  '优化输出电容或反馈参数，将电源纹波与瞬态过冲降低50%以上',
-  '针对嘉立创四层板工艺优化当前高速走线阻抗与眼图裕度',
-  '设计一个12V转3.3V低纹波LC滤波供电测试电路并立即仿真',
+  { label: '全板热电排雷', prompt: '全面排雷当前电路与PCB热场隐患，并给出可一键应用的优化方案' },
+  { label: '降低纹波 50%', prompt: '优化输出电容或反馈参数，将电源纹波与瞬态过冲降低50%以上' },
+  { label: '四层板阻抗优化', prompt: '针对嘉立创四层板工艺优化当前高速走线阻抗与眼图裕度' },
+  { label: '12V转3.3V滤波', prompt: '设计一个12V转3.3V低纹波LC滤波供电测试电路并立即仿真' },
 ];
 
 function parseAssistantSegments(content) {
@@ -37,7 +37,7 @@ function renderInlineMarkdown(line) {
   return parts.map((part, i) => {
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
-        <strong key={i} style={{ color: '#f8fafc', fontWeight: 700 }}>
+        <strong key={i} style={{ color: '#f3f4f6', fontWeight: 600 }}>
           {part.slice(2, -2)}
         </strong>
       );
@@ -48,12 +48,12 @@ function renderInlineMarkdown(line) {
           key={i}
           className="mono"
           style={{
-            background: 'rgba(15, 23, 42, 0.85)',
-            border: '1px solid rgba(56, 189, 248, 0.25)',
+            background: '#1e222a',
+            border: '1px solid #2f343f',
             padding: '0 4px',
-            borderRadius: 4,
-            fontSize: '0.9em',
-            color: '#7dd3fc',
+            borderRadius: 2,
+            fontSize: '0.92em',
+            color: '#cbd5e1',
           }}
         >
           {part.slice(1, -1)}
@@ -71,24 +71,24 @@ function RichMarkdown({ text }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
       {lines.map((raw, idx) => {
         const line = raw.trimEnd();
-        if (!line.trim()) return <div key={idx} style={{ height: 4 }} />;
+        if (!line.trim()) return <div key={idx} style={{ height: 3 }} />;
         if (line.startsWith('### ') || line.startsWith('## ')) {
           const clean = line.replace(/^#{2,3}\s+/, '');
           return (
-            <div key={idx} style={{ fontSize: 12.5, fontWeight: 700, color: '#93c5fd', marginTop: 4 }}>
+            <div key={idx} style={{ fontSize: 12, fontWeight: 700, color: '#e6e8ec', marginTop: 4 }}>
               {renderInlineMarkdown(clean)}
             </div>
           );
         }
         if (line.startsWith('- ') || line.startsWith('* ')) {
           return (
-            <div key={idx} style={{ paddingLeft: 10, display: 'flex', gap: 6 }}>
-              <span style={{ color: '#38bdf8' }}>-</span>
+            <div key={idx} style={{ paddingLeft: 8, display: 'flex', gap: 6, color: '#cbd5e1' }}>
+              <span style={{ color: '#697280' }}>-</span>
               <span>{renderInlineMarkdown(line.slice(2))}</span>
             </div>
           );
         }
-        return <div key={idx}>{renderInlineMarkdown(line)}</div>;
+        return <div key={idx} style={{ color: '#d6dce6' }}>{renderInlineMarkdown(line)}</div>;
       })}
     </div>
   );
@@ -106,8 +106,8 @@ export default function AiCopilotPanel({
     {
       role: 'assistant',
       content:
-        '你好！我是 **EasySim 智仿 AI 硬件仿真专家**，已连接 `claude.jlcops.com` 网关并实时同步原理图网表、SPICE 波形指标、PCB 二维稳态温度场及嘉立创层叠阻抗数据。\n\n点击上方 **极速排雷 (<150ms)** 可秒出经过物理引擎实测验证的修改方案；或直接提问让 AI 生成可一键闭环重算的调参方案。',
-      modelUsed: null,
+        '已连接 `claude.jlcops.com` 工程推理网关，并实时挂载当前原理图网表、SPICE 波形指标、二维 PCB 热场及嘉立创层叠阻抗参数。\n\n点击上方 **极速排雷** 可直接运行本地确定性物理优化预演（<150ms），或在下方输入具体电路约束生成经实测验证的 ECO 变更单。',
+      modelUsed: 'SYSTEM READY',
     },
   ]);
   const [input, setInput] = useState('');
@@ -203,7 +203,7 @@ export default function AiCopilotPanel({
     const userMsg = { role: 'user', content: q };
     const nextHistory = [...messages, userMsg];
     const targetMsgIdx = nextHistory.length;
-    setMessages([...nextHistory, { role: 'assistant', content: '', reasoning: '', modelUsed: '连接网关中...' }]);
+    setMessages([...nextHistory, { role: 'assistant', content: '', reasoning: '', modelUsed: 'CONNECTING' }]);
     setStreaming(true);
 
     let finalContent = '';
@@ -294,23 +294,23 @@ export default function AiCopilotPanel({
     <aside className="es-copilot">
       <div className="es-panel-header">
         <div className="es-panel-title">
-          <Robot size={16} color="#60a5fa" weight="fill" />
+          <Robot size={14} color="#9ba3b0" weight="bold" />
           <span>智仿 AI 副驾</span>
           <button
             type="button"
             className="es-btn es-btn-emerald"
-            style={{ padding: '2px 7px', fontSize: 10.5 }}
+            style={{ height: 22, padding: '0 7px', fontSize: 10.5 }}
             disabled={optBusy || streaming || !verifyPayload?.project}
             onClick={handleInstantOptimize}
             title="本地物理引擎直接生成经过验证的优化修改方案"
           >
-            <Lightning size={11} weight="fill" /> {optBusy ? '计算中...' : '极速排雷'}
+            <Lightning size={11} weight="fill" /> {optBusy ? '计算中' : '极速排雷'}
           </button>
         </div>
         <div className="es-toolbar-inline">
           <select
             className="es-select"
-            style={{ padding: '2px 5px', fontSize: 10.5, maxWidth: 122 }}
+            style={{ height: 22, padding: '0 5px', fontSize: 10.5, maxWidth: 112 }}
             value={selectedModel}
             onChange={(e) => onSelectModel(e.target.value)}
             title="选择 claude.jlcops.com 模型路由"
@@ -340,30 +340,31 @@ export default function AiCopilotPanel({
           const activeAction = m.verifiedAction || m.preverifiedAction || parsed.action;
           const vState = m.verifyState;
           const vStats = m.verifyStats;
+          const cardStateClass = vState === 'failed' ? 'fail' : vState === 'verifying' ? 'warn' : '';
 
           return (
             <div key={idx} className={`es-msg ${m.role}`}>
               {m.role === 'assistant' && m.modelUsed && (
-                <div className="mono" style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 5 }}>
-                  引擎路由: {m.modelUsed}
+                <div className="mono" style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>
+                  {m.modelUsed}
                 </div>
               )}
               {m.reasoning && !text && (
-                <div style={{ fontSize: 11.5, color: 'var(--text-muted)', fontStyle: 'italic', marginBottom: 6 }}>
-                  深度推演中: {m.reasoning.slice(-160)}
+                <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>
+                  推演中: {m.reasoning.slice(-140)}
                 </div>
               )}
               {text ? (
                 <RichMarkdown text={text} />
               ) : (
-                streaming && idx === messages.length - 1 && <span>正在分析物理场与电路拓扑...</span>
+                streaming && idx === messages.length - 1 && <span style={{ color: 'var(--text-muted)' }}>正在分析物理场与电路拓扑...</span>
               )}
 
               {activeAction && (
-                <div className="es-action-card">
+                <div className={`es-action-card ${cardStateClass}`}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                    <div style={{ fontSize: 12, fontWeight: 700, color: '#6ee7b7', display: 'flex', alignItems: 'center', gap: 5 }}>
-                      <Sparkle size={14} weight="fill" /> {activeAction.title || 'AI 推荐工程变更方案'}
+                    <div style={{ fontSize: 11.5, fontWeight: 700, color: '#e6e8ec', display: 'flex', alignItems: 'center', gap: 5 }}>
+                      <Sparkle size={13} color="#4ade80" weight="fill" /> {activeAction.title || 'ECO 工程变更方案'}
                     </div>
                     {vState === 'verifying' && <span className="es-badge WARN">预演校验中</span>}
                     {vState === 'verified' && <span className="es-badge PASS">物理已校验</span>}
@@ -372,18 +373,18 @@ export default function AiCopilotPanel({
                   </div>
 
                   {activeAction.summary && (
-                    <div style={{ fontSize: 11.5, color: '#cbd5e1', marginBottom: 6 }}>{activeAction.summary}</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 6 }}>{activeAction.summary}</div>
                   )}
 
                   {vStats && (
-                    <div className="mono" style={{ fontSize: 10.5, color: '#a7f3d0', marginBottom: 7 }}>
-                      <ShieldCheck size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
+                    <div className="mono" style={{ fontSize: 10.5, color: '#d6dce6', marginBottom: 6 }}>
+                      <ShieldCheck size={12} color="#4ade80" style={{ verticalAlign: '-2px', marginRight: 4 }} />
                       预演实测: {vStats.railName}={vStats.railVoltageV}V | 结温 {vStats.beforeMaxTjC}°C -&gt; {vStats.afterMaxTjC}°C | 阻抗 {vStats.afterZOhm}Ω
                     </div>
                   )}
 
                   {vState === 'failed' && m.verifyIssues?.length > 0 && (
-                    <div style={{ fontSize: 11, color: '#fca5a5', marginBottom: 7 }}>
+                    <div style={{ fontSize: 10.5, color: '#f87171', marginBottom: 6 }}>
                       <Warning size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
                       {m.verifyIssues.join('; ')}
                     </div>
@@ -400,11 +401,11 @@ export default function AiCopilotPanel({
                   >
                     {appliedIdx[idx] ? (
                       <>
-                        <CheckCircle size={14} weight="fill" /> 已应用并保留调参前波形对比
+                        <CheckCircle size={13} weight="fill" /> 已应用并保留调参前波形对比
                       </>
                     ) : (
                       <>
-                        <Lightning size={14} weight="fill" /> 一键写入参数并重跑多物理场联仿
+                        <Lightning size={13} weight="fill" /> 一键写入参数并重跑多物理场联仿
                       </>
                     )}
                   </button>
@@ -418,8 +419,8 @@ export default function AiCopilotPanel({
       <div className="es-chat-composer">
         <div className="es-prompt-grid">
           {QUICK_PROMPTS.map((qp, i) => (
-            <button key={i} type="button" className="es-prompt-pill" onClick={() => sendMessage(qp)} disabled={streaming}>
-              {qp.slice(0, 22)}...
+            <button key={i} type="button" className="es-prompt-pill" onClick={() => sendMessage(qp.prompt)} disabled={streaming} title={qp.prompt}>
+              {qp.label}
             </button>
           ))}
         </div>
@@ -427,8 +428,8 @@ export default function AiCopilotPanel({
           <input
             type="text"
             className="es-input"
-            style={{ flex: 1, fontFamily: 'var(--font-sans)' }}
-            placeholder="提问电路故障、纹波抑制、嘉立创阻抗或生成新网表..."
+            style={{ flex: 1, fontFamily: 'var(--font-sans)', height: 28 }}
+            placeholder="输入电路诊断、纹波抑制度、阻抗匹配或重构需求..."
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
@@ -441,10 +442,11 @@ export default function AiCopilotPanel({
           <button
             type="button"
             className="es-btn es-btn-primary"
+            style={{ height: 28 }}
             disabled={streaming || !input.trim()}
             onClick={() => sendMessage()}
           >
-            <PaperPlaneRight size={14} weight="fill" />
+            <PaperPlaneRight size={13} weight="fill" />
           </button>
         </div>
       </div>

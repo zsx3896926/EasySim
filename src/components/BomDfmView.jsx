@@ -55,10 +55,10 @@ export default function BomDfmView({ project, spiceOp, pcbPhysics, siResult, dfm
       <div className="es-panel" style={{ borderBottom: 'none', overflow: 'hidden' }}>
         <div className="es-panel-header">
           <div className="es-panel-title">
-            <ShieldCheck size={15} color="#38bdf8" weight="fill" />
+            <ShieldCheck size={14} color="#4ade80" weight="fill" />
             <span>立创商城 BOM 配单与器件电热降额总表 ({bom.length} 项)</span>
           </div>
-          <button type="button" className="es-chip" onClick={exportSignoffReport}>
+          <button type="button" className="es-btn" style={{ height: 22, padding: '0 8px', fontSize: 10.5 }} onClick={exportSignoffReport}>
             <DownloadSimple size={12} /> 导出签核报告 (.md)
           </button>
         </div>
@@ -72,8 +72,8 @@ export default function BomDfmView({ project, spiceOp, pcbPhysics, siResult, dfm
                 <th>完整型号 (MPN)</th>
                 <th>封装</th>
                 <th>立创商城 C号</th>
-                <th>仿真功耗</th>
-                <th>稳态结温</th>
+                <th className="num">仿真功耗</th>
+                <th className="num">稳态结温</th>
                 <th>降额状态</th>
               </tr>
             </thead>
@@ -85,7 +85,7 @@ export default function BomDfmView({ project, spiceOp, pcbPhysics, siResult, dfm
                 const st = hs?.status || 'PASS';
                 return (
                   <tr key={`${item.des}-${idx}`}>
-                    <td className="mono" style={{ fontWeight: 700, color: '#93c5fd' }}>
+                    <td className="mono" style={{ fontWeight: 700, color: '#e6e8ec' }}>
                       {item.des}
                     </td>
                     <td className="mono">{item.val}</td>
@@ -100,21 +100,21 @@ export default function BomDfmView({ project, spiceOp, pcbPhysics, siResult, dfm
                           target="_blank"
                           rel="noreferrer"
                           style={{
-                            color: '#38bdf8',
+                            color: '#60a5fa',
                             textDecoration: 'none',
                             display: 'inline-flex',
                             alignItems: 'center',
-                            gap: 4,
+                            gap: 3,
                           }}
                         >
-                          {item.lcsc} <ArrowSquareOut size={12} />
+                          {item.lcsc} <ArrowSquareOut size={11} />
                         </a>
                       ) : (
                         <span style={{ color: 'var(--text-muted)' }}>未绑定</span>
                       )}
                     </td>
-                    <td className="mono">{(pwr * 1000).toFixed(1)} mW</td>
-                    <td className="mono">{typeof tj === 'number' ? `${tj.toFixed(1)} °C` : '--'}</td>
+                    <td className="mono num">{(pwr * 1000).toFixed(1)} mW</td>
+                    <td className="mono num">{typeof tj === 'number' ? `${tj.toFixed(1)} °C` : '--'}</td>
                     <td>
                       <span className={`es-badge ${st}`}>{st}</span>
                     </td>
@@ -126,32 +126,47 @@ export default function BomDfmView({ project, spiceOp, pcbPhysics, siResult, dfm
         </div>
       </div>
 
-      {/* Right: JLC PCB / SMT / Multi-Physics Sign-Off Gate */}
+      {/* Right: Flat JLC Engineering Sign-Off Gate */}
       <div className="es-scroll-pane">
-        <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 10 }}>
-          嘉立创制造与仿真联合签核门禁 (DFM + ERC + Thermal)
+        <div className="es-section-head">
+          <span>嘉立创制造与仿真联合签核门禁 (DFM / ERC / Thermal)</span>
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-          {(dfmChecks || []).map((chk) => (
-            <div key={chk.id} className="es-param-card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                <span style={{ fontSize: 11, color: '#93c5fd', fontWeight: 600 }}>{chk.category}</span>
-                <span className={`es-badge ${chk.status}`}>{chk.status}</span>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {(dfmChecks || []).map((chk) => {
+            const stripe =
+              chk.status === 'PASS' ? '#22c55e' : chk.status === 'CRITICAL' || chk.status === 'FAIL' ? '#ef4444' : '#f59e0b';
+            return (
+              <div
+                key={chk.id}
+                style={{
+                  background: '#1a1d22',
+                  border: '1px solid var(--border-subtle)',
+                  borderLeft: `2px solid ${stripe}`,
+                  borderRadius: 3,
+                  padding: '7px 9px',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3 }}>
+                  <span className="mono" style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 600 }}>
+                    {chk.category}
+                  </span>
+                  <span className={`es-badge ${chk.status}`}>{chk.status}</span>
+                </div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 3 }}>
+                  {chk.status === 'PASS' ? (
+                    <CheckCircle size={13} color="#4ade80" weight="fill" style={{ verticalAlign: '-2px', marginRight: 5 }} />
+                  ) : (
+                    <Warning size={13} color={stripe} weight="fill" style={{ verticalAlign: '-2px', marginRight: 5 }} />
+                  )}
+                  {chk.title}
+                </div>
+                <div className="mono" style={{ fontSize: 10.5, color: '#e5c07b', marginBottom: 3 }}>
+                  实测指标: {chk.measured}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.45 }}>{chk.detail}</div>
               </div>
-              <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text-primary)', marginBottom: 4 }}>
-                {chk.status === 'PASS' ? (
-                  <CheckCircle size={14} color="#34d399" weight="fill" style={{ verticalAlign: '-2px', marginRight: 5 }} />
-                ) : (
-                  <Warning size={14} color="#f59e0b" weight="fill" style={{ verticalAlign: '-2px', marginRight: 5 }} />
-                )}
-                {chk.title}
-              </div>
-              <div className="mono" style={{ fontSize: 11.5, color: '#fde68a', marginBottom: 4 }}>
-                实测指标: {chk.measured}
-              </div>
-              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>{chk.detail}</div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     </div>
