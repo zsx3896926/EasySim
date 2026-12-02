@@ -238,8 +238,8 @@ export default function ProjectTree({
       </div>
 
       <div className="es-tree-footer">
-        <button type="button" className="es-tbtn" style={{ width: '100%', justifyContent: 'center' }} onClick={onOpenImport}>
-          <Plus size={12} /> 导入嘉立创工程...
+        <button type="button" className="es-btn" style={{ width: '100%', justifyContent: 'center' }} onClick={onOpenImport}>
+          <Plus size={13} /> 导入嘉立创工程
         </button>
       </div>
     </aside>

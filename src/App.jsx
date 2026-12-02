@@ -2343,8 +2343,8 @@ export default function App() {
       <div
         className="es-workspace-3pane"
         style={{
-          '--left-w': showTree ? '204px' : '0px',
-          '--right-w': showInspector ? '296px' : '0px',
+          '--left-w': showTree ? '224px' : '0px',
+          '--right-w': showInspector ? '320px' : '0px',
         }}
       >
         {showTree ? (
