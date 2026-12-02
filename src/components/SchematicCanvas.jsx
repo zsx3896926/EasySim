@@ -1,5 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowCounterClockwise, Play } from '@phosphor-icons/react';
+import {
+  ArrowCounterClockwise,
+  ArrowsOutSimple,
+  CaretDown,
+  CaretLeft,
+  CaretRight,
+  MagnifyingGlassMinus,
+  MagnifyingGlassPlus,
+  Play,
+} from '@phosphor-icons/react';
 
 const CHANNEL_COLORS = ['var(--ch1)', 'var(--ch2)', 'var(--ch3)', 'var(--ch4)'];
 
@@ -46,6 +55,8 @@ export default function SchematicCanvas({
   const [wireStart, setWireStart] = useState(null); // { partDes, pinNum, pinName, x, y, net }
   const [wireCursor, setWireCursor] = useState(null); // { x, y }
   const [hoveredWireIdx, setHoveredWireIdx] = useState(null);
+  const [sheetMenuOpen, setSheetMenuOpen] = useState(false);
+  const sheetMenuRef = useRef(null);
   const svgRef = useRef(null);
   const dragRef = useRef(null);
   const boxDragRef = useRef(null);
@@ -58,11 +69,26 @@ export default function SchematicCanvas({
         setWireCursor(null);
         draggingPartRef.current = null;
         setDraggingPart(null);
+        setSheetMenuOpen(false);
+      }
+    };
+    const onOutside = (e) => {
+      if (sheetMenuRef.current && !sheetMenuRef.current.contains(e.target)) {
+        setSheetMenuOpen(false);
       }
     };
     window.addEventListener('keydown', onEsc);
-    return () => window.removeEventListener('keydown', onEsc);
+    window.addEventListener('mousedown', onOutside);
+    return () => {
+      window.removeEventListener('keydown', onEsc);
+      window.removeEventListener('mousedown', onOutside);
+    };
   }, []);
+
+  useEffect(() => {
+    setPan({ x: 0, y: 0 });
+    setSheetMenuOpen(false);
+  }, [sheetIdx, project?.id]);
 
   const sheets = project?.sheets || [];
   const activeSheet = sheets[sheetIdx] || sheets[0] || null;
@@ -234,14 +260,52 @@ export default function SchematicCanvas({
     setMarquee(null);
   };
 
-  const vb = activeSheet?.viewBox || [0, 50, 650, 280];
-  const padF = 16;
-  const fX = vb[0] - padF;
-  const fY = vb[1] - padF;
-  const fW = vb[2] + padF * 2;
-  const fH = vb[3] + padF * 2;
-  const tbW = Math.min(188, fW * 0.34);
-  const tbH = 18;
+  const vb = useMemo(() => {
+    const fallback = activeSheet?.viewBox || [0, 50, 650, 280];
+    if (!activeSheet) return fallback;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const pt of activeSheet.parts || []) {
+      const px = Number(pt?.x);
+      const py = Number(pt?.y);
+      const pw = Number(pt?.w || 0);
+      const ph = Number(pt?.h || 0);
+      if (Number.isFinite(px) && Number.isFinite(py)) {
+        minX = Math.min(minX, px - 14);
+        minY = Math.min(minY, py - 20);
+        maxX = Math.max(maxX, px + pw + 14);
+        maxY = Math.max(maxY, py + ph + 20);
+      }
+    }
+    for (const w of activeSheet.wires || []) {
+      const x1 = Number(w?.x1);
+      const y1 = Number(w?.y1);
+      const x2 = Number(w?.x2);
+      const y2 = Number(w?.y2);
+      if (Number.isFinite(x1) && Number.isFinite(y1) && Number.isFinite(x2) && Number.isFinite(y2)) {
+        minX = Math.min(minX, x1, x2);
+        minY = Math.min(minY, y1, y2);
+        maxX = Math.max(maxX, x1, x2);
+        maxY = Math.max(maxY, y1, y2);
+      }
+    }
+    if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) return fallback;
+    const rawW = maxX - minX;
+    const rawH = maxY - minY;
+    const padX = Math.max(22, rawW * 0.05);
+    const padY = Math.max(22, rawH * 0.08);
+    const w = Math.max(280, rawW + padX * 2);
+    const h = Math.max(160, rawH + padY * 2);
+    const cx = (minX + maxX) * 0.5;
+    const cy = (minY + maxY) * 0.5;
+    return [cx - w * 0.5, cy - h * 0.5, w, h];
+  }, [activeSheet]);
+  const fX = vb[0];
+  const fY = vb[1];
+  const fW = vb[2];
+  const fH = vb[3];
 
   if (mode === 'netlist') {
     return (
@@ -294,25 +358,90 @@ export default function SchematicCanvas({
               if (!movedRef.current && !boxSelectMode && onSelectPart) onSelectPart(null);
             }}
           >
+            {/* Top-Left Floating Glass Sheet Switcher */}
+            {sheets.length > 1 && (
+              <div
+                ref={sheetMenuRef}
+                onClick={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                style={{ position: 'absolute', top: 12, left: 14, zIndex: 18 }}
+              >
+                <div className="es-sheet-pill">
+                  <button
+                    type="button"
+                    className="es-hud-btn"
+                    style={{ width: 24, padding: 0 }}
+                    disabled={sheetIdx <= 0}
+                    onClick={() => onSheetIdxChange && onSheetIdxChange(Math.max(0, sheetIdx - 1))}
+                    title="上一页原理图"
+                    aria-label="上一页"
+                  >
+                    <CaretLeft size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    className="es-hud-btn"
+                    style={{ maxWidth: 240, overflow: 'hidden' }}
+                    onClick={() => setSheetMenuOpen((v) => !v)}
+                    title="切换原理图分页"
+                  >
+                    <span className="mono" style={{ color: 'var(--accent)', fontWeight: 600 }}>
+                      P{sheetIdx + 1}/{sheets.length}
+                    </span>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-primary)' }}>
+                      {activeSheet.title || `Sheet ${sheetIdx + 1}`}
+                    </span>
+                    <CaretDown size={11} style={{ flexShrink: 0 }} />
+                  </button>
+                  <button
+                    type="button"
+                    className="es-hud-btn"
+                    style={{ width: 24, padding: 0 }}
+                    disabled={sheetIdx >= sheets.length - 1}
+                    onClick={() => onSheetIdxChange && onSheetIdxChange(Math.min(sheets.length - 1, sheetIdx + 1))}
+                    title="下一页原理图"
+                    aria-label="下一页"
+                  >
+                    <CaretRight size={12} />
+                  </button>
+                </div>
+
+                {sheetMenuOpen && (
+                  <div className="es-pop-menu" style={{ minWidth: 250, maxHeight: 280, overflowY: 'auto' }}>
+                    {sheets.map((s, idx) => (
+                      <button
+                        key={`sheet-${s.sheetIndex ?? idx}-${idx}`}
+                        type="button"
+                        className={`es-pop-item ${idx === sheetIdx ? 'active' : ''}`}
+                        onClick={() => {
+                          if (onSheetIdxChange) onSheetIdxChange(idx);
+                          setSheetMenuOpen(false);
+                        }}
+                      >
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          P{s.sheetIndex ?? idx + 1}: {s.title}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Floating Box-Select Subcircuit Bar */}
             {(boxSelectMode || boxSelectedDes.length > 0 || subcircuitActive) && (
               <div
                 onClick={(e) => e.stopPropagation()}
                 onMouseDown={(e) => e.stopPropagation()}
+                className="es-hud-pill"
                 style={{
                   position: 'absolute',
-                  top: 8,
-                  left: 10,
-                  zIndex: 10,
-                  background: 'var(--bg-surface)',
-                  border: '1px solid var(--border-strong)',
-                  borderRadius: 4,
-                  padding: '4px 8px',
-                  display: 'flex',
-                  alignItems: 'center',
+                  top: sheets.length > 1 ? 52 : 12,
+                  left: 14,
+                  zIndex: 16,
                   gap: 8,
-                  fontSize: 11,
-                  boxShadow: '0 4px 12px rgba(0,0,0,0.08)',
+                  padding: '4px 12px',
+                  fontSize: 11.5,
                 }}
               >
                 {subcircuitActive && (
@@ -373,25 +502,8 @@ export default function SchematicCanvas({
                 cursor: boxSelectMode ? 'crosshair' : dragRef.current ? 'grabbing' : 'default',
               }}
             >
-              {/* CAD Engineering Drawing Sheet Border & Coordinate Grid */}
-              <rect x={fX + 2} y={fY + 2} width={fW - 4} height={fH - 4} fill="none" stroke="var(--sch-frame)" strokeWidth="0.8" />
-              <rect x={fX + 9} y={fY + 9} width={fW - 18} height={fH - 18} fill="none" stroke="var(--sch-frame)" strokeWidth="0.5" />
-              {[1, 2, 3, 4].map((col, idx) => {
-                const cxPos = fX + 9 + ((idx + 0.5) / 4) * (fW - 18);
-                return (
-                  <text key={`hc-${col}`} x={cxPos} y={fY + 7.5} textAnchor="middle" fill="var(--sch-frame-text)" fontSize="5.5" fontFamily="Consolas">
-                    {col}
-                  </text>
-                );
-              })}
-              {['A', 'B'].map((rowLbl, idx) => {
-                const cyPos = fY + 9 + ((idx + 0.5) / 2) * (fH - 18);
-                return (
-                  <text key={`vr-${rowLbl}`} x={fX + 5.5} y={cyPos} textAnchor="middle" fill="var(--sch-frame-text)" fontSize="5.5" fontFamily="Consolas">
-                    {rowLbl}
-                  </text>
-                );
-              })}
+              {/* Clean Subtle Drawing Sheet Boundary */}
+              <rect x={fX + 4} y={fY + 4} width={fW - 8} height={fH - 8} fill="none" stroke="var(--sch-frame)" strokeOpacity="0.45" strokeWidth="0.7" rx="4" />
 
               {(activeSheet.zones || []).map((z, idx) => (
                 <rect
@@ -748,19 +860,12 @@ export default function SchematicCanvas({
                   y={Math.min(marquee.y0, marquee.y1)}
                   width={Math.abs(marquee.x1 - marquee.x0)}
                   height={Math.abs(marquee.y1 - marquee.y0)}
-                  fill="rgba(29, 78, 216, 0.12)"
+                  fill="rgba(76, 139, 245, 0.14)"
                   stroke="var(--accent)"
                   strokeWidth="1.2"
                   strokeDasharray="4 2"
                 />
               )}
-
-              <g transform={`translate(${fX + fW - 9 - tbW}, ${fY + fH - 9 - tbH})`}>
-                <rect x="0" y="0" width={tbW} height={tbH} fill="var(--sch-op-bg)" stroke="var(--sch-frame)" strokeWidth="0.7" />
-                <text x="6" y="11" fill="var(--sch-frame-text)" fontSize="6.5" fontFamily="Consolas">
-                  {`EasySim | ${(project?.name || 'Sheet').slice(0, 20)} | P${activeSheet.sheetIndex || 1}/${sheets.length}`}
-                </text>
-              </g>
             </svg>
           </div>
 
@@ -829,108 +934,144 @@ export default function SchematicCanvas({
             </div>
           )}
 
-          {(onAddComponent || onDeleteComponent || onMoveSchematicPart || onConnectPins) && (
-            <div
-              onClick={(e) => e.stopPropagation()}
-              onMouseDown={(e) => e.stopPropagation()}
-              style={{
-                position: 'absolute',
-                bottom: sheets.length > 1 ? 34 : 10,
-                left: 10,
-                zIndex: 10,
-                background: 'var(--bg-surface)',
-                border: '1px solid var(--border-strong)',
-                borderRadius: 4,
-                padding: '3px 6px',
-                display: 'flex',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: 5,
-                fontSize: 10.5,
-                boxShadow: '0 4px 10px rgba(0,0,0,0.08)',
-                maxWidth: 'calc(100% - 24px)',
-              }}
-            >
-              {[
-                { id: 'SELECT', label: '选择', title: '点选器件 / 放置电压电流探针' },
-                { id: 'MOVE', label: '移动', title: '按住器件直接拖拽挪位，相连导线同步联动' },
-                { id: 'WIRE', label: '连线', title: '依次点击引脚 A 与引脚 B 进行正交连线并同步网表' },
-                { id: 'DEL_WIRE', label: '删线', title: '点击任意导线删除一段连接' },
-              ].map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  className={`es-chip ${schTool === m.id ? 'active' : ''}`}
-                  title={m.title}
-                  onClick={() => {
-                    setSchTool(m.id);
-                    setWireStart(null);
-                    setWireCursor(null);
-                    setHoveredWireIdx(null);
-                  }}
-                >
-                  {m.label}
-                </button>
-              ))}
-              <span style={{ color: 'var(--border-strong)' }}>|</span>
-              {onAddComponent && (
-                <>
-                  <button type="button" className="es-chip" onClick={() => onAddComponent('R')} title="向主输出轨自由并联新电阻并自动重绘网表与原理图">
-                    + R
+          {/* Bottom-Center Floating Glass Canvas HUD */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            className="es-hud-pill"
+            style={{
+              position: 'absolute',
+              bottom: 16,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 15,
+            }}
+          >
+            {(onAddComponent || onDeleteComponent || onMoveSchematicPart || onConnectPins) && (
+              <>
+                {[
+                  { id: 'SELECT', label: '选择', title: '点选器件 / 放置电压电流探针' },
+                  { id: 'MOVE', label: '移动', title: '按住器件直接拖拽挪位，相连导线同步联动' },
+                  { id: 'WIRE', label: '连线', title: '依次点击引脚 A 与引脚 B 进行正交连线并同步网表' },
+                  { id: 'DEL_WIRE', label: '删线', title: '点击任意导线删除一段连接' },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={`es-hud-btn ${schTool === m.id ? 'active' : ''}`}
+                    title={m.title}
+                    onClick={() => {
+                      setSchTool(m.id);
+                      setWireStart(null);
+                      setWireCursor(null);
+                      setHoveredWireIdx(null);
+                    }}
+                  >
+                    {m.label}
                   </button>
-                  <button type="button" className="es-chip" onClick={() => onAddComponent('C')} title="向主输出轨自由并联新去耦电容">
-                    + C
-                  </button>
-                  <button type="button" className="es-chip" onClick={() => onAddComponent('TVS')} title="在输入端自由并联 8kV TVS 钳位器件">
-                    + TVS
-                  </button>
-                </>
-              )}
-              {onDeleteComponent && selectedPartDes && !/^V/i.test(selectedPartDes) && (
-                <>
-                  {onRotateSchematicPart && (
+                ))}
+                {onAddComponent && (
+                  <>
+                    <span className="es-hud-sep" />
+                    <button type="button" className="es-hud-btn" onClick={() => onAddComponent('R')} title="向主输出轨自由并联新电阻并自动重绘网表与原理图">
+                      + R
+                    </button>
+                    <button type="button" className="es-hud-btn" onClick={() => onAddComponent('C')} title="向主输出轨自由并联新去耦电容">
+                      + C
+                    </button>
+                    <button type="button" className="es-hud-btn" onClick={() => onAddComponent('TVS')} title="在输入端自由并联 8kV TVS 钳位器件">
+                      + TVS
+                    </button>
+                  </>
+                )}
+                {onDeleteComponent && selectedPartDes && !/^V/i.test(selectedPartDes) && (
+                  <>
+                    <span className="es-hud-sep" />
+                    {onRotateSchematicPart && (
+                      <button
+                        type="button"
+                        className="es-hud-btn"
+                        onClick={() => onRotateSchematicPart(selectedPartDes)}
+                        title="顺时针旋转当前选中器件 90 度"
+                      >
+                        旋转 90°
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="es-chip"
-                      onClick={() => onRotateSchematicPart(selectedPartDes)}
-                      title="顺时针旋转当前选中器件 90 度"
+                      className="es-hud-btn danger"
+                      onClick={() => onDeleteComponent(selectedPartDes)}
+                      title="从网表与 BOM 中移除当前选中的器件"
                     >
-                      旋转 90°
+                      删除 {selectedPartDes}
                     </button>
-                  )}
+                  </>
+                )}
+                <span className="es-hud-sep" />
+              </>
+            )}
+
+            {onZoomChange && (
+              <>
+                <button
+                  type="button"
+                  className="es-hud-btn"
+                  style={{ width: 24, padding: 0 }}
+                  onClick={() => onZoomChange(Math.max(0.45, Number((zoom / 1.2).toFixed(3))))}
+                  title="缩小画布"
+                  aria-label="缩小画布"
+                >
+                  <MagnifyingGlassMinus size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="es-hud-btn mono"
+                  style={{ fontSize: 11, padding: '0 6px' }}
+                  onClick={() => {
+                    onZoomChange(1.0);
+                    setPan({ x: 0, y: 0 });
+                  }}
+                  title="点击复位视角至 100%"
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  className="es-hud-btn"
+                  style={{ width: 24, padding: 0 }}
+                  onClick={() => onZoomChange(Math.min(3.5, Number((zoom * 1.2).toFixed(3))))}
+                  title="放大画布"
+                  aria-label="放大画布"
+                >
+                  <MagnifyingGlassPlus size={13} />
+                </button>
+                {(zoom !== 1 || pan.x !== 0 || pan.y !== 0) && (
                   <button
                     type="button"
-                    className="es-chip"
-                    style={{ color: 'var(--crit)', borderColor: 'var(--crit-border)' }}
-                    onClick={() => onDeleteComponent(selectedPartDes)}
-                    title="从网表与 BOM 中移除当前选中的器件"
+                    className="es-hud-btn"
+                    style={{ width: 24, padding: 0 }}
+                    onClick={() => {
+                      onZoomChange(1.0);
+                      setPan({ x: 0, y: 0 });
+                    }}
+                    title="适应画布"
+                    aria-label="适应画布"
                   >
-                    删除 {selectedPartDes}
+                    <ArrowsOutSimple size={12} />
                   </button>
-                </>
-              )}
-              {schTool === 'WIRE' && wireStart && (
-                <span className="mono" style={{ color: 'var(--accent)', fontSize: 10 }}>
-                  起点 {wireStart.partDes}.{wireStart.pinName} -&gt; 请点击目标引脚 (Esc 取消)
-                </span>
-              )}
-            </div>
-          )}
+                )}
+              </>
+            )}
 
-          {sheets.length > 1 && (
-            <div className="es-sheet-tabs">
-              {sheets.map((s, idx) => (
-                <button
-                  key={`sheet-${s.sheetIndex ?? idx}-${idx}`}
-                  type="button"
-                  className={`es-sheet-tab ${idx === sheetIdx ? 'active' : ''}`}
-                  onClick={() => onSheetIdxChange && onSheetIdxChange(idx)}
-                >
-                  P{s.sheetIndex}: {s.title}
-                </button>
-              ))}
-            </div>
-          )}
+            {schTool === 'WIRE' && wireStart && (
+              <>
+                <span className="es-hud-sep" />
+                <span className="mono" style={{ color: 'var(--accent)', fontSize: 10.5, paddingRight: 4 }}>
+                  起点 {wireStart.partDes}.{wireStart.pinName} (Esc 取消)
+                </span>
+              </>
+            )}
+          </div>
         </div>
       ) : (
         <div

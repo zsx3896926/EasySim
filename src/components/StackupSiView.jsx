@@ -62,9 +62,9 @@ export default function StackupSiView({
   };
 
   const canvasPane = (
-    <div style={{ flex: 1, display: 'grid', gridTemplateRows: '1fr 1fr', minHeight: 0 }}>
-      <div className="es-panel" style={{ borderBottom: '1px solid var(--border)' }}>
-        <div className="es-panel-header" style={{ height: 'auto', minHeight: 34, padding: '4px 10px', flexWrap: 'wrap', gap: 6 }}>
+    <div className="es-gallery-wrap" style={{ display: 'grid', gridTemplateRows: '1fr 1fr', gap: 14 }}>
+      <div className="es-gallery-card">
+        <div className="es-panel-header" style={{ height: 'auto', minHeight: 38, padding: '6px 14px', flexWrap: 'wrap', gap: 8 }}>
           <div className="es-panel-title" style={{ flexWrap: 'wrap', overflow: 'visible', whiteSpace: 'normal', gap: 6 }}>
             <Stack size={13} color="var(--accent)" />
             <span>
@@ -150,8 +150,8 @@ export default function StackupSiView({
         </div>
       </div>
 
-      <div className="es-panel">
-        <div className="es-panel-header">
+      <div className="es-gallery-card">
+        <div className="es-panel-header" style={{ height: 40, minHeight: 40, padding: '0 16px' }}>
           <div className="es-panel-title">
             <Eye size={13} color="var(--pass)" />
             <span>PRBS-7 高速接收端眼图 ({siConfig.dataRateMbps} Mbps)</span>

@@ -252,127 +252,80 @@ export default function PcbPhysicsView({
     : null;
 
   const canvasPane = (
-    <div className="es-panel" style={{ flex: 1, minHeight: 0 }}>
-      <div className="es-panel-header" style={{ height: 'auto', minHeight: 32, padding: '4px 10px', flexWrap: 'wrap', gap: 6 }}>
-        <div className="es-panel-title">
-          <Fire size={13} color="var(--crit)" weight="fill" style={{ flexShrink: 0 }} />
-          <span>PCB 物理场 ({wMm} x {hMm} mm, {pcb.layerCount || 2}L)</span>
-          {useCanvasTracks && (
-            <span className="es-badge PASS" style={{ marginLeft: 4 }}>
-              Canvas 加速 ({(pcb.footprints || []).length} 器件 / {(pcb.tracks || []).length} 走线)
-            </span>
-          )}
-          {selectedFp && (
-            <span className="es-badge PASS" style={{ marginLeft: 4 }}>
-              已锁定 {selectedFp.des} ({selectedFp.x}mm, {selectedFp.y}mm)
-            </span>
-          )}
+    <div className="es-gallery-wrap">
+      <div className="es-gallery-card">
+        <div className="es-panel-header" style={{ height: 42, minHeight: 42, padding: '0 16px', gap: 10 }}>
+          <div className="es-panel-title">
+            <Fire size={14} color="var(--crit)" weight="fill" style={{ flexShrink: 0 }} />
+            <span>PCB 物理场 ({wMm} x {hMm} mm, {pcb.layerCount || 2}L)</span>
+            {selectedFp && (
+              <span className="es-badge PASS" style={{ marginLeft: 4 }}>
+                已锁定 {selectedFp.des} ({selectedFp.x}mm, {selectedFp.y}mm)
+              </span>
+            )}
+          </div>
+          <div className="es-toolbar-inline" style={{ gap: 4 }}>
+            <button
+              type="button"
+              className={`es-chip ${fieldMode === 'THERMAL' ? 'active' : ''}`}
+              onClick={() => setFieldMode('THERMAL')}
+            >
+              <Fire size={12} /> 温度场
+            </button>
+            <button
+              type="button"
+              className={`es-chip ${fieldMode === 'PDN' ? 'active' : ''}`}
+              onClick={() => setFieldMode('PDN')}
+            >
+              <Lightning size={12} /> 压降
+            </button>
+            <button
+              type="button"
+              className={`es-chip ${fieldMode === 'PDN_Z' ? 'active' : ''}`}
+              onClick={() => setFieldMode('PDN_Z')}
+            >
+              <Stack size={12} /> PDN Z(f)
+            </button>
+            <button
+              type="button"
+              className={`es-chip ${fieldMode === 'TRAN_TH' ? 'active' : ''}`}
+              onClick={() => {
+                setFieldMode('TRAN_TH');
+                if (!transientThermal && onRunTransientThermal) onRunTransientThermal(1.0);
+              }}
+              title="2.5D 瞬态热扩散 ODE T(t) 升温与脉冲过载曲线"
+            >
+              <Fire size={12} /> 瞬态 T(t)
+            </button>
+            <button
+              type="button"
+              className={`es-chip ${fieldMode === 'CAVITY' ? 'active' : ''}`}
+              onClick={() => {
+                setFieldMode('CAVITY');
+                if (onRunPdnCavity) onRunPdnCavity();
+              }}
+              title="2D 电源地平面亥姆霍兹腔体谐振驻波热图与 3D 过孔反焊盘寄生求解"
+            >
+              <Stack size={12} /> 平面谐振
+            </button>
+          </div>
         </div>
-        <div className="es-toolbar-inline" style={{ flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className={`es-chip ${fieldMode === 'THERMAL' ? 'active' : ''}`}
-            onClick={() => setFieldMode('THERMAL')}
-          >
-            <Fire size={12} /> 温度场
-          </button>
-          <button
-            type="button"
-            className={`es-chip ${fieldMode === 'PDN' ? 'active' : ''}`}
-            onClick={() => setFieldMode('PDN')}
-          >
-            <Lightning size={12} /> 压降
-          </button>
-          <button
-            type="button"
-            className={`es-chip ${fieldMode === 'PDN_Z' ? 'active' : ''}`}
-            onClick={() => setFieldMode('PDN_Z')}
-          >
-            <Stack size={12} /> PDN Z(f)
-          </button>
-          <button
-            type="button"
-            className={`es-chip ${fieldMode === 'TRAN_TH' ? 'active' : ''}`}
-            onClick={() => {
-              setFieldMode('TRAN_TH');
-              if (!transientThermal && onRunTransientThermal) onRunTransientThermal(1.0);
-            }}
-            title="2.5D 瞬态热扩散 ODE T(t) 升温与脉冲过载曲线"
-          >
-            <Fire size={12} /> 瞬态 T(t)
-          </button>
-          <button
-            type="button"
-            className={`es-chip ${fieldMode === 'CAVITY' ? 'active' : ''}`}
-            onClick={() => {
-              setFieldMode('CAVITY');
-              if (onRunPdnCavity) onRunPdnCavity();
-            }}
-            title="2D 电源地平面亥姆霍兹腔体谐振驻波热图与 3D 过孔反焊盘寄生求解"
-          >
-            <Stack size={12} /> 平面谐振 2D
-          </button>
-          {fieldMode !== 'PDN_Z' && fieldMode !== 'TRAN_TH' && fieldMode !== 'CAVITY' && (
-            <>
-              <button
-                type="button"
-                className={`es-chip ${editTool === 'PROBE' ? 'active' : ''}`}
-                onClick={() => setEditTool('PROBE')}
-                title="点击或悬停测温测压"
-              >
-                探针
-              </button>
-              <button
-                type="button"
-                className={`es-chip ${editTool === 'DRAG' ? 'active' : ''}`}
-                onClick={() => setEditTool('DRAG')}
-                title="直接按住芯片拖拽改变布局并重算热场"
-              >
-                拖拽芯片
-              </button>
-              <button
-                type="button"
-                className={`es-chip ${editTool === 'VIA' ? 'active' : ''}`}
-                onClick={() => setEditTool('VIA')}
-                title="在板面任意坐标点放热过孔并即时重算结温"
-              >
-                点放过孔
-              </button>
-              <button
-                type="button"
-                className={`es-chip ${editTool === 'POUR' ? 'active' : ''}`}
-                onClick={() => setEditTool('POUR')}
-                title="拖拽框画局部实心铜皮区域并重算板级热扩散"
-              >
-                画铺铜
-              </button>
-              <button
-                type="button"
-                className={`es-chip ${showTracks ? 'active' : ''}`}
-                onClick={() => setShowTracks((v) => !v)}
-              >
-                铜皮
-              </button>
-            </>
-          )}
-        </div>
-      </div>
 
-      <div
-        style={{
-          flex: 1,
-          position: 'relative',
-          overflow: 'hidden',
-          backgroundColor: fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH' || fieldMode === 'CAVITY' ? 'var(--scope-bg)' : '#101318',
-          backgroundImage: fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH' || fieldMode === 'CAVITY' ? 'none' : 'radial-gradient(#232934 1px, transparent 1px)',
-          backgroundSize: '16px 16px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH' || fieldMode === 'CAVITY' ? 12 : 24,
-          userSelect: 'none',
-        }}
-      >
+        <div
+          style={{
+            flex: 1,
+            position: 'relative',
+            overflow: 'hidden',
+            backgroundColor: fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH' || fieldMode === 'CAVITY' ? 'var(--scope-bg)' : '#101318',
+            backgroundImage: fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH' || fieldMode === 'CAVITY' ? 'none' : 'radial-gradient(#232934 1px, transparent 1px)',
+            backgroundSize: '16px 16px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH' || fieldMode === 'CAVITY' ? 14 : '24px 24px 56px',
+            userSelect: 'none',
+          }}
+        >
         {fieldMode === 'PDN_Z' ? (
           <PdnImpedancePlot pdnZ={pcbPhysics?.pdnImpedance} />
         ) : fieldMode === 'TRAN_TH' ? (
@@ -541,30 +494,73 @@ export default function PcbPhysicsView({
             className="mono"
             style={{
               position: 'absolute',
-              bottom: 12,
+              top: 12,
               left: 14,
-              padding: '4px 8px',
-              borderRadius: 3,
-              background: 'rgba(16, 20, 27, 0.94)',
-              border: '1px solid #2e3542',
+              padding: '5px 10px',
+              borderRadius: 999,
+              background: 'rgba(16, 20, 27, 0.88)',
+              backdropFilter: 'blur(10px)',
+              border: '1px solid rgba(255,255,255,0.12)',
               fontSize: 11,
-              color: '#e5e7eb',
+              color: '#f1f5f9',
             }}
           >
-            坐标=({hoverProbe.xMm.toFixed(1)}, {hoverProbe.yMm.toFixed(1)})mm | 板温={hoverProbe.tempC.toFixed(2)}°C | 压降={hoverProbe.dropMv.toFixed(2)}mV
+            ({hoverProbe.xMm.toFixed(1)}, {hoverProbe.yMm.toFixed(1)})mm   板温 {hoverProbe.tempC.toFixed(2)}°C   压降 {hoverProbe.dropMv.toFixed(2)}mV
           </div>
         )}
+
+        {/* Floating Bottom-Center Canvas Edit HUD */}
+        <div
+          className="es-hud-pill"
+          style={{
+            position: 'absolute',
+            bottom: 12,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 12,
+            background: 'rgba(20, 24, 33, 0.88)',
+            borderColor: 'rgba(255,255,255,0.12)',
+          }}
+        >
+          {[
+            { id: 'PROBE', label: '探针', title: '点击或悬停测温测压' },
+            { id: 'DRAG', label: '拖拽芯片', title: '直接按住芯片拖拽改变布局并重算热场' },
+            { id: 'VIA', label: '点放过孔', title: '在板面任意坐标点放热过孔并即时重算结温' },
+            { id: 'POUR', label: '画铺铜', title: '拖拽框画局部实心铜皮区域并重算板级热扩散' },
+          ].map((tool) => (
+            <button
+              key={tool.id}
+              type="button"
+              className={`es-hud-btn ${editTool === tool.id ? 'active' : ''}`}
+              style={{ color: editTool === tool.id ? '#60a5fa' : '#cbd5e1' }}
+              onClick={() => setEditTool(tool.id)}
+              title={tool.title}
+            >
+              {tool.label}
+            </button>
+          ))}
+          <span className="es-hud-sep" />
+          <button
+            type="button"
+            className={`es-hud-btn ${showTracks ? 'active' : ''}`}
+            style={{ color: showTracks ? '#60a5fa' : '#cbd5e1' }}
+            onClick={() => setShowTracks((v) => !v)}
+          >
+            铜皮图层
+          </button>
+        </div>
 
         <div
           className="mono"
           style={{
             position: 'absolute',
-            bottom: 12,
+            bottom: 14,
             right: 14,
-            padding: '4px 9px',
-            borderRadius: 3,
-            background: 'rgba(16, 20, 27, 0.94)',
-            border: '1px solid #2e3542',
+            padding: '5px 10px',
+            borderRadius: 999,
+            background: 'rgba(20, 24, 33, 0.88)',
+            backdropFilter: 'blur(10px)',
+            border: '1px solid rgba(255,255,255,0.12)',
             fontSize: 10.5,
             color: '#e5e7eb',
             display: 'flex',
@@ -579,9 +575,9 @@ export default function PcbPhysicsView({
           </span>
           <div
             style={{
-              width: 96,
-              height: 7,
-              borderRadius: 1,
+              width: 84,
+              height: 6,
+              borderRadius: 999,
               background:
                 fieldMode === 'THERMAL'
                   ? 'linear-gradient(90deg, #12183a 0%, #8a237e 38%, #ee5b2b 72%, #fcf49c 100%)'
@@ -590,12 +586,13 @@ export default function PcbPhysicsView({
           />
           <span>
             {fieldMode === 'THERMAL'
-              ? `${thermal?.maxBoardC?.toFixed(1) ?? 40}°C (Tj_max=${thermal?.maxJunctionC?.toFixed(1)}°C)`
+              ? `${thermal?.maxBoardC?.toFixed(1) ?? 40}°C`
               : `${pdn?.maxDropMv?.toFixed(1) ?? 10} mV`}
           </span>
         </div>
         </>
         )}
+      </div>
       </div>
     </div>
   );

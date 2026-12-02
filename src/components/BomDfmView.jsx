@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowRight,
   ArrowSquareOut,
   CheckCircle,
   DownloadSimple,
@@ -7,6 +8,7 @@ import {
   Play,
   ShieldCheck,
   Sliders,
+  UploadSimple,
   Warning,
 } from '@phosphor-icons/react';
 
@@ -98,6 +100,9 @@ export default function BomDfmView({
   onReplaceBomPart = null,
   onExportEpro2,
   exportBusy = false,
+  onOpenImport = null,
+  onNavigateTab = null,
+  onRunSim = null,
   renderMode = 'full', // 'canvas' | 'inspector' | 'full'
 }) {
   const [subTab, setSubTab] = useState('overview'); // 'overview' | 'power' | 'autofix' | 'bom'
@@ -372,115 +377,211 @@ export default function BomDfmView({
     URL.revokeObjectURL(url);
   };
 
+  const alertChecks = useMemo(
+    () => (dfmChecks || []).filter((c) => c.status === 'CRITICAL' || c.status === 'FAIL' || c.status === 'WARN'),
+    [dfmChecks]
+  );
+
+  const heroHeadline = alertChecks.length === 0
+    ? '整板热耗、电源完整性、阻抗与可制造性核查全部通过，可直接归档或导出贴片。'
+    : `检出 ${alertChecks.length} 项待核查风险，最高结温 ${curMetrics.maxTjC.toFixed(1)} °C，可一键定位画布或使用下方 AI 约束改板优化。`;
+
   const canvasPane = (
-    <div className="es-panel" style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
-      <div className="es-panel-header" style={{ height: 42, minHeight: 42, padding: '0 16px', gap: 8, background: 'var(--bg-surface)' }}>
-        <div className="es-panel-title" style={{ fontSize: 13 }}>
-          <ShieldCheck size={16} color="var(--accent)" weight="fill" />
-          <span>签核与 AI 改板</span>
-          <span className="es-badge PASS" style={{ marginLeft: 2 }}>
-            {bom.length} 器件
-          </span>
-          {ecoDiff && ecoDiff.totalChanges > 0 && (
-            <span className="es-chip active" style={{ height: 22, padding: '0 8px', fontSize: 11 }} title="对比原始 BOM 检测到的参数或拓扑变更">
-              ECO 改{ecoDiff.modifiedParts?.length || 0}/增{ecoDiff.addedParts?.length || 0}
-            </span>
-          )}
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          {onExportEpro2 && (
-            <button
-              type="button"
-              className="es-btn-subtle"
-              onClick={onExportEpro2}
-              disabled={exportBusy}
-              title="将本次 AI ECO 改型与仿真参数无损回写并导出 .epro2 工程包"
-            >
-              <DownloadSimple size={13} /> {exportBusy ? '导出中...' : '导出 .epro2'}
-            </button>
-          )}
-          <button type="button" className="es-btn-subtle" onClick={exportSignoffReport}>
-            <DownloadSimple size={13} /> 导出 .md
-          </button>
-          <button type="button" className="es-btn-primary" style={{ height: 28, padding: '0 10px' }} onClick={exportHtmlReport} title="导出可直接浏览器打印或归档的独立 HTML 工程报告">
-            <DownloadSimple size={13} /> 工程报告 (.html)
-          </button>
-        </div>
-      </div>
-
+    <div className="es-panel" style={{ flex: 1, minHeight: 0, overflow: 'hidden', background: 'var(--bg-canvas)' }}>
       <div className="es-view-wrap">
-        {/* 4-Card Executive Health Summary Strip */}
-        <div className="es-kpi-grid">
-          <div className="es-kpi-card">
-            <div className="es-kpi-title">
-              <span>最高结温</span>
-              <span className={`es-badge ${curMetrics.maxTjC <= 95 ? 'PASS' : curMetrics.maxTjC <= 105 ? 'WARN' : 'CRITICAL'}`}>
-                {curMetrics.maxTjC <= 105 ? '安全余量' : '过温告警'}
-              </span>
-            </div>
-            <div className="es-kpi-num">{curMetrics.maxTjC.toFixed(1)} °C</div>
-            <div className="es-kpi-sub">
-              {baselineSnapshot && Math.abs(tjDelta) >= 0.05
-                ? `较基线 ${tjDelta > 0 ? '+' : ''}${tjDelta.toFixed(2)} °C`
-                : `上限参考 105 °C (工业 I 级)`}
-            </div>
-          </div>
-
-          <div className="es-kpi-card">
-            <div className="es-kpi-title">
-              <span>全板环路</span>
-              <span
-                className={`es-badge ${
-                  allRegAudit
-                    ? allRegAudit.criticalCount > 0
-                      ? 'CRITICAL'
-                      : allRegAudit.warnCount > 0
-                        ? 'WARN'
-                        : 'PASS'
-                    : curMetrics.phaseMarginDeg >= 45
-                      ? 'PASS'
-                      : 'WARN'
-                }`}
-              >
-                {allRegAudit ? `${allRegAudit.passCount}/${allRegAudit.regulators?.length || 0} PASS` : `PM ${curMetrics.phaseMarginDeg.toFixed(1)}°`}
-              </span>
-            </div>
-            <div className="es-kpi-num">
-              {allRegAudit ? `${allRegAudit.regulators?.length || 0} 路` : `${curMetrics.phaseMarginDeg.toFixed(1)}°`}
-            </div>
-            <div className="es-kpi-sub">
-              {allRegAudit
-                ? `通过 ${allRegAudit.passCount} / 警告 ${allRegAudit.warnCount} / 严重 ${allRegAudit.criticalCount}`
-                : '支持全板 ngspice 环路体检'}
-            </div>
-          </div>
-
-          <div className="es-kpi-card">
-            <div className="es-kpi-title">
-              <span>仿真可信度</span>
-              {confidence && (
-                <span className={`es-badge ${confidence.overallLevel === 'HIGH' ? 'PASS' : confidence.overallLevel === 'MEDIUM' ? 'WARN' : 'CRITICAL'}`}>
-                  {confidence.overallLevel}
+        <div className="es-signoff-container">
+          {/* Airy Executive Board Summary Hero */}
+          <section className="es-hero-banner">
+            <div style={{ minWidth: 0, flex: '1 1 380px' }}>
+              <div className="es-hero-title">
+                <span>{project?.name || '电路工程体检'}</span>
+                <span className={`es-badge ${alertChecks.some((c) => c.status === 'CRITICAL' || c.status === 'FAIL') ? 'CRITICAL' : alertChecks.length > 0 ? 'WARN' : 'PASS'}`}>
+                  {alertChecks.length > 0 ? `${alertChecks.length} 项待关注` : '全项通过'}
                 </span>
-              )}
+                {ecoDiff && ecoDiff.totalChanges > 0 && (
+                  <span className="es-chip active" style={{ height: 22, padding: '0 8px', fontSize: 11 }}>
+                    ECO 改{ecoDiff.modifiedParts?.length || 0}/增{ecoDiff.addedParts?.length || 0}
+                  </span>
+                )}
+              </div>
+              <div className="es-hero-sub">
+                {project?.pcb ? `${project.pcb.wMm} x ${project.pcb.hMm} mm  ` : ''}
+                {project?.pcb ? `${project.pcb.layerCount || 2} 层板  ` : ''}
+                {`${bom.length} 颗器件  `}
+                {heroHeadline}
+              </div>
             </div>
-            <div className="es-kpi-num">{confidence ? `${confidence.score}/100` : '--'}</div>
-            <div className="es-kpi-sub">
-              {findingCount > 0 ? `检出 ${findingCount} 项需核查提醒` : '各物理域交叉校核一致'}
+
+            <div className="es-hero-actions">
+              {onOpenImport && (
+                <button type="button" className="es-btn" style={{ borderRadius: 999 }} onClick={onOpenImport}>
+                  <UploadSimple size={14} /> 导入 .epro2
+                </button>
+              )}
+              {onExportEpro2 && (
+                <button
+                  type="button"
+                  className="es-btn"
+                  style={{ borderRadius: 999 }}
+                  onClick={onExportEpro2}
+                  disabled={exportBusy}
+                  title="将本次 AI ECO 改型与仿真参数无损回写并导出 .epro2 工程包"
+                >
+                  <DownloadSimple size={14} /> {exportBusy ? '导出中...' : '导出 .epro2'}
+                </button>
+              )}
+              <button type="button" className="es-btn-subtle" style={{ borderRadius: 999, height: 30, padding: '0 12px' }} onClick={exportSignoffReport}>
+                导出 .md
+              </button>
+              <button
+                type="button"
+                className="es-btn-primary"
+                style={{ borderRadius: 999, height: 32, padding: '0 14px' }}
+                onClick={exportHtmlReport}
+                title="导出可直接浏览器打印或归档的独立 HTML 工程报告"
+              >
+                <DownloadSimple size={14} /> 工程报告 (.html)
+              </button>
+            </div>
+          </section>
+
+          {/* 4-Card Airy Executive KPI Grid (Clickable) */}
+          <div className="es-kpi-grid">
+            <div
+              className="es-kpi-card clickable"
+              onClick={() => onNavigateTab && onNavigateTab('PCB_PHYS')}
+              title="点击前往 PCB 热场视图查看热点分布"
+            >
+              <div className="es-kpi-title">
+                <span>最高结温</span>
+                <span className={`es-badge ${curMetrics.maxTjC <= 95 ? 'PASS' : curMetrics.maxTjC <= 105 ? 'WARN' : 'CRITICAL'}`}>
+                  {curMetrics.maxTjC <= 95 ? '安全余量' : curMetrics.maxTjC <= 105 ? '降额预警' : '过温告警'}
+                </span>
+              </div>
+              <div className="es-kpi-num">{curMetrics.maxTjC.toFixed(1)} °C</div>
+              <div className="es-kpi-sub">
+                {baselineSnapshot && Math.abs(tjDelta) >= 0.05
+                  ? `较基线 ${tjDelta > 0 ? '+' : ''}${tjDelta.toFixed(2)} °C`
+                  : `点击进入 PCB 热场定位`}
+              </div>
+            </div>
+
+            <div
+              className="es-kpi-card clickable"
+              onClick={() => setSubTab('power')}
+              title="点击查看全板电源树与上电时序"
+            >
+              <div className="es-kpi-title">
+                <span>全板环路</span>
+                <span
+                  className={`es-badge ${
+                    allRegAudit
+                      ? allRegAudit.criticalCount > 0
+                        ? 'CRITICAL'
+                        : allRegAudit.warnCount > 0
+                          ? 'WARN'
+                          : 'PASS'
+                      : curMetrics.phaseMarginDeg >= 45
+                        ? 'PASS'
+                        : 'WARN'
+                  }`}
+                >
+                  {allRegAudit ? `${allRegAudit.passCount}/${allRegAudit.regulators?.length || 0} PASS` : `PM ${curMetrics.phaseMarginDeg.toFixed(1)}°`}
+                </span>
+              </div>
+              <div className="es-kpi-num">
+                {allRegAudit ? `${allRegAudit.regulators?.length || 0} 路` : `${curMetrics.phaseMarginDeg.toFixed(1)}°`}
+              </div>
+              <div className="es-kpi-sub">
+                {allRegAudit
+                  ? `通过 ${allRegAudit.passCount} / 警告 ${allRegAudit.warnCount} / 严重 ${allRegAudit.criticalCount}`
+                  : '支持全板 ngspice 环路体检'}
+              </div>
+            </div>
+
+            <div
+              className="es-kpi-card clickable"
+              onClick={() => setSubTab('autofix')}
+              title="点击查看可信度明细、自动修复与实测对标"
+            >
+              <div className="es-kpi-title">
+                <span>仿真可信度</span>
+                {confidence && (
+                  <span className={`es-badge ${confidence.overallLevel === 'HIGH' ? 'PASS' : confidence.overallLevel === 'MEDIUM' ? 'WARN' : 'CRITICAL'}`}>
+                    {confidence.overallLevel}
+                  </span>
+                )}
+              </div>
+              <div className="es-kpi-num">{confidence ? `${confidence.score}/100` : '--'}</div>
+              <div className="es-kpi-sub">
+                {findingCount > 0 ? `检出 ${findingCount} 项需核查提醒` : '各物理域交叉校核一致'}
+              </div>
+            </div>
+
+            <div
+              className="es-kpi-card clickable"
+              onClick={() => setSubTab('bom')}
+              title="点击查看完整 BOM 器件明细与立创基础库平替"
+            >
+              <div className="es-kpi-title">
+                <span>BOM 总价</span>
+                <span className="es-badge PASS">{Number(bomCost?.basicRatioPct || 0).toFixed(0)}% 基础库</span>
+              </div>
+              <div className="es-kpi-num">¥{curMetrics.bomCostCny.toFixed(2)}</div>
+              <div className="es-kpi-sub">
+                共 {bom.length} 颗器件{bomAlternatives?.length ? ` / 可降本 ${bomAlternatives.length} 项` : ''}
+              </div>
             </div>
           </div>
 
-          <div className="es-kpi-card">
-            <div className="es-kpi-title">
-              <span>BOM 总价</span>
-              <span className="es-badge PASS">{Number(bomCost?.basicRatioPct || 0).toFixed(0)}% 基础库</span>
+          {/* Actionable Triage Strip for Prioritized Risks */}
+          {alertChecks.length > 0 && (
+            <div className="es-triage-grid">
+              {alertChecks.slice(0, 2).map((chk, idx) => (
+                <div key={`triage-${idx}`} className={`es-triage-card ${chk.status}`}>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 3 }}>
+                      <span className={`es-badge ${chk.status}`}>{chk.status}</span>
+                      <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {chk.title}
+                      </span>
+                    </div>
+                    <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      实测: {chk.measured}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="es-btn-subtle"
+                    style={{ borderRadius: 999, flexShrink: 0 }}
+                    onClick={() => {
+                      if (/热|结温|Tj/i.test(`${chk.category}${chk.title}`)) {
+                        const hot = hotspots[0]?.des || '';
+                        if (onLocateTarget && hot) onLocateTarget('pcb', hot);
+                        else if (onNavigateTab) onNavigateTab('PCB_PHYS');
+                      } else if (/阻抗|眼图|SI/i.test(`${chk.category}${chk.title}`)) {
+                        if (onNavigateTab) onNavigateTab('JLC_SI');
+                      } else {
+                        setSubTab('overview');
+                        if (onRunConstrainedEco) {
+                          onRunConstrainedEco({
+                            targetDes: ecoTarget,
+                            maxTjC: Number(ecoMaxTj) || 90,
+                            maxDroopPct: Number(ecoMaxDroop) || 6.0,
+                            minPhaseMarginDeg: Number(ecoMinPm) || 45,
+                            maxBomDeltaCny: Number(ecoMaxBom) || 5.0,
+                          });
+                        }
+                      }
+                    }}
+                  >
+                    <span>定位排查</span>
+                    <ArrowRight size={12} />
+                  </button>
+                </div>
+              ))}
             </div>
-            <div className="es-kpi-num">¥{curMetrics.bomCostCny.toFixed(2)}</div>
-            <div className="es-kpi-sub">
-              共 {bom.length} 颗器件{bomAlternatives?.length ? ` / 可降本 ${bomAlternatives.length} 项` : ''}
-            </div>
-          </div>
-        </div>
+          )}
 
         {/* Clean Segmented Sub-Tabs */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -1686,6 +1787,7 @@ export default function BomDfmView({
             )}
           </>
         )}
+        </div>
       </div>
     </div>
   );

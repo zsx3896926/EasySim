@@ -95,9 +95,38 @@ export default function OscilloscopePanel({
 
   const probesToPlot = useMemo(() => {
     const avail = Object.keys(tran?.traces || {});
+    const isActiveTrace = (sig) => {
+      const m = tran?.metrics?.[sig];
+      if (m && (Math.abs(m.avgSteady || 0) >= 1e-3 || (m.vppRipple || 0) >= 1e-4)) return true;
+      const arr = tran?.traces?.[sig];
+      if (!Array.isArray(arr) || arr.length === 0) return false;
+      const step = Math.max(1, Math.floor(arr.length / 24));
+      for (let i = 0; i < arr.length; i += step) {
+        if (Math.abs(arr[i] || 0) >= 1e-3) return true;
+      }
+      return false;
+    };
     const matched = activeProbes.filter((p) => avail.includes(p));
+    if (matched.length > 0 && matched.some(isActiveTrace)) {
+      return matched.slice(0, 4);
+    }
+    const lively = avail.filter(isActiveTrace);
+    if (lively.length > 0) return lively.slice(0, 3);
     return matched.length > 0 ? matched.slice(0, 4) : avail.slice(0, 2);
   }, [tran, activeProbes]);
+
+  const allFlatZero = useMemo(() => {
+    if (!probesToPlot.length || !tran?.traces) return false;
+    return probesToPlot.every((sig) => {
+      const m = tran?.metrics?.[sig];
+      if (m && (Math.abs(m.avgSteady || 0) >= 1e-4 || (m.vppRipple || 0) >= 1e-4)) return false;
+      const arr = tran.traces[sig] || [];
+      for (let i = 0; i < arr.length; i++) {
+        if (Math.abs(arr[i] || 0) >= 1e-4) return false;
+      }
+      return true;
+    });
+  }, [probesToPlot, tran]);
 
   const acProbes = useMemo(() => {
     const avail = Object.keys(ac?.magDb || {});
@@ -554,20 +583,8 @@ export default function OscilloscopePanel({
       )}
 
       {/* Mode Readout Bar */}
-      {mode === 'TRAN' && tranRender && (
-        <div
-          style={{
-            padding: '4px 10px',
-            background: 'var(--bg-surface)',
-            borderBottom: '1px solid var(--border)',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            fontSize: 10.5,
-            gap: 8,
-            flexWrap: 'wrap',
-          }}
-        >
+      {mode === 'TRAN' && tranRender && !allFlatZero && (
+        <div className="es-scope-readout">
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
             {probesToPlot.map((sig, i) => {
               const m = tran?.metrics?.[sig] || {};
@@ -577,34 +594,24 @@ export default function OscilloscopePanel({
               const dotCol = SCOPE_COLORS[i % SCOPE_COLORS.length];
               return (
                 <span key={sig} className="mono" style={{ color: 'var(--text-primary)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <span style={{ width: 7, height: 7, borderRadius: '50%', background: dotCol, display: 'inline-block' }} />
-                  <strong>CH{i + 1} {sig}</strong>
-                  <span>{acCoupled ? 'AC' : `Avg=${m.avgSteady?.toFixed(3)}${uMain}`}</span>
-                  <span style={{ color: 'var(--text-muted)' }}>Rip={(m.vppRipple * 1000 || 0).toFixed(1)}{uSub}</span>
+                  <span style={{ width: 6, height: 6, borderRadius: '50%', background: dotCol, display: 'inline-block' }} />
+                  <span style={{ fontWeight: 600 }}>{sig}</span>
+                  <span style={{ color: 'var(--text-secondary)' }}>{acCoupled ? 'AC' : `${m.avgSteady?.toFixed(3)}${uMain}`}</span>
+                  <span style={{ color: 'var(--text-muted)' }}>纹波 {(m.vppRipple * 1000 || 0).toFixed(1)}{uSub}</span>
                   {m.freqHz > 0 ? <span style={{ color: 'var(--text-muted)' }}>f={fmtFreq(m.freqHz)}</span> : null}
                 </span>
               );
             })}
           </div>
-          <div className="mono" style={{ color: 'var(--text-secondary)' }}>
-            游标({tranRender.primarySig}): Δt={fmtTime(tranRender.dt)} | ΔY={tranRender.dv.toFixed(acCoupled ? 4 : 3)}
-            {Math.abs(tranRender.dt) > 1e-12 ? ` | 1/|Δt|=${fmtFreq(1 / Math.abs(tranRender.dt))}` : ''}
+          <div className="mono" style={{ color: 'var(--text-muted)' }}>
+            Δt={fmtTime(tranRender.dt)}   ΔY={tranRender.dv.toFixed(acCoupled ? 4 : 3)}
+            {Math.abs(tranRender.dt) > 1e-12 ? `   1/|Δt|=${fmtFreq(1 / Math.abs(tranRender.dt))}` : ''}
           </div>
         </div>
       )}
 
       {mode === 'AC' && acRender && (
-        <div
-          style={{
-            padding: '4px 10px',
-            background: 'var(--bg-surface)',
-            borderBottom: '1px solid var(--border)',
-            display: 'flex',
-            gap: 14,
-            fontSize: 10.5,
-            flexWrap: 'wrap',
-          }}
-        >
+        <div className="es-scope-readout" style={{ justifyContent: 'flex-start', gap: 14 }}>
           {acProbes.map((sig, i) => {
             const m = ac?.metrics?.[sig] || {};
             const dotCol = SCOPE_COLORS[i % SCOPE_COLORS.length];
@@ -928,16 +935,16 @@ export default function OscilloscopePanel({
             ))}
 
             <g style={{ cursor: 'ew-resize' }} onMouseDown={() => setDraggingCursor('A')}>
-              <line x1={tranRender.cursorAx} y1={PAD.t} x2={tranRender.cursorAx} y2={H - PAD.b} stroke="var(--scope-cursor-a)" strokeWidth="1.1" strokeDasharray="4 3" />
-              <rect x={tranRender.cursorAx - 8} y={PAD.t} width="16" height="14" rx="2" fill="var(--scope-cursor-a)" />
-              <text x={tranRender.cursorAx} y={PAD.t + 10.5} textAnchor="middle" fill="#fff" fontSize="9.5" fontFamily="Consolas" fontWeight="bold">
+              <line x1={tranRender.cursorAx} y1={PAD.t} x2={tranRender.cursorAx} y2={H - PAD.b} stroke="var(--scope-cursor-a)" strokeWidth="1" strokeOpacity="0.72" strokeDasharray="3 3" />
+              <rect x={tranRender.cursorAx - 7} y={PAD.t} width="14" height="13" rx="4" fill="var(--scope-cursor-a)" />
+              <text x={tranRender.cursorAx} y={PAD.t + 9.5} textAnchor="middle" fill="#fff" fontSize="8.5" fontFamily="Consolas" fontWeight="bold">
                 A
               </text>
             </g>
             <g style={{ cursor: 'ew-resize' }} onMouseDown={() => setDraggingCursor('B')}>
-              <line x1={tranRender.cursorBx} y1={PAD.t} x2={tranRender.cursorBx} y2={H - PAD.b} stroke="var(--scope-cursor-b)" strokeWidth="1.1" strokeDasharray="4 3" />
-              <rect x={tranRender.cursorBx - 8} y={PAD.t} width="16" height="14" rx="2" fill="var(--scope-cursor-b)" />
-              <text x={tranRender.cursorBx} y={PAD.t + 10.5} textAnchor="middle" fill="#fff" fontSize="9.5" fontFamily="Consolas" fontWeight="bold">
+              <line x1={tranRender.cursorBx} y1={PAD.t} x2={tranRender.cursorBx} y2={H - PAD.b} stroke="var(--scope-cursor-b)" strokeWidth="1" strokeOpacity="0.72" strokeDasharray="3 3" />
+              <rect x={tranRender.cursorBx - 7} y={PAD.t} width="14" height="13" rx="4" fill="var(--scope-cursor-b)" />
+              <text x={tranRender.cursorBx} y={PAD.t + 9.5} textAnchor="middle" fill="#fff" fontSize="8.5" fontFamily="Consolas" fontWeight="bold">
                 B
               </text>
             </g>
@@ -953,6 +960,25 @@ export default function OscilloscopePanel({
               />
             )}
           </svg>
+        )}
+
+        {mode === 'TRAN' && allFlatZero && (
+          <div className="es-scope-empty">
+            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+              当前节点暂未捕获到瞬态交流或阶跃波动
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', maxWidth: 460 }}>
+              请在原理图中点选电源输出轨或开关节点，或切换频域分析查看系统响应。
+            </div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
+              <button type="button" className="es-btn" style={{ height: 28, fontSize: 11.5 }} onClick={() => setMode('AC')}>
+                查看波特图 (AC)
+              </button>
+              <button type="button" className="es-btn-primary" style={{ height: 28, fontSize: 11.5 }} onClick={() => setMode('FRA')}>
+                查看环路稳定性 (FRA)
+              </button>
+            </div>
+          </div>
         )}
 
         {mode === 'TRAN' && tranRender && hoverFrac !== null && (
