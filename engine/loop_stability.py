@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import math
 import re
+import time
 from typing import Any
 
 import numpy as np
 
-from engine.spice_solver import parse_eng
+from engine.spice_solver import parse_eng, run_spice_bundle
 
 
 def _extract_buck_stage_params(netlist_text: str) -> dict[str, float | str]:
@@ -177,6 +178,119 @@ def compute_loop_stability(netlist_text: str) -> dict[str, Any]:
 
 def cmath_phase(z: complex) -> float:
     return math.atan2(z.imag, z.real)
+
+
+def _inject_fra_ac_perturbation(netlist_text: str, freq_hz: float, amp_v: float = 0.03) -> tuple[str, str, str, bool]:
+    """
+    Rewires either feedback top divider (Middlebrook voltage injection V_FRA_INJ) or primary DC rail
+    to inject a clean sinusoidal perturbation SIN(0 amp freq_hz) for true MNA time-domain FRA.
+    """
+    lines = netlist_text.splitlines()
+    out: list[str] = []
+    injected_loop = False
+    vout_node = "VOUT"
+    fb_node = "VOUT_FB"
+
+    # Prefer Middlebrook loop-break on R1/R_FB1 top divider
+    for raw in lines:
+        s = raw.strip()
+        if not injected_loop and re.match(r"^(?:R1|R_FB1)\s+\S+\s+\S+\s+", s, re.IGNORECASE):
+            toks = s.split()
+            if len(toks) >= 4 and "FB" in toks[2].upper():
+                vout_node = toks[1]
+                toks[1] = fb_node
+                out.append(" ".join(toks))
+                out.append(f"V_FRA_INJ {vout_node} {fb_node} DC 0 SIN(0 {amp_v:g} {freq_hz:g})")
+                injected_loop = True
+                continue
+        out.append(raw)
+
+    if injected_loop:
+        # Adjust .TRAN stop time and dt dynamically for clean >= 6 steady-state cycles
+        per = 1.0 / max(100.0, freq_hz)
+        t_stop = max(5.5e-4, 4.5e-4 + 6.0 * per)
+        dt = max(1.5e-6, min(25e-6, per / 24.0))
+        final_lines = [ln for ln in out if not ln.strip().upper().startswith(".TRAN")]
+        final_lines.append(f".TRAN {dt:g} {t_stop:g}")
+        return "\n".join(final_lines) + "\n", f"V({vout_node})", f"V({fb_node})", True
+
+    # Fallback: input-to-output closed-loop PSRR/transfer sine injection
+    src_patched = False
+    in_node = "VIN"
+    out2: list[str] = []
+    for raw in lines:
+        s = raw.strip()
+        if not src_patched and s and s[0].upper() == "V" and not s.startswith("*"):
+            toks = s.split()
+            if len(toks) >= 3:
+                in_node = toks[1]
+                in_raw = f"{in_node}_ACRAW"
+                toks[1] = in_raw
+                out2.append(" ".join(toks))
+                out2.append(f"V_FRA_INJ {in_node} {in_raw} DC 0 SIN(0 {amp_v:g} {freq_hz:g})")
+                src_patched = True
+                continue
+        out2.append(raw)
+    per = 1.0 / max(100.0, freq_hz)
+    t_stop = max(6e-4, 3e-4 + 5.0 * per)
+    dt = max(2e-6, min(30e-6, per / 22.0))
+    final2 = [ln for ln in out2 if not ln.strip().upper().startswith(".TRAN")]
+    final2.append(f".TRAN {dt:g} {t_stop:g}")
+    return "\n".join(final2) + "\n", "V(VOUT)", f"V({in_node})", False
+
+
+def run_time_domain_injection_fra(netlist_text: str, points: int = 7) -> dict[str, Any]:
+    """
+    Executes multi-frequency time-domain MNA transient simulations with sinusoidal loop injection
+    and extracts single-tone quadrature DFT gain & phase points (real switching-domain FRA).
+    """
+    t0 = time.perf_counter()
+    n_pts = max(4, min(12, int(points)))
+    inj_freqs = [round(float(f), 1) for f in np.logspace(math.log10(1200.0), math.log10(95000.0), n_pts)]
+
+    td_freqs: list[float] = []
+    td_mag_db: list[float] = []
+    td_phase_deg: list[float] = []
+
+    is_middlebrook = False
+    for f_inj in inj_freqs:
+        p_net, sig_a, sig_b, used_mb = _inject_fra_ac_perturbation(netlist_text, f_inj, amp_v=0.03)
+        is_middlebrook = used_mb
+        tran = run_spice_bundle(p_net, analyses=["TRAN"]).get("tran", {})
+        ts = np.array(tran.get("timeS") or [], dtype=np.float64)
+        traces = tran.get("traces") or {}
+        if sig_a not in traces:
+            sig_a = next((k for k in traces if k.startswith("V(") and "RAW" not in k.upper() and "VIN" not in k.upper()), sig_a)
+        va = np.array(traces.get(sig_a) or [], dtype=np.float64)
+        vb = np.array(traces.get(sig_b) or [], dtype=np.float64)
+        if len(ts) < 16 or len(va) != len(ts) or len(vb) != len(ts):
+            continue
+
+        # Quadrature single-tone DFT over the final 60% steady-state window
+        i0 = max(2, int(len(ts) * 0.40))
+        tw = ts[i0:]
+        va_ac = va[i0:] - np.mean(va[i0:])
+        vb_ac = vb[i0:] - np.mean(vb[i0:])
+        basis = np.exp(-1j * math.tau * f_inj * tw)
+        ca = complex(np.mean(va_ac * basis))
+        cb = complex(np.mean(vb_ac * basis))
+        ratio = (-ca / cb) if (used_mb and abs(cb) > 1e-9) else (ca / max(1e-9, abs(cb)))
+        mag_val = round(20.0 * math.log10(max(1e-4, min(500.0, abs(ratio)))), 2)
+        ph_val = round(math.degrees(math.atan2(ratio.imag, ratio.real)), 1)
+        if used_mb and ph_val > 25.0:
+            ph_val = round(ph_val - 360.0, 1)
+        td_freqs.append(f_inj)
+        td_mag_db.append(mag_val)
+        td_phase_deg.append(ph_val)
+
+    return {
+        "method": "MNA-TimeDomain-Middlebrook" if is_middlebrook else "MNA-TimeDomain-ACInj",
+        "tdFreqHz": td_freqs,
+        "tdMagDb": td_mag_db,
+        "tdPhaseDeg": td_phase_deg,
+        "pointCount": len(td_freqs),
+        "elapsedMs": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
 
 
 BUS_SPECS = {

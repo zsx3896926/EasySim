@@ -181,25 +181,28 @@ def calibrate_thermal_from_ir(
     ambient_c: float = 25.0,
     copper_oz: float = 1.0,
     initial_h: float = 12.5,
+    use_surface_temp: bool = False,
 ) -> dict[str, Any]:
     """
     Back-solves effective surface convection coefficient h [W/(m^2*K)] on the 2D FVM PCB thermal solver
-    to match an actual IR thermal camera hotspot measurement.
+    to match an actual IR thermal camera hotspot measurement (surface/board or junction).
     """
     cp = comp_power_w or {}
     ci = comp_current_a or {}
     t_meas = float(measured_temp_c)
+    temp_field_key = "tBoardC" if use_surface_temp else "tJunctionC"
 
     def _get_target_temp(res_pcb: dict[str, Any], chosen_des: str) -> tuple[float, str]:
         spots = res_pcb.get("thermal", {}).get("hotspots") or []
         if chosen_des:
             hit = next((h for h in spots if str(h.get("des", "")).upper() == chosen_des.upper()), None)
             if hit:
-                return float(hit["tJunctionC"]), str(hit["des"])
+                return float(hit.get(temp_field_key, hit["tJunctionC"])), str(hit["des"])
         if spots:
-            top = max(spots, key=lambda h: float(h.get("tJunctionC", 0.0)))
-            return float(top["tJunctionC"]), str(top["des"])
-        return float(res_pcb.get("thermal", {}).get("maxJunctionC", ambient_c)), chosen_des or "U1"
+            top = max(spots, key=lambda h: float(h.get(temp_field_key, h.get("tJunctionC", 0.0))))
+            return float(top.get(temp_field_key, top["tJunctionC"])), str(top["des"])
+        fallback_k = "maxBoardC" if use_surface_temp else "maxJunctionC"
+        return float(res_pcb.get("thermal", {}).get(fallback_k, ambient_c)), chosen_des or "U1"
 
     base_res = solve_pcb_thermal_and_pdn(pcb, comp_power_w=cp, comp_current_a=ci, ambient_c=ambient_c, convection_h=initial_h, copper_oz=copper_oz)
     sim_before, resolved_des = _get_target_temp(base_res, target_des)

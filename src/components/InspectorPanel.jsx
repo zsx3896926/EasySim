@@ -69,7 +69,9 @@ export default function InspectorPanel({
   electroThermal = null,
   thermalCal = null,
   onCalibrateThermal,
+  onCalibrateThermalImage,
   onApplyThermalCal,
+  onUpdateTrackWidth,
   onImportTouchstone,
   customSParamsName = '',
   onJumpToPcb,
@@ -335,7 +337,9 @@ export default function InspectorPanel({
               electroThermal={electroThermal}
               thermalCal={thermalCal}
               onCalibrateThermal={onCalibrateThermal}
+              onCalibrateThermalImage={onCalibrateThermalImage}
               onApplyThermalCal={onApplyThermalCal}
+              onUpdateTrackWidth={onUpdateTrackWidth}
               simRunning={simRunning}
             />
           )}

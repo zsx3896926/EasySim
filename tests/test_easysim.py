@@ -20,12 +20,14 @@ from engine.cli import dispatch_rpc, run_doctor
 from engine.datasheet_parser import parse_datasheet_pdf_or_text
 from engine.domain_slicer import slice_project_domains
 from engine.dvt_runner import run_dvt_suite
+from engine.em_field_2d import solve_2d_em_cross_section
 from engine.emc_surge import compute_conducted_emi, run_esd_surge_test
 from engine.epro2_writer import compute_eco_diff, export_patched_epro2
+from engine.ir_vision_calibrator import calibrate_thermal_from_ir_image, generate_synthetic_ir_png
 from engine.jlc_si import parse_touchstone_sparam, solve_jlc_signal_integrity
 from engine.jlceda_parser import ingest_jlceda_path
 from engine.lcsc_models import estimate_bom_cost_cny, find_lcsc_alternatives, lookup_lcsc_part
-from engine.loop_stability import analyze_digital_bus_timing, compute_loop_stability
+from engine.loop_stability import analyze_digital_bus_timing, compute_loop_stability, run_time_domain_injection_fra
 from engine.ngspice_bridge import run_ngspice_batch
 from engine.optimizer import compute_instant_optimizations, run_pareto_optimization, verify_ai_action
 from engine.pcb_crosstalk import analyze_pcb_crosstalk
@@ -738,6 +740,98 @@ Thermal Resistance Rtheta_JC: 40 C/W
         self.assertIn("worstNextMv", xt)
         self.assertGreaterEqual(len(dm["domains"]), 1)
         self.assertIn("fittedConvectionH", th)
+
+    def test_41_2d_laplace_em_field_solver_microstrip_and_diff(self):
+        """Verifies 2D sparse Laplace PDE extracts physically valid Z0/Zdiff, L/C, and E(x,y) heatmap."""
+        se = solve_2d_em_cross_section("JLC04161H-7628", "SINGLE_MICROSTRIP", trace_w_mm=0.34, nx=64, ny=36)
+        df = solve_2d_em_cross_section("JLC04161H-7628", "DIFF_MICROSTRIP", trace_w_mm=0.22, trace_gap_mm=0.15, nx=64, ny=36)
+        self.assertEqual(se["solver"], "2D-Laplace-FDM")
+        self.assertTrue(30.0 <= se["z0FieldOhm"] <= 75.0)
+        self.assertGreater(se["cPfPerM"], 50.0)
+        self.assertGreater(se["lNhPerM"], 150.0)
+        self.assertTrue(65.0 <= df["zDiffFieldOhm"] <= 120.0)
+        self.assertGreater(df["zEvenOhm"], df["zOddOhm"])
+        self.assertGreater(len(df["eFieldGrid"]), 10)
+
+    def test_42_time_domain_perturbation_injection_fra(self):
+        """Verifies real MNA multi-frequency transient sinusoidal injection FRA extracts loop points."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        td = run_time_domain_injection_fra(buck["spiceNetlist"], points=5)
+        self.assertEqual(td["method"], "MNA-TimeDomain-Middlebrook")
+        self.assertEqual(len(td["tdFreqHz"]), 5)
+        self.assertEqual(len(td["tdMagDb"]), 5)
+        self.assertEqual(len(td["tdPhaseDeg"]), 5)
+
+    def test_43_ir_thermal_photo_vision_calibration(self):
+        """Verifies Ironbow PNG IR photo decoding, PCB footprint spatial registration, and h inversion."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        ldo = projs["jlc-ldo-3v3-mcu"]
+        sp_op = run_spice_bundle(ldo["spiceNetlist"], analyses=["OP"])["op"]
+        ref_pcb = solve_pcb_thermal_and_pdn(
+            ldo["pcb"],
+            comp_power_w=sp_op["componentPowerW"],
+            comp_current_a=sp_op["componentCurrentA"],
+            ambient_c=25.0,
+            convection_h=30.0,
+            copper_oz=1.0,
+        )
+        grid = ref_pcb["thermal"]["fieldC"]
+        t_min = float(ref_pcb["thermal"]["minBoardC"])
+        t_max = float(ref_pcb["thermal"]["maxBoardC"])
+        png_bytes = generate_synthetic_ir_png(grid, min_temp_c=t_min, max_temp_c=t_max, colormap="ironbow")
+        cal = calibrate_thermal_from_ir_image(
+            png_bytes,
+            ldo["pcb"],
+            sp_op["componentPowerW"],
+            sp_op["componentCurrentA"],
+            min_temp_c=t_min,
+            max_temp_c=t_max,
+            colormap="ironbow",
+            ambient_c=25.0,
+            copper_oz=1.0,
+        )
+        self.assertTrue(len(cal["matchedDes"]) >= 2)
+        self.assertGreater(cal["irPeakC"], t_min + 10.0)
+        self.assertLess(cal["errorAfterC"], 3.0)
+
+    def test_44_full_run_includes_em_field_2d(self):
+        """Verifies full_run RPC attaches 2D Laplace EM field cross-section results."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        usb = projs["jlc-usb-hs-diff"]
+        full = dispatch_rpc({"action": "full_run", "project": usb})
+        self.assertIn("emField2d", full)
+        self.assertEqual(full["emField2d"]["solver"], "2D-Laplace-FDM")
+
+    def test_45_phase6_rpc_actions_roundtrip(self):
+        """Verifies em_field_2d, time_domain_fra, and calibrate_thermal_image RPC actions roundtrip cleanly."""
+        import base64
+
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        em = dispatch_rpc({"action": "em_field_2d", "stackupId": "JLC04161H-7628", "mode": "SINGLE_MICROSTRIP", "traceWidthMm": 0.34})
+        td = dispatch_rpc({"action": "time_domain_fra", "project": buck, "points": 4})
+        png_b64 = base64.b64encode(generate_synthetic_ir_png([[26.0, 28.0], [32.0, 48.0]], 25.0, 50.0)).decode("ascii")
+        img_cal = dispatch_rpc({"action": "calibrate_thermal_image", "project": buck, "imageBase64": png_b64, "minTempC": 25.0, "maxTempC": 50.0})
+        self.assertIn("z0FieldOhm", em)
+        self.assertEqual(td["pointCount"], 4)
+        self.assertIn("fittedConvectionH", img_cal)
+
+    def test_46_custom_pour_and_track_width_physics_impact(self):
+        """Verifies hand-drawn copper pour reduces junction temp and widened track reduces IR drop."""
+        import copy
+
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        ldo = copy.deepcopy(projs["jlc-ldo-3v3-mcu"])
+        op = run_spice_bundle(ldo["spiceNetlist"], analyses=["OP"])["op"]
+        base_res = solve_pcb_thermal_and_pdn(ldo["pcb"], op["componentPowerW"], op["componentCurrentA"])
+        ldo_poured = copy.deepcopy(ldo)
+        ldo_poured["pcb"]["pours"] = [{"layer": "TopLayer", "net": "GND", "x0": 4.0, "y0": 4.0, "x1": 44.0, "y1": 28.0}]
+        for tr in ldo_poured["pcb"]["tracks"]:
+            tr["w"] = tr["w"] * 3.0
+        pour_res = solve_pcb_thermal_and_pdn(ldo_poured["pcb"], op["componentPowerW"], op["componentCurrentA"])
+        self.assertLess(pour_res["thermal"]["maxJunctionC"], base_res["thermal"]["maxJunctionC"])
+        self.assertLess(pour_res["pdn"]["maxDropMv"], base_res["pdn"]["maxDropMv"])
 
 
 if __name__ == "__main__":

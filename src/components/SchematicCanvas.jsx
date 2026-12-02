@@ -29,6 +29,8 @@ export default function SchematicCanvas({
   subcircuitActive = false,
   onRestoreFullNetlist,
   onQuickEditPart,
+  onAddComponent,
+  onDeleteComponent,
 }) {
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [marquee, setMarquee] = useState(null); // { x0, y0, x1, y1 } in SVG coords
@@ -695,6 +697,56 @@ export default function SchematicCanvas({
               >
                 取消
               </button>
+            </div>
+          )}
+
+          {(onAddComponent || onDeleteComponent) && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+              style={{
+                position: 'absolute',
+                bottom: 8,
+                left: 10,
+                zIndex: 10,
+                background: 'var(--bg-surface)',
+                border: '1px solid var(--border-strong)',
+                borderRadius: 4,
+                padding: '3px 6px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+                fontSize: 10.5,
+                boxShadow: '0 4px 10px rgba(0,0,0,0.08)',
+              }}
+            >
+              <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 9.5, marginRight: 2 }}>
+                自由放置:
+              </span>
+              {onAddComponent && (
+                <>
+                  <button type="button" className="es-chip" onClick={() => onAddComponent('R')} title="向主输出轨自由并联新电阻并自动重绘网表与原理图">
+                    + 电阻 R
+                  </button>
+                  <button type="button" className="es-chip" onClick={() => onAddComponent('C')} title="向主输出轨自由并联新去耦电容">
+                    + 电容 C
+                  </button>
+                  <button type="button" className="es-chip" onClick={() => onAddComponent('TVS')} title="在输入端自由并联 8kV TVS 钳位器件">
+                    + TVS 钳位
+                  </button>
+                </>
+              )}
+              {onDeleteComponent && selectedPartDes && !/^V/i.test(selectedPartDes) && (
+                <button
+                  type="button"
+                  className="es-chip"
+                  style={{ color: 'var(--crit)', borderColor: 'var(--crit-border)' }}
+                  onClick={() => onDeleteComponent(selectedPartDes)}
+                  title="从网表与 BOM 中移除当前选中的器件"
+                >
+                  删除 {selectedPartDes}
+                </button>
+              )}
             </div>
           )}
 

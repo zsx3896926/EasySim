@@ -94,6 +94,7 @@ export default function App() {
   const [esdResult, setEsdResult] = useState(null);
   const [calResult, setCalResult] = useState(null);
   const [thermalCalResult, setThermalCalResult] = useState(null);
+  const [tdFraResult, setTdFraResult] = useState(null);
   const [undoStack, setUndoStack] = useState([]);
   const [redoStack, setRedoStack] = useState([]);
 
@@ -201,6 +202,7 @@ export default function App() {
       setEsdResult(null);
       setCalResult(null);
       setThermalCalResult(null);
+      setTdFraResult(null);
       setUndoStack([]);
       setRedoStack([]);
       setSchZoom(1.0);
@@ -323,14 +325,22 @@ export default function App() {
     const spUse = overrideSParams === undefined ? customSParams : overrideSParams;
     setSimRunning(true);
     try {
-      const resp = await fetch('/api/simulate/si', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...cfg, customSParams: spUse }),
-      });
+      const [resp, emResp] = await Promise.all([
+        fetch('/api/simulate/si', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...cfg, customSParams: spUse }),
+        }),
+        fetch('/api/simulate/em-field', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(cfg),
+        }),
+      ]);
       const si = await resp.json();
       if (!resp.ok) throw new Error(si.error || 'SI solve failed');
-      setSimData((prev) => ({ ...prev, si }));
+      const emField2d = emResp.ok ? await emResp.json() : null;
+      setSimData((prev) => ({ ...prev, si, emField2d: emField2d || prev?.emField2d }));
     } catch (err) {
       setErrorBanner(err.message);
     } finally {
@@ -639,6 +649,176 @@ export default function App() {
       setWorkspaceTab('SCH_SPICE');
       setSchMode('schematic');
       await handleRunSubcircuit(domain.sheetIndex || 0, domain.designators);
+    }
+  };
+
+  const handleAddComponent = async (kind) => {
+    if (!activeProject) return;
+    pushUndoSnapshot(activeProject, netlist, pcbEnv, siConfig);
+    const opNodes = simData?.spice?.op?.nodes || {};
+    const outRail =
+      Object.keys(opNodes).find((n) => /^(VOUT|VDD_3V3|VDD_5V|VCC|VDD)$/i.test(n)) ||
+      Object.keys(opNodes).find((n) => n !== '0' && !/^VIN/i.test(n)) ||
+      'VOUT';
+    const inRail = Object.keys(opNodes).find((n) => /^VIN/i.test(n)) || 'VIN';
+
+    const existingDes = new Set((activeProject.bom || []).map((b) => String(b.des).toUpperCase()));
+    const lines = netlist.split(/\r?\n/);
+    const prefix = kind === 'R' ? 'R_ADD' : kind === 'TVS' ? 'D_TVS' : 'C_ADD';
+    let idxNum = 1;
+    while (existingDes.has(`${prefix}${idxNum}`.toUpperCase()) || new RegExp(`^${prefix}${idxNum}\\b`, 'im').test(netlist)) {
+      idxNum += 1;
+    }
+    const des = kind === 'TVS' && !existingDes.has('D_TVS') ? 'D_TVS' : `${prefix}${idxNum}`;
+    let spiceLine = '';
+    let bomEntry = null;
+    if (kind === 'R') {
+      spiceLine = `${des} ${outRail} 0 10k TOL=0.01`;
+      bomEntry = { des, val: '10k', mpn: '0603WAF1002T5E', pkg: '0603', lcsc: 'C25804', qty: 1 };
+    } else if (kind === 'TVS') {
+      spiceLine = `${des} 0 ${inRail} TVS_15V`;
+      bomEntry = { des, val: 'SMBJ15A', mpn: 'SMBJ15A', pkg: 'SMB', lcsc: 'C113587', qty: 1 };
+    } else {
+      spiceLine = `${des} ${outRail} 0 100n ESR=0.015 TOL=0.10`;
+      bomEntry = { des, val: '100n', mpn: 'CL05B104KO5NNNC', pkg: '0402', lcsc: 'C1525', qty: 1 };
+    }
+
+    const insertAt = lines.findIndex((ln) => ln.trim().startsWith('.'));
+    const nextLines = [...lines];
+    if (insertAt >= 0) nextLines.splice(insertAt, 0, spiceLine);
+    else nextLines.push(spiceLine);
+    if (kind === 'TVS' && !netlist.toUpperCase().includes('.MODEL TVS_15V')) {
+      nextLines.push('.MODEL TVS_15V D(IS=1e-12 N=1.2 RS=0.2)');
+    }
+    const nextNet = nextLines.join('\n');
+    const wB = activeProject.pcb?.wMm || 50;
+    const hB = activeProject.pcb?.hMm || 35;
+    const nextProj = {
+      ...activeProject,
+      pcb: {
+        ...(activeProject.pcb || {}),
+        footprints: [
+          ...(activeProject.pcb?.footprints || []),
+          { des, val: bomEntry.val, pkg: bomEntry.pkg, lcsc: bomEntry.lcsc, x: Number((wB * 0.68).toFixed(1)), y: Number((hB * 0.25).toFixed(1)), w: 1.8, h: 1.0 },
+        ],
+      },
+      bom: [...(activeProject.bom || []), bomEntry],
+    };
+    setNetlist(nextNet);
+    setActiveProject(nextProj);
+    await runFullSimulation(nextProj, nextNet, pcbEnv, siConfig, true);
+  };
+
+  const handleDeleteComponent = async (des) => {
+    if (!activeProject || !des || /^V/i.test(des)) return;
+    pushUndoSnapshot(activeProject, netlist, pcbEnv, siConfig);
+    const esc = des.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const nextNet = netlist
+      .split(/\r?\n/)
+      .filter((ln) => !new RegExp(`^(?:X_)?${esc}\\s+`, 'i').test(ln.trim()))
+      .join('\n');
+    const nextProj = {
+      ...activeProject,
+      sheets: (activeProject.sheets || []).map((sh) => ({
+        ...sh,
+        parts: (sh.parts || []).filter((p) => String(p.des).toUpperCase() !== String(des).toUpperCase()),
+      })),
+      bom: (activeProject.bom || []).filter((b) => String(b.des).toUpperCase() !== String(des).toUpperCase()),
+      pcb: {
+        ...(activeProject.pcb || {}),
+        footprints: (activeProject.pcb?.footprints || []).filter((fp) => String(fp.des).toUpperCase() !== String(des).toUpperCase()),
+      },
+    };
+    setSelectedPart(null);
+    setNetlist(nextNet);
+    setActiveProject(nextProj);
+    await runFullSimulation(nextProj, nextNet, pcbEnv, siConfig, true);
+  };
+
+  const handleAddCopperPour = async (pourRect) => {
+    if (!activeProject || !pourRect) return;
+    pushUndoSnapshot(activeProject, netlist, pcbEnv, siConfig);
+    const nextProj = {
+      ...activeProject,
+      pcb: {
+        ...(activeProject.pcb || {}),
+        pours: [...(activeProject.pcb?.pours || []), pourRect],
+      },
+    };
+    setActiveProject(nextProj);
+    await runFullSimulation(nextProj, netlist, pcbEnv, siConfig, true);
+  };
+
+  const handleUpdateTrackWidth = async (netName, widthMm) => {
+    if (!activeProject || !netName || !(widthMm >= 0.1)) return;
+    pushUndoSnapshot(activeProject, netlist, pcbEnv, siConfig);
+    const nextProj = {
+      ...activeProject,
+      pcb: {
+        ...(activeProject.pcb || {}),
+        tracks: (activeProject.pcb?.tracks || []).map((tr) =>
+          String(tr.net || '').toUpperCase() === String(netName).toUpperCase() ? { ...tr, w: Number(widthMm.toFixed(2)) } : tr
+        ),
+      },
+    };
+    setActiveProject(nextProj);
+    await runFullSimulation(nextProj, netlist, pcbEnv, siConfig, true);
+  };
+
+  const handleRunTdFra = async () => {
+    if (!activeProject) return;
+    setErrorBanner('');
+    setSimRunning(true);
+    try {
+      const resp = await fetch('/api/simulate/time-domain-fra', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: activeProject, netlist, points: 7 }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Time-domain FRA failed');
+      setTdFraResult(data);
+    } catch (err) {
+      setErrorBanner(`时域注入扫频失败: ${err.message}`);
+    } finally {
+      setSimRunning(false);
+    }
+  };
+
+  const handleCalibrateThermalImage = async (file, minTempC, maxTempC) => {
+    if (!file || !activeProject) return;
+    setErrorBanner('');
+    setSimRunning(true);
+    try {
+      const arrBuf = await file.arrayBuffer();
+      const bytes = new Uint8Array(arrBuf);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      const imageBase64 = btoa(bin);
+      const resp = await fetch('/api/calibrate/thermal-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: activeProject,
+          netlist,
+          imageBase64,
+          minTempC,
+          maxTempC,
+          colormap: 'ironbow',
+          ambientC: pcbEnv.ambientC,
+          copperOz: pcbEnv.copperOz,
+          convectionH: pcbEnv.convectionH,
+          componentPowerW: simData?.spice?.op?.componentPowerW || null,
+          componentCurrentA: simData?.spice?.op?.componentCurrentA || null,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'IR photo calibration failed');
+      setThermalCalResult(data);
+    } catch (err) {
+      setErrorBanner(`热像图反演标定失败: ${err.message}`);
+    } finally {
+      setSimRunning(false);
     }
   };
 
@@ -1388,6 +1568,8 @@ export default function App() {
                   subcircuitActive={Boolean(subcircuitInfo?.active)}
                   onRestoreFullNetlist={handleRestoreFullNetlist}
                   onQuickEditPart={handleQuickEditPart}
+                  onAddComponent={handleAddComponent}
+                  onDeleteComponent={handleDeleteComponent}
                 />
                 <div
                   className="es-split-handle"
@@ -1409,6 +1591,8 @@ export default function App() {
                   loopStability={simData?.loopStability}
                   busTiming={simData?.busTiming}
                   onRunBusTiming={handleRunBusTiming}
+                  tdFraResult={tdFraResult}
+                  onRunTdFra={handleRunTdFra}
                   calResult={calResult}
                   onCalibrateCsv={handleCalibrateCsv}
                   onApplyCalibratedNetlist={handleApplyCalibratedNetlist}
@@ -1456,6 +1640,7 @@ export default function App() {
               electroThermal={simData?.electroThermal}
               onMoveFootprint={handleMoveFootprint}
               onAddThermalVia={handleAddThermalVia}
+              onAddCopperPour={handleAddCopperPour}
               simRunning={simRunning}
             />
           )}
@@ -1469,6 +1654,7 @@ export default function App() {
               onReSolveSi={handleReSolveSi}
               pcbPhysics={simData?.pcbPhysics}
               crosstalk={simData?.crosstalk}
+              emField2d={simData?.emField2d}
               onImportTouchstone={handleImportTouchstone}
               customSParamsName={customSParamsName}
               simRunning={simRunning}
@@ -1537,7 +1723,9 @@ export default function App() {
             electroThermal={simData?.electroThermal || null}
             thermalCal={thermalCalResult}
             onCalibrateThermal={handleCalibrateThermal}
+            onCalibrateThermalImage={handleCalibrateThermalImage}
             onApplyThermalCal={handleApplyThermalCal}
+            onUpdateTrackWidth={handleUpdateTrackWidth}
             onImportTouchstone={handleImportTouchstone}
             customSParamsName={customSParamsName}
             onJumpToPcb={handleJumpToPcb}

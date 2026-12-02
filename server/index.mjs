@@ -1192,6 +1192,56 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === '/api/simulate/em-field' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = await physics.call({
+        action: 'em_field_2d',
+        stackupId: body.stackupId || 'JLC04161H-7628',
+        mode: body.mode || 'DIFF_MICROSTRIP',
+        traceWidthMm: body.traceWidthMm ?? 0.22,
+        traceGapMm: body.traceGapMm ?? 0.15,
+        nx: body.nx ?? 84,
+        ny: body.ny ?? 44,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/simulate/time-domain-fra' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      const result = await physics.call({
+        action: 'time_domain_fra',
+        project: proj || {},
+        netlist: body.netlist || proj?.spiceNetlist || '',
+        points: body.points ?? 7,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/calibrate/thermal-image' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      const result = await physics.call({
+        action: 'calibrate_thermal_image',
+        project: proj || {},
+        pcb: body.pcb || proj?.pcb || {},
+        netlist: body.netlist || proj?.spiceNetlist || '',
+        imageBase64: body.imageBase64 || '',
+        minTempC: body.minTempC ?? 24.0,
+        maxTempC: body.maxTempC ?? 85.0,
+        colormap: body.colormap || 'ironbow',
+        ambientC: body.ambientC ?? 25.0,
+        copperOz: body.copperOz ?? 1.0,
+        convectionH: body.convectionH ?? 12.5,
+        componentPowerW: body.componentPowerW || null,
+        componentCurrentA: body.componentCurrentA || null,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
     if (pathname === '/api/ai/autonomous-fix' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const proj = body.project || projectStore.get(body.projectId);

@@ -43,6 +43,8 @@ export default function OscilloscopePanel({
   loopStability = null,
   busTiming = null,
   onRunBusTiming,
+  tdFraResult = null,
+  onRunTdFra,
   calResult = null,
   onCalibrateCsv,
   onApplyCalibratedNetlist,
@@ -491,6 +493,17 @@ export default function OscilloscopePanel({
                 </span>
                 <span>增益裕度 GM={loopStability.gainMarginDb} dB</span>
                 <span style={{ color: 'var(--text-muted)' }}>f_LC={fmtFreq(loopStability.fLcHz)}</span>
+                {onRunTdFra && (
+                  <button
+                    type="button"
+                    className={`es-chip ${tdFraResult ? 'active' : ''}`}
+                    onClick={onRunTdFra}
+                    disabled={simRunning}
+                    title="执行多频点真实瞬态正弦注入与单音正交 DFT 提取开环幅相点"
+                  >
+                    {tdFraResult ? `时域注入(${tdFraResult.pointCount}点)` : '时域注入扫频'}
+                  </button>
+                )}
               </>
             ) : (
               <span style={{ color: 'var(--text-muted)' }}>等待运行环路频率响应分析 (FRA)</span>
@@ -881,7 +894,7 @@ export default function OscilloscopePanel({
         )}
 
         {mode === 'FRA' && (
-          <FraSvg loopStability={loopStability} W={W} H={H} PAD={PAD} pw={pw} ph={ph} />
+          <FraSvg loopStability={loopStability} tdFraResult={tdFraResult} W={W} H={H} PAD={PAD} pw={pw} ph={ph} />
         )}
 
         {mode === 'STEP' && (
@@ -1103,7 +1116,7 @@ function EmiSvg({ emi, W, H, PAD, pw, ph }) {
   );
 }
 
-function FraSvg({ loopStability, W, H, PAD, pw, ph }) {
+function FraSvg({ loopStability, tdFraResult = null, W, H, PAD, pw, ph }) {
   const freqs = loopStability?.freqHz || [];
   const mags = loopStability?.magDb || [];
   const phs = loopStability?.phaseDeg || [];
@@ -1164,8 +1177,21 @@ function FraSvg({ loopStability, W, H, PAD, pw, ph }) {
       <line x1={xFc} y1={PAD.t} x2={xFc} y2={H - PAD.b} stroke="var(--pass)" strokeWidth="1.2" strokeDasharray="4 3" />
       <path d={magPath} fill="none" stroke="var(--ch2)" strokeWidth="2.0" />
       <path d={phPath} fill="none" stroke="var(--ch1)" strokeWidth="1.6" strokeDasharray="5 3" />
-      <text x={Math.min(W - rPad - 10, xFc + 6)} y={PAD.t + 14} fill="var(--pass)" fontSize="10" fontFamily="Consolas" fontWeight="bold">
-        fc={fmtFreq(loopStability.crossoverHz)} PM={loopStability.phaseMarginDeg}°
+      {(tdFraResult?.tdFreqHz || []).map((tf, i) => (
+        <g key={`td-${i}`}>
+          <circle cx={toX(tf)} cy={toYM(tdFraResult.tdMagDb?.[i] ?? 0)} r="3.4" fill="var(--pass)" stroke="#ffffff" strokeWidth="1" />
+        </g>
+      ))}
+      <text
+        x={xFc > W - rPad - 180 ? xFc - 6 : xFc + 6}
+        y={PAD.t + 14}
+        textAnchor={xFc > W - rPad - 180 ? 'end' : 'start'}
+        fill="var(--pass)"
+        fontSize="10"
+        fontFamily="Consolas"
+        fontWeight="bold"
+      >
+        fc={fmtFreq(loopStability.crossoverHz)} PM={loopStability.phaseMarginDeg}°{tdFraResult ? ` | TD-FRA(${tdFraResult.pointCount})` : ''}
       </text>
     </svg>
   );

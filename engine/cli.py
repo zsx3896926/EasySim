@@ -32,12 +32,14 @@ from engine.autonomous_agent import run_zero_violation_agent
 from engine.datasheet_parser import parse_datasheet_pdf_or_text
 from engine.domain_slicer import slice_project_domains
 from engine.dvt_runner import run_dvt_suite
+from engine.em_field_2d import solve_2d_em_cross_section
 from engine.emc_surge import compute_conducted_emi, run_esd_surge_test
 from engine.epro2_writer import compute_eco_diff, export_patched_epro2
+from engine.ir_vision_calibrator import calibrate_thermal_from_ir_image
 from engine.jlc_si import JLC_STACKUPS, parse_touchstone_sparam, run_jlc_dfm_audit, solve_jlc_signal_integrity
 from engine.jlceda_parser import ingest_jlceda_path
 from engine.lcsc_models import estimate_bom_cost_cny, find_lcsc_alternatives
-from engine.loop_stability import analyze_digital_bus_timing, compute_loop_stability
+from engine.loop_stability import analyze_digital_bus_timing, compute_loop_stability, run_time_domain_injection_fra
 from engine.optimizer import compute_instant_optimizations, run_pareto_optimization, verify_ai_action
 from engine.pcb_crosstalk import analyze_pcb_crosstalk
 from engine.pcb_physics import solve_pcb_thermal_and_pdn
@@ -221,6 +223,14 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             "pcbPhysics": pcb_res,
             "electroThermal": et_info,
             "si": si_res,
+            "emField2d": solve_2d_em_cross_section(
+                stackup_id=str(si_cfg.get("stackupId", "JLC04161H-7628")),
+                mode=str(si_cfg.get("mode", "DIFF_MICROSTRIP")),
+                trace_w_mm=float(si_cfg.get("traceWidthMm", 0.22)),
+                trace_gap_mm=float(si_cfg.get("traceGapMm", 0.15)),
+                nx=64,
+                ny=36,
+            ),
             "crosstalk": analyze_pcb_crosstalk(
                 pcb_geom,
                 stackup_id=str(si_cfg.get("stackupId", "JLC04161H-7628")),
@@ -418,6 +428,47 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             comp_i or {},
             measured_temp_c=float(req.get("measuredTempC", 45.0)),
             target_des=str(req.get("targetDes") or ""),
+            ambient_c=float(req.get("ambientC", 25.0)),
+            copper_oz=float(req.get("copperOz", 1.0)),
+            initial_h=float(req.get("convectionH", 12.5)),
+        )
+
+    if action == "em_field_2d":
+        return solve_2d_em_cross_section(
+            stackup_id=str(req.get("stackupId", "JLC04161H-7628")),
+            mode=str(req.get("mode", "DIFF_MICROSTRIP")),
+            trace_w_mm=float(req.get("traceWidthMm", 0.22)),
+            trace_gap_mm=float(req.get("traceGapMm", 0.15)),
+            nx=int(req.get("nx", 84)),
+            ny=int(req.get("ny", 44)),
+        )
+
+    if action == "time_domain_fra":
+        netlist = str(req.get("netlist") or (req.get("project") or {}).get("spiceNetlist") or "")
+        return run_time_domain_injection_fra(netlist, points=int(req.get("points", 7)))
+
+    if action == "calibrate_thermal_image":
+        project = req.get("project") or {}
+        pcb = req.get("pcb") or project.get("pcb") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        b64 = str(req.get("imageBase64") or "")
+        if "," in b64:
+            b64 = b64.split(",", 1)[1]
+        img_bytes = base64.b64decode(b64) if b64 else b""
+        comp_p = req.get("componentPowerW")
+        comp_i = req.get("componentCurrentA")
+        if comp_p is None:
+            sp_op = run_spice_bundle(netlist, analyses=["OP"], temp_c=float(req.get("ambientC", 25.0))).get("op", {})
+            comp_p = sp_op.get("componentPowerW", {})
+            comp_i = sp_op.get("componentCurrentA", {})
+        return calibrate_thermal_from_ir_image(
+            img_bytes,
+            pcb,
+            comp_p,
+            comp_i or {},
+            min_temp_c=float(req.get("minTempC", 24.0)),
+            max_temp_c=float(req.get("maxTempC", 85.0)),
+            colormap=str(req.get("colormap", "ironbow")),
             ambient_c=float(req.get("ambientC", 25.0)),
             copper_oz=float(req.get("copperOz", 1.0)),
             initial_h=float(req.get("convectionH", 12.5)),

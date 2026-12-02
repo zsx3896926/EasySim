@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Eye, MagicWand, Play, Stack } from '@phosphor-icons/react';
 import { useElementSize } from '../hooks/useElementSize.js';
 
@@ -9,6 +9,7 @@ export default function StackupSiView({
   onReSolveSi,
   pcbPhysics,
   crosstalk = null,
+  emField2d = null,
   onImportTouchstone,
   customSParamsName = '',
   simRunning,
@@ -58,7 +59,15 @@ export default function StackupSiView({
         <div className="es-panel-header" style={{ height: 'auto', minHeight: 34, padding: '4px 10px', flexWrap: 'wrap', gap: 6 }}>
           <div className="es-panel-title" style={{ flexWrap: 'wrap', overflow: 'visible', whiteSpace: 'normal', gap: 6 }}>
             <Stack size={13} color="var(--accent)" />
-            <span>{upperTab === 'TDR' ? 'TDR 连续性 Z(t)' : 'S参数 S21/S11'}</span>
+            <span>
+              {upperTab === 'TDR'
+                ? 'TDR 连续性 Z(t)'
+                : upperTab === 'SPARAM'
+                ? 'S参数 S21/S11'
+                : upperTab === 'XTALK'
+                ? 'PCB 几何串扰'
+                : '2D 电磁场截面'}
+            </span>
             <div className="es-toolbar-inline">
               <button type="button" className={`es-chip ${upperTab === 'TDR' ? 'active' : ''}`} onClick={() => setUpperTab('TDR')}>
                 TDR Z(t)
@@ -68,6 +77,9 @@ export default function StackupSiView({
               </button>
               <button type="button" className={`es-chip ${upperTab === 'XTALK' ? 'active' : ''}`} onClick={() => setUpperTab('XTALK')}>
                 几何串扰
+              </button>
+              <button type="button" className={`es-chip ${upperTab === 'EM2D' ? 'active' : ''}`} onClick={() => setUpperTab('EM2D')}>
+                2D 电磁场
               </button>
             </div>
             <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 10.5, whiteSpace: 'nowrap' }}>
@@ -86,8 +98,10 @@ export default function StackupSiView({
             <TdrChart tdr={tdr} zTarget={res.zTargetOhm || 90} W={tdrSize.width} H={tdrSize.height} />
           ) : upperTab === 'SPARAM' ? (
             <SParamChart sParams={sParams} W={tdrSize.width} H={tdrSize.height} />
-          ) : (
+          ) : upperTab === 'XTALK' ? (
             <CrosstalkTable crosstalk={crosstalk} />
+          ) : (
+            <EmField2dView emField2d={emField2d} W={tdrSize.width} H={tdrSize.height} />
           )}
         </div>
       </div>
@@ -475,6 +489,108 @@ function CrosstalkTable({ crosstalk }) {
           同层邻近网络间距均高于耦合阈值，未检出显著平行串扰对。
         </div>
       )}
+    </div>
+  );
+}
+
+function EmField2dView({ emField2d, W, H }) {
+  const cvsRef = useRef(null);
+  const grid = emField2d?.eFieldGrid || [];
+
+  useEffect(() => {
+    const cvs = cvsRef.current;
+    if (!cvs || !grid.length) return;
+    const ny = grid.length;
+    const nx = grid[0].length || 1;
+    const cw = Math.max(240, Math.min(540, Math.round(W - 220)));
+    const ch = Math.max(120, Math.min(200, Math.round(H - 28)));
+    cvs.width = cw;
+    cvs.height = ch;
+    const ctx = cvs.getContext('2d');
+    const img = ctx.createImageData(cw, ch);
+
+    for (let py = 0; py < ch; py++) {
+      const gy = Math.min(ny - 1, Math.floor((py / Math.max(1, ch - 1)) * (ny - 1)));
+      for (let px = 0; px < cw; px++) {
+        const gx = Math.min(nx - 1, Math.floor((px / Math.max(1, cw - 1)) * (nx - 1)));
+        const u = Math.min(1, Math.max(0, grid[gy][gx] || 0));
+        // Dark indigo -> teal -> amber -> white electric field intensity colormap
+        let r, g, b;
+        if (u < 0.35) {
+          const k = u / 0.35;
+          r = Math.round(12 + k * 14);
+          g = Math.round(18 + k * 95);
+          b = Math.round(48 + k * 120);
+        } else if (u < 0.72) {
+          const k = (u - 0.35) / 0.37;
+          r = Math.round(26 + k * 212);
+          g = Math.round(113 + k * 45);
+          b = Math.round(168 - k * 130);
+        } else {
+          const k = (u - 0.72) / 0.28;
+          r = Math.round(238 + k * 17);
+          g = Math.round(158 + k * 90);
+          b = Math.round(38 + k * 195);
+        }
+        const i4 = (py * cw + px) * 4;
+        img.data[i4] = r;
+        img.data[i4 + 1] = g;
+        img.data[i4 + 2] = b;
+        img.data[i4 + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+
+    // Draw FR4 substrate top interface line & copper trace conductor(s)
+    const subY = Math.round((1 - (emField2d.hSubNorm || 0.24)) * ch);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.75)';
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(0, subY);
+    ctx.lineTo(cw, subY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = '#eab308';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1;
+    (emField2d.traceRectsNorm || []).forEach((tr) => {
+      const rx = Math.round(tr.x0Norm * cw);
+      const rw = Math.max(4, Math.round((tr.x1Norm - tr.x0Norm) * cw));
+      const ryTop = Math.round((1 - tr.y1Norm) * ch);
+      const rh = Math.max(4, Math.round((tr.y1Norm - tr.y0Norm) * ch));
+      ctx.fillRect(rx, ryTop, rw, rh);
+      ctx.strokeRect(rx, ryTop, rw, rh);
+    });
+  }, [emField2d, grid, W, H]);
+
+  if (!emField2d || !grid.length) {
+    return (
+      <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--scope-axis)', fontSize: 12 }}>
+        暂无 2D Laplace 截面电磁场数据
+      </div>
+    );
+  }
+  const isDiff = String(emField2d.mode || '').toUpperCase().includes('DIFF');
+
+  return (
+    <div style={{ display: 'flex', height: '100%', padding: '8px 12px', gap: 12, alignItems: 'center', overflow: 'hidden' }}>
+      <canvas ref={cvsRef} style={{ borderRadius: 3, border: '1px solid var(--border-strong)', flexShrink: 0 }} />
+      <div className="mono" style={{ flex: 1, fontSize: 10.5, color: 'var(--scope-fg)', lineHeight: 1.55, overflowY: 'auto' }}>
+        <div style={{ fontWeight: 700, color: 'var(--pass)', marginBottom: 4 }}>
+          {emField2d.solver} ({emField2d.stackupId}, {emField2d.elapsedMs}ms)
+        </div>
+        <div>{isDiff ? `差分阻抗 Zdiff_2D: ${emField2d.zDiffFieldOhm} Ω` : `特性阻抗 Z0_2D: ${emField2d.z0FieldOhm} Ω`}</div>
+        {isDiff && (
+          <div>奇/偶模: Zodd={emField2d.zOddOhm} Ω / Zeven={emField2d.zEvenOhm} Ω</div>
+        )}
+        <div>单位电容 C: {emField2d.cPfPerM} pF/m</div>
+        <div>单位电感 L: {emField2d.lNhPerM} nH/m</div>
+        <div>有效介电常数 ε_eff: {emField2d.erEff}</div>
+        {isDiff && (
+          <div>容性/感性耦合: Kc={emField2d.kcPct}% | Kl={emField2d.klPct}%</div>
+        )}
+      </div>
     </div>
   );
 }
