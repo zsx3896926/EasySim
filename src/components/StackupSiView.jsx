@@ -12,10 +12,18 @@ export default function StackupSiView({
   emField2d = null,
   onImportTouchstone,
   customSParamsName = '',
+  ibisResult = null,
+  onRunIbisSim,
   simRunning,
   renderMode = 'full', // 'canvas' | 'inspector' | 'full'
 }) {
-  const [upperTab, setUpperTab] = useState('TDR'); // 'TDR' | 'SPARAM'
+  const [upperTab, setUpperTab] = useState('TDR'); // 'TDR' | 'SPARAM' | 'XTALK' | 'EM2D' | 'IBIS'
+  const [ibisPreset, setIbisPreset] = useState('MIPI_DPHY_1G5');
+  const [ctleDb, setCtleDb] = useState(6.0);
+  const [dfeTap1, setDfeTap1] = useState(0.10);
+  const [ibisLenMm, setIbisLenMm] = useState(180);
+  const [ibisFileText, setIbisFileText] = useState('');
+  const [ibisFileName, setIbisFileName] = useState('');
   const stackup = siResult?.stackup;
   const available = siResult?.availableStackups || [];
   const res = siResult?.results || {};
@@ -66,9 +74,11 @@ export default function StackupSiView({
                 ? 'S参数 S21/S11'
                 : upperTab === 'XTALK'
                 ? 'PCB 几何串扰'
+                : upperTab === 'IBIS'
+                ? 'IBIS 通道与 CTLE/DFE'
                 : '2D 电磁场截面'}
             </span>
-            <div className="es-toolbar-inline">
+            <div className="es-toolbar-inline" style={{ flexWrap: 'wrap', gap: 4 }}>
               <button type="button" className={`es-chip ${upperTab === 'TDR' ? 'active' : ''}`} onClick={() => setUpperTab('TDR')}>
                 TDR Z(t)
               </button>
@@ -80,6 +90,18 @@ export default function StackupSiView({
               </button>
               <button type="button" className={`es-chip ${upperTab === 'EM2D' ? 'active' : ''}`} onClick={() => setUpperTab('EM2D')}>
                 2D 电磁场
+              </button>
+              <button
+                type="button"
+                className={`es-chip ${upperTab === 'IBIS' ? 'active' : ''}`}
+                onClick={() => {
+                  setUpperTab('IBIS');
+                  if (!ibisResult && onRunIbisSim) {
+                    onRunIbisSim({ ibisPreset, ctleBoostDb: ctleDb, dfeTap1, traceLenMm: ibisLenMm, ibisText: ibisFileText, filename: ibisFileName });
+                  }
+                }}
+              >
+                IBIS/均衡
               </button>
             </div>
             <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 10.5, whiteSpace: 'nowrap' }}>
@@ -100,6 +122,28 @@ export default function StackupSiView({
             <SParamChart sParams={sParams} W={tdrSize.width} H={tdrSize.height} />
           ) : upperTab === 'XTALK' ? (
             <CrosstalkTable crosstalk={crosstalk} />
+          ) : upperTab === 'IBIS' ? (
+            <IbisEqualizerView
+              ibisResult={ibisResult}
+              ibisPreset={ibisPreset}
+              setIbisPreset={setIbisPreset}
+              ctleDb={ctleDb}
+              setCtleDb={setCtleDb}
+              dfeTap1={dfeTap1}
+              setDfeTap1={setDfeTap1}
+              ibisLenMm={ibisLenMm}
+              setIbisLenMm={setIbisLenMm}
+              ibisFileName={ibisFileName}
+              onUploadIbis={(txt, fname) => {
+                setIbisFileText(txt);
+                setIbisFileName(fname);
+                if (onRunIbisSim) onRunIbisSim({ ibisPreset, ctleBoostDb: ctleDb, dfeTap1, traceLenMm: ibisLenMm, ibisText: txt, filename: fname });
+              }}
+              onRun={() => onRunIbisSim && onRunIbisSim({ ibisPreset, ctleBoostDb: ctleDb, dfeTap1, traceLenMm: ibisLenMm, ibisText: ibisFileText, filename: ibisFileName })}
+              simRunning={simRunning}
+              W={tdrSize.width}
+              H={tdrSize.height}
+            />
           ) : (
             <EmField2dView emField2d={emField2d} W={tdrSize.width} H={tdrSize.height} />
           )}
@@ -684,5 +728,126 @@ function EyeChart({ eye, W, H }) {
         return <path key={idx} d={d} fill="none" stroke="var(--ch3)" strokeWidth="1.25" opacity="0.48" />;
       })}
     </svg>
+  );
+}
+
+function IbisEqualizerView({
+  ibisResult,
+  ibisPreset,
+  setIbisPreset,
+  ctleDb,
+  setCtleDb,
+  dfeTap1,
+  setDfeTap1,
+  ibisLenMm,
+  setIbisLenMm,
+  ibisFileName,
+  onUploadIbis,
+  onRun,
+  simRunning,
+}) {
+  const presets = [
+    { id: 'USB2_HS_480M', label: 'USB 2.0 HS (480M)', defCtle: 0, defDfe: 0 },
+    { id: 'MIPI_DPHY_1G5', label: 'MIPI D-PHY (1.5G)', defCtle: 3.5, defDfe: 0.05 },
+    { id: 'HDMI_TMDS_3G4', label: 'HDMI TMDS (3.4G)', defCtle: 6.0, defDfe: 0.10 },
+    { id: 'PCIE_GEN3_8G_CTLE', label: 'PCIe Gen3 / SFP+ (8G)', defCtle: 9.5, defDfe: 0.18 },
+  ];
+
+  const renderMiniEye = (traces, title, col) => {
+    if (!traces?.length) return null;
+    const wE = 250;
+    const hE = 115;
+    const allV = traces.flat();
+    const vMax = Math.max(0.15, ...allV, -Math.min(-0.15, ...allV)) * 1.15;
+    const nPts = traces[0].length;
+    const toX = (i) => 8 + (i / Math.max(1, nPts - 1)) * (wE - 16);
+    const toY = (v) => 18 + (1 - (v + vMax) / (2 * vMax)) * (hE - 24);
+    return (
+      <div style={{ flex: 1, minWidth: 180, background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 3, padding: '4px 6px' }}>
+        <div className="mono" style={{ fontSize: 10, fontWeight: 700, color: col, marginBottom: 2 }}>{title}</div>
+        <svg viewBox={`0 0 ${wE} ${hE}`} style={{ width: '100%', height: 108, display: 'block' }}>
+          <line x1="8" y1={toY(0)} x2={wE - 8} y2={toY(0)} stroke="var(--scope-grid)" strokeDasharray="3 3" />
+          {traces.slice(0, 14).map((seg, i) => (
+            <path
+              key={i}
+              d={seg.map((v, k) => `${k === 0 ? 'M' : 'L'}${toX(k).toFixed(1)},${toY(v).toFixed(1)}`).join(' ')}
+              fill="none"
+              stroke={col}
+              strokeWidth="1.2"
+              opacity="0.62"
+            />
+          ))}
+        </svg>
+      </div>
+    );
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: '6px 10px', gap: 6, overflow: 'auto', background: 'var(--bg-canvas)' }}>
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+        <select
+          className="es-select"
+          style={{ height: 23, fontSize: 10.5, width: 175 }}
+          value={ibisPreset}
+          onChange={(e) => {
+            const pid = e.target.value;
+            setIbisPreset(pid);
+            const found = presets.find((p) => p.id === pid);
+            if (found) {
+              setCtleDb(found.defCtle);
+              setDfeTap1(found.defDfe);
+            }
+          }}
+        >
+          {presets.map((p) => (
+            <option key={p.id} value={p.id}>{p.label}</option>
+          ))}
+        </select>
+        <label className="mono" style={{ fontSize: 10, display: 'flex', alignItems: 'center', gap: 4 }}>
+          CTLE:{ctleDb}dB
+          <input type="range" min="0" max="12" step="0.5" value={ctleDb} onChange={(e) => setCtleDb(Number(e.target.value))} style={{ width: 64 }} />
+        </label>
+        <label className="mono" style={{ fontSize: 10, display: 'flex', alignItems: 'center', gap: 4 }}>
+          DFE:{dfeTap1}
+          <input type="range" min="0" max="0.28" step="0.02" value={dfeTap1} onChange={(e) => setDfeTap1(Number(e.target.value))} style={{ width: 58 }} />
+        </label>
+        <label className="mono" style={{ fontSize: 10, display: 'flex', alignItems: 'center', gap: 4 }}>
+          线长:{ibisLenMm}mm
+          <input type="range" min="30" max="280" step="10" value={ibisLenMm} onChange={(e) => setIbisLenMm(Number(e.target.value))} style={{ width: 58 }} />
+        </label>
+        <label className="es-chip" style={{ cursor: 'pointer' }} title="上传原厂 .ibs IBIS I/O 驱动模型">
+          {ibisFileName ? `.ibs: ${ibisFileName.slice(0, 12)}` : '导入 .ibs 模型'}
+          <input
+            type="file"
+            accept=".ibs,.txt"
+            style={{ display: 'none' }}
+            onChange={async (e) => {
+              const f = e.target.files?.[0];
+              if (f) onUploadIbis(await f.text(), f.name);
+              e.target.value = '';
+            }}
+          />
+        </label>
+        <button type="button" className="es-tbtn es-tbtn-primary" style={{ height: 22, padding: '0 8px' }} disabled={simRunning} onClick={onRun}>
+          <Play size={10} weight="fill" /> 运行 IBIS+均衡
+        </button>
+      </div>
+
+      {ibisResult ? (
+        <>
+          <div className="mono" style={{ fontSize: 10.5, color: ibisResult.status === 'PASS' ? 'var(--pass)' : 'var(--warn)', fontWeight: 600 }}>
+            {ibisResult.summary} | Rdrv={ibisResult.ibisModel?.rDrvOhm}Ω Ccomp={ibisResult.ibisModel?.cCompPf}pF
+          </div>
+          <div style={{ display: 'flex', gap: 8, flex: 1, minHeight: 0 }}>
+            {renderMiniEye(ibisResult.eyeTracesRaw, `均衡前原始眼图 (眼高 ${ibisResult.rawEyeHeightPct}% | 眼宽 ${ibisResult.rawEyeWidthPs}ps)`, 'var(--crit)')}
+            {renderMiniEye(ibisResult.eyeTracesEq, `CTLE+DFE 均衡后 (眼高 ${ibisResult.eqEyeHeightPct}% | 眼宽 ${ibisResult.eqEyeWidthPs}ps)`, 'var(--pass)')}
+          </div>
+        </>
+      ) : (
+        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: 11.5 }}>
+          选择高速接口 IBIS 模型或导入 .ibs 文件后点击「运行 IBIS+均衡」
+        </div>
+      )}
+    </div>
   );
 }

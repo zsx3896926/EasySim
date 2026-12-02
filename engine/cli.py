@@ -35,15 +35,17 @@ from engine.dvt_runner import run_dvt_suite
 from engine.em_field_2d import solve_2d_em_cross_section
 from engine.emc_surge import compute_conducted_emi, run_esd_surge_test
 from engine.epro2_writer import compute_eco_diff, export_patched_epro2
+from engine.ibis_channel import IBIS_PRESETS, parse_ibis_text, run_ibis_channel_sim
 from engine.ir_vision_calibrator import calibrate_thermal_from_ir_image
 from engine.jlc_si import JLC_STACKUPS, parse_touchstone_sparam, run_jlc_dfm_audit, solve_jlc_signal_integrity
 from engine.jlceda_parser import ingest_jlceda_path
 from engine.lcsc_models import estimate_bom_cost_cny, find_lcsc_alternatives
 from engine.loop_stability import analyze_digital_bus_timing, compute_loop_stability, run_time_domain_injection_fra
-from engine.ngspice_bridge import compare_solvers_with_ngspice, get_ngspice_info, run_ngspice_batch
+from engine.ngspice_bridge import compare_solvers_with_ngspice, get_ngspice_info, run_ngspice_batch, run_ngspice_switching_cycle
 from engine.optimizer import compute_instant_optimizations, run_pareto_optimization, verify_ai_action
 from engine.pcb_crosstalk import analyze_pcb_crosstalk
-from engine.pcb_physics import solve_pcb_thermal_and_pdn
+from engine.pcb_physics import solve_pcb_thermal_and_pdn, solve_pcb_transient_thermal
+from engine.power_tree import extract_power_tree
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
 from engine.schematic_synth import netlist_matches_sheets, synthesize_schematic_from_spice
 from engine.sim_calibrator import calibrate_from_measured_csv, calibrate_thermal_from_ir
@@ -270,6 +272,7 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             "loopStability": compute_loop_stability(netlist),
             "busTiming": analyze_digital_bus_timing(project, netlist),
             "domains": slice_project_domains(project, netlist),
+            "powerTree": extract_power_tree(project, netlist, op_res.get("nodes")),
             "dfmChecks": dfm,
             "bomCost": estimate_bom_cost_cny(project.get("bom") or []),
             "bomAlternatives": find_lcsc_alternatives(project.get("bom") or []),
@@ -503,6 +506,65 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             copper_oz=float(req.get("copperOz", 1.0)),
             initial_h=float(req.get("convectionH", 12.5)),
         )
+
+    if action == "ibis_channel":
+        custom_ibis = None
+        if req.get("ibisText"):
+            custom_ibis = parse_ibis_text(str(req["ibisText"]), filename=str(req.get("filename") or "custom.ibs"))
+        elif req.get("customIbis"):
+            custom_ibis = req["customIbis"]
+        return {
+            **run_ibis_channel_sim(
+                stackup_id=str(req.get("stackupId", "JLC04161H-7628")),
+                mode=str(req.get("mode", "DIFF_MICROSTRIP")),
+                trace_w_mm=float(req.get("traceWidthMm", 0.22)),
+                trace_gap_mm=float(req.get("traceGapMm", 0.15)),
+                trace_len_mm=float(req.get("traceLenMm", 45.0)),
+                data_rate_mbps=float(req["dataRateMbps"]) if req.get("dataRateMbps") else None,
+                ibis_preset=str(req.get("ibisPreset", "MIPI_DPHY_1G5")),
+                custom_ibis=custom_ibis,
+                ctle_boost_db=float(req["ctleBoostDb"]) if req.get("ctleBoostDb") is not None else None,
+                dfe_tap1=float(req["dfeTap1"]) if req.get("dfeTap1") is not None else None,
+                via_transitions=int(req.get("viaTransitions", 0)),
+                stub_mm=float(req.get("stubMm", 0.0)),
+            ),
+            "availablePresets": [{"id": k, "name": v["name"], "rateMbps": v["defaultRateMbps"]} for k, v in IBIS_PRESETS.items()],
+        }
+
+    if action == "ngspice_switching":
+        netlist = str(req.get("netlist") or (req.get("project") or {}).get("spiceNetlist") or "")
+        res = run_ngspice_switching_cycle(netlist)
+        if not res:
+            return {"available": False, "summary": "ngspice 逐周期开关仿真未完成"}
+        return {"available": True, **res}
+
+    if action == "pcb_transient_thermal":
+        project = req.get("project") or {}
+        pcb = req.get("pcb") or project.get("pcb") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        comp_p = req.get("componentPowerW")
+        if comp_p is None:
+            sp_op = run_spice_bundle(netlist, analyses=["OP"], temp_c=float(req.get("ambientC", 25.0))).get("op", {})
+            comp_p = sp_op.get("componentPowerW", {})
+        return solve_pcb_transient_thermal(
+            pcb,
+            comp_power_w=comp_p,
+            ambient_c=float(req.get("ambientC", 25.0)),
+            convection_h=float(req.get("convectionH", 12.5)),
+            copper_oz=float(req.get("copperOz", 1.0)),
+            duration_s=float(req.get("durationS", 24.0)),
+            pulse_mult=float(req.get("pulseMult", 1.0)),
+            pulse_start_s=float(req.get("pulseStartS", 6.0)),
+            pulse_dur_s=float(req.get("pulseDurS", 3.0)),
+        )
+
+    if action == "power_tree":
+        project = req.get("project") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        op_nodes = req.get("opNodes")
+        if op_nodes is None and netlist:
+            op_nodes = run_spice_bundle(netlist, analyses=["OP"]).get("op", {}).get("nodes")
+        return extract_power_tree(project, netlist, op_nodes=op_nodes)
 
     raise ValueError(f"Unknown RPC action: {action}")
 

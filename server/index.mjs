@@ -1280,6 +1280,74 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === '/api/simulate/ibis-channel' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = await physics.call({
+        action: 'ibis_channel',
+        stackupId: body.stackupId || 'JLC04161H-7628',
+        mode: body.mode || 'DIFF_MICROSTRIP',
+        traceWidthMm: body.traceWidthMm ?? 0.22,
+        traceGapMm: body.traceGapMm ?? 0.15,
+        traceLenMm: body.traceLenMm ?? 45.0,
+        dataRateMbps: body.dataRateMbps || null,
+        ibisPreset: body.ibisPreset || 'MIPI_DPHY_1G5',
+        ibisText: body.ibisText || '',
+        filename: body.filename || 'custom.ibs',
+        ctleBoostDb: body.ctleBoostDb ?? null,
+        dfeTap1: body.dfeTap1 ?? null,
+        viaTransitions: body.viaTransitions ?? 0,
+        stubMm: body.stubMm ?? 0.0,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/simulate/ngspice-switching' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      const result = await physics.call({
+        action: 'ngspice_switching',
+        project: proj || {},
+        netlist: body.netlist || proj?.spiceNetlist || '',
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/simulate/pcb-transient-thermal' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      const result = await physics.call({
+        action: 'pcb_transient_thermal',
+        project: proj || {},
+        pcb: body.pcb || proj?.pcb || {},
+        netlist: body.netlist || proj?.spiceNetlist || '',
+        componentPowerW: body.componentPowerW || null,
+        ambientC: body.ambientC ?? 25.0,
+        convectionH: body.convectionH ?? 12.5,
+        copperOz: body.copperOz ?? 1.0,
+        durationS: body.durationS ?? 24.0,
+        pulseMult: body.pulseMult ?? 1.0,
+        pulseStartS: body.pulseStartS ?? 6.0,
+        pulseDurS: body.pulseDurS ?? 3.0,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/project/power-tree' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      const result = await physics.call({
+        action: 'power_tree',
+        project: proj || {},
+        netlist: body.netlist || proj?.spiceNetlist || '',
+        opNodes: body.opNodes || null,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
     if (pathname === '/api/ai/verify-action' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const proj = body.project || projectStore.get(body.projectId);

@@ -75,6 +75,8 @@ export default function PcbPhysicsView({
   onCalibrateThermal,
   onCalibrateThermalImage,
   onApplyThermalCal,
+  transientThermal = null,
+  onRunTransientThermal,
 }) {
   const [localFieldMode, setLocalFieldMode] = useState('THERMAL');
   const fieldMode = fieldModeProp || localFieldMode;
@@ -100,7 +102,7 @@ export default function PcbPhysicsView({
   const useCanvasTracks = (pcb.tracks?.length || 0) > 250 || (pcb.vias?.length || 0) > 250;
 
   useEffect(() => {
-    if (renderMode === 'inspector' || fieldMode === 'PDN_Z') return;
+    if (renderMode === 'inspector' || fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH') return;
     const cvs = canvasRef.current;
     if (!cvs) return;
     const grid = fieldMode === 'THERMAL' ? thermal?.fieldC : pdn?.fieldDropMv;
@@ -286,7 +288,18 @@ export default function PcbPhysicsView({
           >
             <Stack size={12} /> PDN Z(f)
           </button>
-          {fieldMode !== 'PDN_Z' && (
+          <button
+            type="button"
+            className={`es-chip ${fieldMode === 'TRAN_TH' ? 'active' : ''}`}
+            onClick={() => {
+              setFieldMode('TRAN_TH');
+              if (!transientThermal && onRunTransientThermal) onRunTransientThermal(1.0);
+            }}
+            title="2.5D 瞬态热扩散 ODE T(t) 升温与脉冲过载曲线"
+          >
+            <Fire size={12} /> 瞬态 T(t)
+          </button>
+          {fieldMode !== 'PDN_Z' && fieldMode !== 'TRAN_TH' && (
             <>
               <button
                 type="button"
@@ -337,18 +350,24 @@ export default function PcbPhysicsView({
           flex: 1,
           position: 'relative',
           overflow: 'hidden',
-          backgroundColor: fieldMode === 'PDN_Z' ? 'var(--scope-bg)' : '#101318',
-          backgroundImage: fieldMode === 'PDN_Z' ? 'none' : 'radial-gradient(#232934 1px, transparent 1px)',
+          backgroundColor: fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH' ? 'var(--scope-bg)' : '#101318',
+          backgroundImage: fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH' ? 'none' : 'radial-gradient(#232934 1px, transparent 1px)',
           backgroundSize: '16px 16px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          padding: fieldMode === 'PDN_Z' ? 12 : 24,
+          padding: fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH' ? 12 : 24,
           userSelect: 'none',
         }}
       >
         {fieldMode === 'PDN_Z' ? (
           <PdnImpedancePlot pdnZ={pcbPhysics?.pdnImpedance} />
+        ) : fieldMode === 'TRAN_TH' ? (
+          <TransientThermalPlot
+            transientThermal={transientThermal}
+            onRunTransientThermal={onRunTransientThermal}
+            simRunning={simRunning}
+          />
         ) : (
         <>
         <div
@@ -946,6 +965,114 @@ function PdnImpedancePlot({ pdnZ }) {
           反谐振尖峰 {pdnZ.peakZOhm}Ω ({pdnZ.peakFreqMhz}MHz)
         </text>
       </svg>
+    </div>
+  );
+}
+
+function TransientThermalPlot({ transientThermal, onRunTransientThermal, simRunning }) {
+  const th = transientThermal;
+  const times = th?.timeS || [];
+  const hotspots = th?.topHotspots || [];
+  const cols = ['#ef4444', '#f59e0b', '#38bdf8', '#22c55e'];
+  const W = 760;
+  const H = 350;
+  const PAD = { l: 58, r: 24, t: 26, b: 34 };
+  const pw = W - PAD.l - PAD.r;
+  const ph = H - PAD.t - PAD.b;
+
+  const tMax = times.length ? times[times.length - 1] : 24;
+  let yMin = 20;
+  let yMax = 135;
+  if (hotspots.length) {
+    const allC = hotspots.flatMap((h) => h.curveC || []);
+    yMin = Math.floor(Math.min(20, ...allC) / 5) * 5;
+    yMax = Math.max(90, Math.ceil((Math.max(...allC, 80) + 12) / 10) * 10);
+  }
+  const toX = (t) => PAD.l + (t / Math.max(1, tMax)) * pw;
+  const toY = (c) => PAD.t + (1 - (c - yMin) / Math.max(10, yMax - yMin)) * ph;
+
+  return (
+    <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div className="mono" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, padding: '2px 8px', color: 'var(--text-secondary)', gap: 8, flexWrap: 'wrap' }}>
+        <span>{th ? th.summary : '2.5D 瞬态热扩散 T(t) 升温与脉冲热冲击求解器'}</span>
+        {onRunTransientThermal && (
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              className={`es-chip ${th && th.pulseMult <= 1.1 ? 'active' : ''}`}
+              disabled={simRunning}
+              onClick={() => onRunTransientThermal(1.0)}
+            >
+              冷启动 T(t)
+            </button>
+            <button
+              type="button"
+              className={`es-chip ${th && th.pulseMult > 1.1 ? 'active' : ''}`}
+              disabled={simRunning}
+              onClick={() => onRunTransientThermal(2.5)}
+            >
+              2.5x 脉冲过载
+            </button>
+          </div>
+        )}
+      </div>
+      {!times.length || !hotspots.length ? (
+        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--scope-axis)', fontSize: 12 }}>
+          点击上方「冷启动 T(t)」或「2.5x 脉冲过载」计算 FR4+铜箔热容瞬态结温曲线
+        </div>
+      ) : (
+        <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', flex: 1, minHeight: 0 }}>
+          {th.pulseMult > 1.05 && (
+            <rect
+              x={toX(th.pulseStartS)}
+              y={PAD.t}
+              width={Math.max(4, toX(th.pulseStartS + th.pulseDurS) - toX(th.pulseStartS))}
+              height={ph}
+              fill="rgba(239, 68, 68, 0.12)"
+            />
+          )}
+          {[0, 0.25, 0.5, 0.75, 1].map((f, idx) => {
+            const y = PAD.t + f * ph;
+            const cVal = yMax - f * (yMax - yMin);
+            return (
+              <g key={idx}>
+                <line x1={PAD.l} y1={y} x2={W - PAD.r} y2={y} stroke="var(--scope-grid)" />
+                <text x={PAD.l - 6} y={y + 3.5} textAnchor="end" fill="var(--scope-axis)" fontSize="9.5" fontFamily="Consolas">
+                  {cVal.toFixed(0)}°C
+                </text>
+              </g>
+            );
+          })}
+          {[0, 0.25, 0.5, 0.75, 1].map((f, idx) => {
+            const tv = f * tMax;
+            return (
+              <text key={`tx-${idx}`} x={toX(tv)} y={H - 10} textAnchor="middle" fill="var(--scope-axis)" fontSize="9.5" fontFamily="Consolas">
+                {tv.toFixed(1)}s
+              </text>
+            );
+          })}
+          {125 >= yMin && 125 <= yMax && (
+            <g>
+              <line x1={PAD.l} y1={toY(125)} x2={W - PAD.r} y2={toY(125)} stroke="var(--crit)" strokeWidth="1" strokeDasharray="4 3" />
+              <text x={W - PAD.r - 4} y={toY(125) - 4} textAnchor="end" fill="var(--crit)" fontSize="9.5" fontFamily="Consolas">
+                IC 结温上限 125°C
+              </text>
+            </g>
+          )}
+          {hotspots.map((hp, idx) => {
+            const col = cols[idx % cols.length];
+            const d = (hp.curveC || []).map((v, i) => `${i === 0 ? 'M' : 'L'}${toX(times[i]).toFixed(1)},${toY(v).toFixed(1)}`).join(' ');
+            return (
+              <g key={`${hp.des}-${idx}`}>
+                <path d={d} fill="none" stroke={col} strokeWidth="2.1" />
+                <text x={PAD.l + 10 + idx * 150} y={PAD.t + 14} fill={col} fontSize="10" fontFamily="Consolas" fontWeight="bold">
+                  {hp.des}: 峰值 {hp.peakTjC}°C
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      )}
     </div>
   );
 }

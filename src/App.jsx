@@ -99,6 +99,9 @@ export default function App() {
   const [tdFraResult, setTdFraResult] = useState(null);
   const [ngspiceInfo, setNgspiceInfo] = useState(null);
   const [ngspiceCompare, setNgspiceCompare] = useState(null);
+  const [swCycleResult, setSwCycleResult] = useState(null);
+  const [transientThermal, setTransientThermal] = useState(null);
+  const [ibisResult, setIbisResult] = useState(null);
   const [undoStack, setUndoStack] = useState([]);
   const [redoStack, setRedoStack] = useState([]);
 
@@ -208,6 +211,9 @@ export default function App() {
       setThermalCalResult(null);
       setTdFraResult(null);
       setNgspiceCompare(null);
+      setSwCycleResult(null);
+      setTransientThermal(null);
+      setIbisResult(null);
       setUndoStack([]);
       setRedoStack([]);
       setSchZoom(1.0);
@@ -903,6 +909,135 @@ export default function App() {
     } finally {
       setSimRunning(false);
     }
+  };
+
+  const handleRotateSchematicPart = (des) => {
+    if (!activeProject || !des) return;
+    pushUndoSnapshot(activeProject, netlist, pcbEnv, siConfig);
+    const sheetTargetIdx = Math.min(activeSheetIdx, Math.max(0, (activeProject.sheets || []).length - 1));
+    const nextProj = {
+      ...activeProject,
+      sheets: (activeProject.sheets || []).map((sh, sIdx) => {
+        if (sIdx !== sheetTargetIdx) return sh;
+        return {
+          ...sh,
+          parts: (sh.parts || []).map((pt) => {
+            if (pt.des !== des) return pt;
+            const cx = pt.cx ?? pt.x + pt.w * 0.5;
+            const cy = pt.cy ?? pt.y + pt.h * 0.5;
+            const nextRot = ((pt.rot || 0) + 90) % 360;
+            const rotPt = (px, py) => ({
+              x: Number((cx - (py - cy)).toFixed(1)),
+              y: Number((cy + (px - cx)).toFixed(1)),
+            });
+            return {
+              ...pt,
+              rot: nextRot,
+              pins: (pt.pins || []).map((p) => ({ ...p, ...rotPt(p.x, p.y) })),
+            };
+          }),
+        };
+      }),
+    };
+    setActiveProject(nextProj);
+  };
+
+  const handleRunSwitchingCycle = async () => {
+    if (!activeProject) return;
+    setErrorBanner('');
+    setSimRunning(true);
+    try {
+      const resp = await fetch('/api/simulate/ngspice-switching', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: activeProject, netlist }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Switching cycle simulation failed');
+      setSwCycleResult(data);
+    } catch (err) {
+      setErrorBanner(`ngspice 开关周期仿真失败: ${err.message}`);
+    } finally {
+      setSimRunning(false);
+    }
+  };
+
+  const handleRunTransientThermal = async (pulseMult = 1.0) => {
+    if (!activeProject) return;
+    setErrorBanner('');
+    setSimRunning(true);
+    try {
+      const resp = await fetch('/api/simulate/pcb-transient-thermal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: activeProject,
+          netlist,
+          componentPowerW: simData?.spice?.op?.componentPowerW || null,
+          ambientC: pcbEnv.ambientC,
+          convectionH: pcbEnv.convectionH,
+          copperOz: pcbEnv.copperOz,
+          durationS: 24.0,
+          pulseMult,
+          pulseStartS: 6.0,
+          pulseDurS: 3.0,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Transient thermal solve failed');
+      setTransientThermal(data);
+    } catch (err) {
+      setErrorBanner(`PCB 瞬态热计算失败: ${err.message}`);
+    } finally {
+      setSimRunning(false);
+    }
+  };
+
+  const handleRunIbisSim = async ({ ibisPreset, ctleBoostDb, dfeTap1, traceLenMm, ibisText = '', filename = '' }) => {
+    setErrorBanner('');
+    setSimRunning(true);
+    try {
+      const resp = await fetch('/api/simulate/ibis-channel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          stackupId: siConfig.stackupId,
+          mode: siConfig.mode,
+          traceWidthMm: siConfig.traceWidthMm,
+          traceGapMm: siConfig.traceGapMm,
+          traceLenMm: traceLenMm ?? siConfig.traceLenMm,
+          viaTransitions: siConfig.viaTransitions ?? 0,
+          stubMm: siConfig.stubMm ?? 0,
+          ibisPreset,
+          ctleBoostDb,
+          dfeTap1,
+          ibisText,
+          filename,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'IBIS channel sim failed');
+      setIbisResult(data);
+    } catch (err) {
+      setErrorBanner(`IBIS 通道均衡仿真失败: ${err.message}`);
+    } finally {
+      setSimRunning(false);
+    }
+  };
+
+  const handleReplaceBomPart = async (alt) => {
+    if (!activeProject || !alt?.des) return;
+    pushUndoSnapshot(activeProject, netlist, pcbEnv, siConfig);
+    const nextProj = {
+      ...activeProject,
+      bom: (activeProject.bom || []).map((b) =>
+        String(b.des).toUpperCase() === String(alt.des).toUpperCase()
+          ? { ...b, mpn: alt.altMpn, lcsc: alt.altLcsc }
+          : b
+      ),
+    };
+    setActiveProject(nextProj);
+    await runFullSimulation(nextProj, netlist, pcbEnv, siConfig, true);
   };
 
   const handleUpdateTrackWidth = async (netName, widthMm) => {
@@ -1648,6 +1783,7 @@ export default function App() {
             onCloseTree={() => setShowTree(false)}
             domains={simData?.domains || []}
             onSelectDomain={handleSelectDomain}
+            powerTree={simData?.powerTree || null}
           />
         ) : (
           <div />
@@ -1727,6 +1863,7 @@ export default function App() {
                   onAddComponent={handleAddComponent}
                   onDeleteComponent={handleDeleteComponent}
                   onMoveSchematicPart={handleMoveSchematicPart}
+                  onRotateSchematicPart={handleRotateSchematicPart}
                   onConnectPins={handleConnectPins}
                   onDeleteWire={handleDeleteWire}
                 />
@@ -1759,6 +1896,8 @@ export default function App() {
                   ngspiceCompare={ngspiceCompare}
                   onCompareNgspice={handleCompareNgspice}
                   onClearNgspiceCompare={() => setNgspiceCompare(null)}
+                  swCycleResult={swCycleResult}
+                  onRunSwitchingCycle={handleRunSwitchingCycle}
                   simRunning={simRunning}
                 />
               </div>
@@ -1788,6 +1927,7 @@ export default function App() {
                 onAddComponent={handleAddComponent}
                 onDeleteComponent={handleDeleteComponent}
                 onMoveSchematicPart={handleMoveSchematicPart}
+                onRotateSchematicPart={handleRotateSchematicPart}
                 onConnectPins={handleConnectPins}
                 onDeleteWire={handleDeleteWire}
               />
@@ -1811,6 +1951,8 @@ export default function App() {
                 onMoveFootprint={handleMoveFootprint}
                 onAddThermalVia={handleAddThermalVia}
                 onAddCopperPour={handleAddCopperPour}
+                transientThermal={transientThermal}
+                onRunTransientThermal={handleRunTransientThermal}
                 simRunning={simRunning}
               />
             </Suspense>
@@ -1829,6 +1971,8 @@ export default function App() {
                 emField2d={simData?.emField2d}
                 onImportTouchstone={handleImportTouchstone}
                 customSParamsName={customSParamsName}
+                ibisResult={ibisResult}
+                onRunIbisSim={handleRunIbisSim}
                 simRunning={simRunning}
               />
             </Suspense>
@@ -1850,6 +1994,8 @@ export default function App() {
                 emiResult={simData?.emi}
                 loopStability={simData?.loopStability}
                 busTiming={simData?.busTiming}
+                powerTree={simData?.powerTree || null}
+                onReplaceBomPart={handleReplaceBomPart}
                 onResetBaseline={() =>
                   setBaselineSnapshot({
                     maxTjC: Number(simData?.pcbPhysics?.thermal?.maxJunctionC ?? 25),

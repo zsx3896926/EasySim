@@ -23,15 +23,17 @@ from engine.dvt_runner import run_dvt_suite
 from engine.em_field_2d import solve_2d_em_cross_section
 from engine.emc_surge import compute_conducted_emi, run_esd_surge_test
 from engine.epro2_writer import compute_eco_diff, export_patched_epro2
+from engine.ibis_channel import parse_ibis_text, run_ibis_channel_sim
 from engine.ir_vision_calibrator import calibrate_thermal_from_ir_image, generate_synthetic_ir_png
 from engine.jlc_si import parse_touchstone_sparam, solve_jlc_signal_integrity
 from engine.jlceda_parser import ingest_jlceda_path
 from engine.lcsc_models import estimate_bom_cost_cny, find_lcsc_alternatives, lookup_lcsc_part
 from engine.loop_stability import analyze_digital_bus_timing, compute_loop_stability, run_time_domain_injection_fra
-from engine.ngspice_bridge import find_ngspice_binary, run_ngspice_batch, translate_to_standard_ngspice
+from engine.ngspice_bridge import find_ngspice_binary, run_ngspice_batch, run_ngspice_switching_cycle, translate_to_standard_ngspice
 from engine.optimizer import compute_instant_optimizations, run_pareto_optimization, verify_ai_action
 from engine.pcb_crosstalk import analyze_pcb_crosstalk
-from engine.pcb_physics import solve_pcb_thermal_and_pdn
+from engine.pcb_physics import solve_pcb_thermal_and_pdn, solve_pcb_transient_thermal
+from engine.power_tree import extract_power_tree
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
 from engine.schematic_synth import synthesize_schematic_from_spice
 from engine.sim_calibrator import calibrate_from_measured_csv, calibrate_thermal_from_ir
@@ -946,6 +948,104 @@ R_INT a b 10k
         self.assertNotIn("TOL=", joined)
         self.assertNotIn("ISAT=", joined)
         self.assertNotIn("VRATED=", joined)
+
+    def test_53_ibis_parser_and_ctle_dfe_channel_eye_recovery(self):
+        """Verifies IBIS ASCII parsing and CTLE + 1-tap DFE recovery on high-speed lossy channels."""
+        ibis_sample = """[IBIS Ver] 5.0
+[Component] JLC_SERDES_TX
+[Package]
+R_pkg 0.25 0.20 0.35
+L_pkg 1.1nH 0.8nH 1.5nH
+C_pkg 0.28pF 0.20pF 0.40pF
+[Model] SERDES_TX_DIFF
+Model_type Output
+C_comp 0.65pF 0.50pF 0.90pF
+[Voltage Range] 0.85V 0.78V 0.92V
+[Pulldown]
+0.0 0.0
+0.40 -9.0m
+0.80 -17.5m
+[Ramp]
+dV/dt_r 0.48/55p 0.50/40p 0.45/70p
+"""
+        parsed = parse_ibis_text(ibis_sample, "serdes_tx.ibs")
+        self.assertEqual(parsed["modelName"], "SERDES_TX_DIFF")
+        self.assertAlmostEqual(parsed["cCompPf"], 0.65, delta=0.05)
+        self.assertTrue(30.0 <= parsed["rDrvOhm"] <= 60.0)
+        sim = run_ibis_channel_sim(
+            stackup_id="JLC04161H-7628",
+            mode="DIFF_MICROSTRIP",
+            trace_w_mm=0.18,
+            trace_gap_mm=0.15,
+            trace_len_mm=120.0,
+            data_rate_mbps=8000.0,
+            ibis_preset="PCIE_GEN3_8G_CTLE",
+            custom_ibis=parsed,
+            ctle_boost_db=9.5,
+            dfe_tap1=0.18,
+        )
+        self.assertGreater(sim["eqEyeHeightPct"], sim["rawEyeHeightPct"])
+        self.assertGreaterEqual(len(sim["eyeTracesEq"]), 10)
+
+    def test_54_ngspice_cycle_by_cycle_buck_sw_ringing(self):
+        """Verifies real ngspice-44.2 solves synchronous MOSFET Buck cycle-by-cycle SW overshoot ringing."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        res = run_ngspice_switching_cycle(buck["spiceNetlist"])
+        self.assertIsNotNone(res)
+        self.assertIn("ngspice", res["solverBackend"])
+        self.assertGreater(res["swPeakV"], 12.0)
+        self.assertGreater(res["ilRippleApp"], 0.05)
+        self.assertGreater(len(res["timeS"]), 100)
+
+    def test_55_pcb_transient_thermal_ode_and_pulse_surge(self):
+        """Verifies 2.5D transient thermal ODE cold-start T(t) curve and 2.5x pulse overload spike."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        ldo = projs["jlc-ldo-3v3-mcu"]
+        sp_op = run_spice_bundle(ldo["spiceNetlist"], analyses=["OP"])["op"]
+        cold = solve_pcb_transient_thermal(ldo["pcb"], sp_op["componentPowerW"], duration_s=24.0, pulse_mult=1.0)
+        pulse = solve_pcb_transient_thermal(ldo["pcb"], sp_op["componentPowerW"], duration_s=24.0, pulse_mult=2.5, pulse_start_s=6.0, pulse_dur_s=3.0)
+        self.assertGreater(len(cold["timeS"]), 20)
+        self.assertGreater(cold["peakTransientTjC"], 40.0)
+        self.assertGreater(pulse["peakTransientTjC"], cold["peakTransientTjC"])
+
+    def test_56_power_tree_extractor_builtin_and_12layer_board(self):
+        """Verifies hierarchical power tree & sequencing extraction on preset and 12-layer QuadVision .epro2."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        ldo = projs["jlc-ldo-3v3-mcu"]
+        pt_ldo = extract_power_tree(ldo, ldo["spiceNetlist"])
+        self.assertGreaterEqual(pt_ldo["regulatorCount"], 1)
+        self.assertEqual(pt_ldo["overallStatus"], "CRITICAL")  # 12V -> 3.3V LDO drop alert
+
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if real_12l.is_file():
+            qproj = ingest_jlceda_path(real_12l)
+            pt_big = extract_power_tree(qproj, qproj["spiceNetlist"])
+            self.assertGreaterEqual(pt_big["regulatorCount"], 3)
+            self.assertGreaterEqual(pt_big["railCount"], 5)
+            self.assertGreaterEqual(len(pt_big["stages"]), 2)
+
+    def test_57_phase8_rpc_actions_roundtrip(self):
+        """Verifies ibis_channel, ngspice_switching, pcb_transient_thermal, and power_tree RPCs roundtrip."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        ib = dispatch_rpc({"action": "ibis_channel", "ibisPreset": "PCIE_GEN3_8G_CTLE"})
+        sw = dispatch_rpc({"action": "ngspice_switching", "project": buck})
+        th = dispatch_rpc({"action": "pcb_transient_thermal", "project": buck, "pulseMult": 2.0})
+        pt = dispatch_rpc({"action": "power_tree", "project": buck})
+        self.assertIn("eqEyeHeightPct", ib)
+        self.assertTrue(sw["available"])
+        self.assertIn("peakTransientTjC", th)
+        self.assertGreaterEqual(pt["regulatorCount"], 1)
+
+    def test_58_full_run_attaches_power_tree(self):
+        """Verifies full_run RPC attaches powerTree hierarchy and sequencing stages."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        full = dispatch_rpc({"action": "full_run", "project": buck})
+        self.assertIn("powerTree", full)
+        self.assertGreaterEqual(len(full["powerTree"]["edges"]), 1)
+        self.assertGreaterEqual(len(full["powerTree"]["stages"]), 1)
 
 
 if __name__ == "__main__":

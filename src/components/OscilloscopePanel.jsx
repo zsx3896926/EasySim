@@ -52,6 +52,8 @@ export default function OscilloscopePanel({
   ngspiceCompare = null,
   onCompareNgspice,
   onClearNgspiceCompare,
+  swCycleResult = null,
+  onRunSwitchingCycle,
   simRunning,
 }) {
   const [mode, setMode] = useState('TRAN'); // TRAN | AC | FFT | EMI | FRA | STEP | MC
@@ -288,10 +290,10 @@ export default function OscilloscopePanel({
 
   return (
     <div className="es-panel">
-      <div className="es-panel-header">
-        <div className="es-panel-title">
+      <div className="es-panel-header" style={{ height: 'auto', minHeight: 30, padding: '3px 8px', flexWrap: 'wrap', gap: 5 }}>
+        <div className="es-panel-title" style={{ flexWrap: 'wrap', overflow: 'visible', whiteSpace: 'normal', gap: 4 }}>
           <WaveSine size={13} color="var(--accent)" weight="bold" style={{ flexShrink: 0 }} />
-          <div className="es-toolbar-inline">
+          <div className="es-toolbar-inline" style={{ flexWrap: 'wrap', gap: 3 }}>
             <button type="button" className={`es-chip ${mode === 'TRAN' ? 'active' : ''}`} onClick={() => setMode('TRAN')}>
               <ChartLine size={11} /> 瞬态
             </button>
@@ -313,10 +315,15 @@ export default function OscilloscopePanel({
             <button type="button" className={`es-chip ${mode === 'MC' ? 'active' : ''}`} onClick={() => setMode('MC')}>
               <ChartBar size={11} /> 蒙卡
             </button>
+            {swCycleResult?.available && (
+              <button type="button" className={`es-chip ${mode === 'SW_CYCLE' ? 'active' : ''}`} onClick={() => setMode('SW_CYCLE')}>
+                开关振铃
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="es-toolbar-inline">
+        <div className="es-toolbar-inline" style={{ flexWrap: 'wrap', gap: 3 }}>
           {mode === 'TRAN' && (
             <>
               <button
@@ -377,11 +384,41 @@ export default function OscilloscopePanel({
               ngspice 实核对比
             </button>
           )}
+          {onRunSwitchingCycle && (
+            <button
+              type="button"
+              className={`es-chip ${mode === 'SW_CYCLE' ? 'active' : ''}`}
+              disabled={simRunning}
+              onClick={() => {
+                onRunSwitchingCycle();
+                setMode('SW_CYCLE');
+              }}
+              title="运行 ngspice-44.2 同步开关管死区 + 2.8nH PCB 寄生 SW 节点振铃周期瞬态"
+            >
+              开关周期
+            </button>
+          )}
           <button type="button" className="es-chip" onClick={exportCsv}>
             <DownloadSimple size={11} /> 导出 CSV
           </button>
         </div>
       </div>
+
+      {swCycleResult?.available && mode === 'SW_CYCLE' && (
+        <div
+          className="mono"
+          style={{
+            padding: '4px 10px',
+            background: 'rgba(29, 78, 216, 0.08)',
+            borderBottom: '1px solid var(--border)',
+            fontSize: 10.5,
+            color: 'var(--accent)',
+            fontWeight: 600,
+          }}
+        >
+          {swCycleResult.summary}
+        </div>
+      )}
 
       {ngspiceCompare && (
         <div
@@ -968,8 +1005,74 @@ export default function OscilloscopePanel({
         {mode === 'MC' && (
           <MonteCarloSvg mc={mc} W={W} H={H} PAD={PAD} pw={pw} ph={ph} />
         )}
+
+        {mode === 'SW_CYCLE' && (
+          <SwCycleSvg swCycle={swCycleResult} W={W} H={H} PAD={PAD} pw={pw} ph={ph} />
+        )}
       </div>
     </div>
+  );
+}
+
+function SwCycleSvg({ swCycle, W, H, PAD, pw, ph }) {
+  const times = swCycle?.timeS || [];
+  const swV = swCycle?.traces?.['V(SW)'] || [];
+  const ilA = swCycle?.traces?.['I(L1)'] || [];
+  if (!times.length || !swV.length) {
+    return (
+      <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--scope-axis)', fontSize: 12 }}>
+        点击上方「开关周期」启动 ngspice-44.2 逐周期 MOSFET 开关与 SW 振铃仿真
+      </div>
+    );
+  }
+  const tMin = times[0];
+  const tMax = times[times.length - 1] || 1e-6;
+  const vMin = Math.min(-0.8, ...swV);
+  const vMax = Math.max(13.0, ...swV) + 0.8;
+  const iMin = Math.min(0, ...ilA) - 0.1;
+  const iMax = Math.max(0.5, ...ilA) + 0.2;
+  const toX = (t) => PAD.l + ((t - tMin) / Math.max(1e-12, tMax - tMin)) * pw;
+  const toYV = (v) => PAD.t + (1 - (v - vMin) / Math.max(0.5, vMax - vMin)) * ph;
+  const toYI = (i) => PAD.t + (1 - (i - iMin) / Math.max(0.2, iMax - iMin)) * ph;
+  const dSw = swV.map((v, i) => `${i === 0 ? 'M' : 'L'}${toX(times[i]).toFixed(1)},${toYV(v).toFixed(1)}`).join(' ');
+  const dIl = ilA.map((v, i) => `${i === 0 ? 'M' : 'L'}${toX(times[i]).toFixed(1)},${toYI(v).toFixed(1)}`).join(' ');
+
+  return (
+    <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', width: '100%', height: '100%' }}>
+      {[0, 0.25, 0.5, 0.75, 1].map((f, idx) => {
+        const y = PAD.t + f * ph;
+        const vLbl = vMax - f * (vMax - vMin);
+        const iLbl = iMax - f * (iMax - iMin);
+        return (
+          <g key={idx}>
+            <line x1={PAD.l} y1={y} x2={W - PAD.r} y2={y} stroke="var(--scope-grid)" />
+            <text x={PAD.l - 6} y={y + 3.5} textAnchor="end" fill="var(--ch1)" fontSize="9.5" fontFamily="Consolas">
+              {vLbl.toFixed(1)}V
+            </text>
+            <text x={W - PAD.r + 6} y={y + 3.5} textAnchor="start" fill="var(--ch3)" fontSize="9.5" fontFamily="Consolas">
+              {iLbl.toFixed(2)}A
+            </text>
+          </g>
+        );
+      })}
+      {[0, 0.25, 0.5, 0.75, 1].map((f, idx) => {
+        const x = PAD.l + f * pw;
+        const tVal = tMin + f * (tMax - tMin);
+        return (
+          <text key={`t-${idx}`} x={x} y={H - 8} textAnchor="middle" fill="var(--scope-axis)" fontSize="9.5" fontFamily="Consolas">
+            {fmtTime(tVal)}
+          </text>
+        );
+      })}
+      <path d={dSw} fill="none" stroke="var(--ch1)" strokeWidth="1.6" />
+      <path d={dIl} fill="none" stroke="var(--ch3)" strokeWidth="1.5" />
+      <text x={PAD.l + 10} y={PAD.t + 12} fill="var(--ch1)" fontSize="10" fontFamily="Consolas" fontWeight="bold">
+        V(SW) 开关节点振铃 (峰值 {swCycle.swPeakV}V / +{swCycle.swOvershootPct}%)
+      </text>
+      <text x={W - PAD.r - 10} y={PAD.t + 12} textAnchor="end" fill="var(--ch3)" fontSize="10" fontFamily="Consolas" fontWeight="bold">
+        I(L1) 三角电流纹波 ({swCycle.ilRippleApp}App)
+      </text>
+    </svg>
   );
 }
 

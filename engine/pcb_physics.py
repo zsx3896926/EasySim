@@ -535,3 +535,180 @@ def _compute_pdn_impedance_profile(
         "capCount": len(caps),
         "status": status,
     }
+
+
+def solve_pcb_transient_thermal(
+    pcb: dict[str, Any],
+    comp_power_w: dict[str, float] | None = None,
+    ambient_c: float = 25.0,
+    convection_h: float = 12.5,
+    copper_oz: float = 1.0,
+    duration_s: float = 24.0,
+    pulse_mult: float = 1.0,
+    pulse_start_s: float = 6.0,
+    pulse_dur_s: float = 3.0,
+) -> dict[str, Any]:
+    """
+    2.5D Backward-Euler Transient Heat Diffusion ODE Solver:
+      C_th * dT/dt + A_th * (T - T_amb) = Q(t)
+    Models physical FR4 + Copper specific heat thermal capacitance to compute
+    cold-start heating curves T(t) and short pulse-overload junction temperature spikes.
+    """
+    comp_power_w = comp_power_w or {}
+    w_mm = max(12.0, float(pcb.get("wMm", 52.0)))
+    h_mm = max(12.0, float(pcb.get("hMm", 34.0)))
+    layers = int(pcb.get("layerCount", 2))
+    footprints = pcb.get("footprints") or []
+    vias = pcb.get("vias") or []
+    pours = pcb.get("pours") or []
+
+    nx, ny = 48, 32
+    dx_m = (w_mm * 1e-3) / nx
+    dy_m = (h_mm * 1e-3) / ny
+    cell_area = dx_m * dy_m
+
+    t_board_m = 1.6e-3
+    t_cu_eff = (35e-6 * max(0.5, copper_oz)) * (1.2 + 0.55 * max(0, layers - 2))
+    k_eff = (0.35 * t_board_m + 385.0 * t_cu_eff) / (t_board_m + t_cu_eff)
+    k_grid = np.full((ny, nx), k_eff, dtype=np.float64)
+
+    pour_mask = np.zeros((ny, nx), dtype=bool)
+    for pr in pours:
+        px0 = min(nx - 1, max(0, int((float(pr.get("x0", 0)) / w_mm) * nx)))
+        px1 = min(nx - 1, max(px0, int((float(pr.get("x1", 0)) / w_mm) * nx)))
+        py0 = min(ny - 1, max(0, int((float(pr.get("y0", 0)) / h_mm) * ny)))
+        py1 = min(ny - 1, max(py0, int((float(pr.get("y1", 0)) / h_mm) * ny)))
+        pour_mask[py0 : py1 + 1, px0 : px1 + 1] = True
+    if pours:
+        k_grid = np.where(pour_mask, k_eff * 1.45, k_grid)
+
+    for v in vias:
+        gx = min(nx - 1, max(0, int((float(v[0]) / w_mm) * nx)))
+        gy = min(ny - 1, max(0, int((float(v[1]) / h_mm) * ny)))
+        k_grid[gy, gx] = k_grid[gy, gx] * 1.65
+
+    q_base = np.zeros((ny, nx), dtype=np.float64)
+    comp_table: list[dict[str, Any]] = []
+    for fp in footprints:
+        des = str(fp.get("des", ""))
+        p_w = float(comp_power_w.get(des, comp_power_w.get(f"X{des}", comp_power_w.get(f"X_{des}", 0.0))))
+        if p_w <= 0.0 and des.startswith("U"):
+            p_w = float(fp.get("powerW", 0.045))
+        cx_mm = float(fp.get("x", w_mm * 0.5))
+        cy_mm = float(fp.get("y", h_mm * 0.5))
+        fw = max(1.2, float(fp.get("w", 2.5)))
+        fh = max(1.2, float(fp.get("h", 2.0)))
+        ix0 = min(nx - 1, max(0, int(((cx_mm - fw * 0.5) / w_mm) * nx)))
+        ix1 = min(nx - 1, max(ix0, int(((cx_mm + fw * 0.5) / w_mm) * nx)))
+        iy0 = min(ny - 1, max(0, int(((cy_mm - fh * 0.5) / h_mm) * ny)))
+        iy1 = min(ny - 1, max(iy0, int(((cy_mm + fh * 0.5) / h_mm) * ny)))
+        n_cells = (ix1 - ix0 + 1) * (iy1 - iy0 + 1)
+        if p_w > 0.0:
+            q_base[iy0 : iy1 + 1, ix0 : ix1 + 1] += p_w / max(1, n_cells)
+        comp_table.append({
+            "des": des,
+            "pkg": str(fp.get("pkg", "SMD")),
+            "xMm": cx_mm,
+            "yMm": cy_mm,
+            "fw": fw,
+            "fh": fh,
+            "powerW": p_w,
+            "ix0": ix0,
+            "ix1": ix1,
+            "iy0": iy0,
+            "iy1": iy1,
+        })
+
+    n_tot = nx * ny
+    h_eff = 2.0 * (max(3.0, convection_h) + 5.2)
+    g_conv = h_eff * cell_area
+    t_eff = t_board_m + t_cu_eff
+
+    idx_mat = np.arange(n_tot, dtype=np.int32).reshape((ny, nx))
+    kx_harm = (2.0 * k_grid[:, :-1] * k_grid[:, 1:] / (k_grid[:, :-1] + k_grid[:, 1:])) * (t_eff * dy_m / dx_m)
+    ky_harm = (2.0 * k_grid[:-1, :] * k_grid[1:, :] / (k_grid[:-1, :] + k_grid[1:, :])) * (t_eff * dx_m / dy_m)
+    diag_th = np.full((ny, nx), g_conv, dtype=np.float64)
+    diag_th[:, :-1] += kx_harm
+    diag_th[:, 1:] += kx_harm
+    diag_th[:-1, :] += ky_harm
+    diag_th[1:, :] += ky_harm
+
+    th_rows = np.concatenate([idx_mat.ravel(), idx_mat[:, :-1].ravel(), idx_mat[:, 1:].ravel(), idx_mat[:-1, :].ravel(), idx_mat[1:, :].ravel()])
+    th_cols = np.concatenate([idx_mat.ravel(), idx_mat[:, 1:].ravel(), idx_mat[:, :-1].ravel(), idx_mat[1:, :].ravel(), idx_mat[:-1, :].ravel()])
+    th_vals = np.concatenate([diag_th.ravel(), -kx_harm.ravel(), -kx_harm.ravel(), -ky_harm.ravel(), -ky_harm.ravel()])
+    A_th = sparse.coo_matrix((th_vals, (th_rows, th_cols)), shape=(n_tot, n_tot)).tocsc()
+
+    c_th_areal = 1850.0 * 1150.0 * t_board_m + 8960.0 * 385.0 * t_cu_eff
+    c_cell = c_th_areal * cell_area
+    n_steps = 36
+    dt = max(0.1, float(duration_s) / n_steps)
+    c_over_dt = (c_cell * 0.28) / dt
+
+    M_step = (A_th + sparse.diags(np.full(n_tot, c_over_dt), format="csc")).tocsc()
+    lu_step = spla.splu(M_step)
+
+    comp_table.sort(key=lambda c: c["powerW"], reverse=True)
+    tracked = comp_table[:4]
+    via_xy = [(float(v[0]), float(v[1])) for v in vias] if vias else []
+    for it in tracked:
+        r_jc = estimate_rtheta_jc(it["pkg"], it["des"])
+        nv = sum(1 for vx, vy in via_xy if abs(vx - it["xMm"]) <= it["fw"] * 0.5 + 1.0 and abs(vy - it["yMm"]) <= it["fh"] * 0.5 + 1.0)
+        if nv >= 2:
+            r_jc = r_jc / (1.0 + 0.08 * min(8, nv))
+        it["rJc"] = r_jc
+        it["curveC"] = [round(ambient_c, 2)]
+
+    time_s = [0.0]
+    dt_vec = np.zeros(n_tot, dtype=np.float64)
+    q_flat = q_base.ravel()
+
+    for s_idx in range(1, n_steps + 1):
+        t_cur = s_idx * dt
+        time_s.append(round(t_cur, 2))
+        in_pulse = (pulse_mult > 1.01) and (pulse_start_s <= t_cur <= pulse_start_s + pulse_dur_s)
+        mult = float(pulse_mult) if in_pulse else 1.0
+        rhs = q_flat * mult + c_over_dt * dt_vec
+        dt_vec = lu_step.solve(rhs)
+        t_mat = ambient_c + dt_vec.reshape((ny, nx))
+        for it in tracked:
+            sub = t_mat[it["iy0"] : it["iy1"] + 1, it["ix0"] : it["ix1"] + 1]
+            tb = float(np.max(sub)) if sub.size else ambient_c
+            tj_cur = tb + it["powerW"] * mult * it["rJc"] * (1.0 - math.exp(-t_cur / 0.85))
+            it["curveC"].append(round(tj_cur, 2))
+
+    top_out: list[dict[str, Any]] = []
+    peak_all = ambient_c
+    for it in tracked:
+        pk = max(it["curveC"]) if it["curveC"] else ambient_c
+        st_end = it["curveC"][-1] if it["curveC"] else ambient_c
+        peak_all = max(peak_all, pk)
+        is_ic = it["des"].startswith(("U", "Q", "M", "D")) or any(k in it["pkg"].upper() for k in ("BGA", "QFN", "SOIC", "SOT", "DFN"))
+        lim = 125.0 if is_ic else 105.0
+        st_lbl = "CRITICAL" if pk >= lim - 10.0 else ("WARN" if pk >= 75.0 else "PASS")
+        top_out.append({
+            "des": it["des"],
+            "pkg": it["pkg"],
+            "peakTjC": round(pk, 2),
+            "steadyTjC": round(st_end, 2),
+            "tjLimitC": lim,
+            "status": st_lbl,
+            "curveC": it["curveC"],
+        })
+
+    total_g_conv = g_conv * n_tot
+    tau_s = round((c_cell * n_tot * 0.28) / max(1e-6, total_g_conv), 2)
+
+    return {
+        "timeS": time_s,
+        "topHotspots": top_out,
+        "peakTransientTjC": round(peak_all, 2),
+        "thermalTauS": tau_s,
+        "pulseMult": float(pulse_mult),
+        "pulseStartS": float(pulse_start_s),
+        "pulseDurS": float(pulse_dur_s),
+        "summary": (
+            f"2.5D 瞬态热扩散 T(t) ({duration_s:g}s, 热时间常数 tau={tau_s}s"
+            + (f", {pulse_mult:g}x 脉冲过载 {pulse_dur_s:g}s" if pulse_mult > 1.01 else ", 冷启动升温")
+            + f"): 瞬态峰值结温 {round(peak_all, 2)}°C"
+        ),
+    }

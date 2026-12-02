@@ -14,7 +14,9 @@ export default function BomDfmView({
   emiResult = null,
   loopStability = null,
   busTiming = null,
+  powerTree = null,
   onResetBaseline = null,
+  onReplaceBomPart = null,
   onExportEpro2,
   exportBusy = false,
   renderMode = 'full', // 'canvas' | 'inspector' | 'full'
@@ -252,6 +254,39 @@ export default function BomDfmView({
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto' }}>
+        {powerTree?.stages?.length > 0 && (
+          <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', background: 'var(--bg-subtle)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
+              <div className="es-section-head" style={{ marginBottom: 0 }}>
+                电源树拓扑与上电时序 ({powerTree.regulatorCount} 路稳压 | {powerTree.railCount} 条电源轨)
+              </div>
+              <span className={`es-badge ${powerTree.overallStatus || 'PASS'}`}>{powerTree.overallStatus || 'PASS'}</span>
+            </div>
+            <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-secondary)', marginBottom: 6 }}>
+              {powerTree.summary}
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {powerTree.stages.map((st) => (
+                <div
+                  key={`stg-${st.stage}`}
+                  style={{
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 3,
+                    padding: '4px 8px',
+                    fontSize: 10.5,
+                  }}
+                >
+                  <div className="mono" style={{ fontWeight: 700, color: 'var(--accent)' }}>
+                    T+{st.delayMs}ms (Stage {st.stage})
+                  </div>
+                  <div style={{ color: 'var(--text-primary)', fontSize: 10 }}>{st.rails.join(', ')}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {diffRows.length > 0 && (
           <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', background: 'var(--bg-surface)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
@@ -369,6 +404,7 @@ export default function BomDfmView({
                   <th>推荐立创替代</th>
                   <th className="num">单板价差</th>
                   <th>工程建议</th>
+                  {onReplaceBomPart && <th>操作</th>}
                 </tr>
               </thead>
               <tbody>
@@ -383,6 +419,18 @@ export default function BomDfmView({
                       {alt.deltaCny <= 0 ? `省 ¥${Math.abs(alt.deltaCny).toFixed(2)}` : `+¥${alt.deltaCny.toFixed(2)}`}
                     </td>
                     <td>{alt.reason}</td>
+                    {onReplaceBomPart && (
+                      <td>
+                        <button
+                          type="button"
+                          className="es-chip active"
+                          onClick={() => onReplaceBomPart(alt)}
+                          title={`将 ${alt.des} 替换为立创 ${alt.altMpn} (${alt.altLcsc})`}
+                        >
+                          一键替换
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

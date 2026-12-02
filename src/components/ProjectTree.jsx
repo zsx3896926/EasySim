@@ -31,10 +31,12 @@ export default function ProjectTree({
   onCloseTree,
   domains = [],
   onSelectDomain,
+  powerTree = null,
 }) {
   const [secSch, setSecSch] = useState(true);
   const [secPhys, setSecPhys] = useState(true);
   const [secDom, setSecDom] = useState(true);
+  const [secPwr, setSecPwr] = useState(true);
   const [secWk, setSecWk] = useState(true);
 
   const bomCount = activeProject?.bom?.length || 0;
@@ -161,6 +163,44 @@ export default function ProjectTree({
                     <span className="mono" style={{ fontSize: 9.5, color: 'var(--text-muted)' }}>
                       {dom.partCount}
                     </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* Power Tree Rails & Sequencing */}
+        {powerTree?.edges?.length > 0 && (
+          <>
+            <div className="es-tree-divider" />
+            <button type="button" className="es-tree-group" onClick={() => setSecPwr((v) => !v)}>
+              {secPwr ? <CaretDown size={11} /> : <CaretRight size={11} />}
+              <span>电源树与上电时序 ({powerTree.edges.length})</span>
+            </button>
+            {secPwr && (
+              <div className="es-tree-children">
+                {powerTree.edges.slice(0, 8).map((ed, idx) => (
+                  <button
+                    key={`pwr-${ed.des}-${idx}`}
+                    type="button"
+                    className="es-tree-item"
+                    title={`${ed.des} (${ed.topology}): ${ed.fromRail} -> ${ed.toRail} | 去耦电容=${ed.outCapCount} | ${ed.note}`}
+                    onClick={() => onOpenSheet && onOpenSheet(ed.sheetIndex || 0)}
+                  >
+                    <span
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: '50%',
+                        flexShrink: 0,
+                        background: ed.status === 'PASS' ? 'var(--pass)' : ed.status === 'WARN' ? 'var(--warn)' : 'var(--crit)',
+                      }}
+                    />
+                    <span className="es-tree-item-lbl mono">
+                      {ed.fromRail} -&gt; {ed.toRail}
+                    </span>
+                    <span className="mono es-tree-tag">{ed.des}</span>
                   </button>
                 ))}
               </div>

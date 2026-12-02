@@ -32,6 +32,7 @@ export default function SchematicCanvas({
   onAddComponent,
   onDeleteComponent,
   onMoveSchematicPart,
+  onRotateSchematicPart,
   onConnectPins,
   onDeleteWire,
 }) {
@@ -41,6 +42,7 @@ export default function SchematicCanvas({
   const [quickEdit, setQuickEdit] = useState(null); // { des, val }
   const [schTool, setSchTool] = useState('SELECT'); // 'SELECT' | 'MOVE' | 'WIRE' | 'DEL_WIRE'
   const [draggingPart, setDraggingPart] = useState(null); // { des, startX, startY, dx, dy }
+  const draggingPartRef = useRef(null);
   const [wireStart, setWireStart] = useState(null); // { partDes, pinNum, pinName, x, y, net }
   const [wireCursor, setWireCursor] = useState(null); // { x, y }
   const [hoveredWireIdx, setHoveredWireIdx] = useState(null);
@@ -54,6 +56,7 @@ export default function SchematicCanvas({
       if (e.key === 'Escape') {
         setWireStart(null);
         setWireCursor(null);
+        draggingPartRef.current = null;
         setDraggingPart(null);
       }
     };
@@ -171,13 +174,16 @@ export default function SchematicCanvas({
   };
 
   const handleMouseMove = (e) => {
-    if (draggingPart) {
+    const activeDrag = draggingPartRef.current;
+    if (activeDrag) {
       movedRef.current = true;
       const sp = clientToSvgPoint(e.clientX, e.clientY);
       if (sp) {
-        const dx = Math.round((sp.x - draggingPart.startX) / 2) * 2;
-        const dy = Math.round((sp.y - draggingPart.startY) / 2) * 2;
-        setDraggingPart((prev) => (prev ? { ...prev, dx, dy } : null));
+        const dx = Math.round((sp.x - activeDrag.startX) / 2) * 2;
+        const dy = Math.round((sp.y - activeDrag.startY) / 2) * 2;
+        const updated = { ...activeDrag, dx, dy };
+        draggingPartRef.current = updated;
+        setDraggingPart(updated);
       }
       return;
     }
@@ -202,8 +208,9 @@ export default function SchematicCanvas({
   };
 
   const handleMouseUp = () => {
-    if (draggingPart) {
-      const done = draggingPart;
+    const done = draggingPartRef.current;
+    if (done) {
+      draggingPartRef.current = null;
       setDraggingPart(null);
       if ((Math.abs(done.dx) >= 2 || Math.abs(done.dy) >= 2) && onMoveSchematicPart) {
         onMoveSchematicPart(done.des, done.dx, done.dy);
@@ -525,7 +532,9 @@ export default function SchematicCanvas({
                       e.stopPropagation();
                       const sp = clientToSvgPoint(e.clientX, e.clientY);
                       if (sp) {
-                        setDraggingPart({ des: pt.des, startX: sp.x, startY: sp.y, dx: 0, dy: 0 });
+                        const initDrag = { des: pt.des, startX: sp.x, startY: sp.y, dx: 0, dy: 0 };
+                        draggingPartRef.current = initDrag;
+                        setDraggingPart(initDrag);
                         if (onSelectPart) onSelectPart(pt);
                       }
                     }}
@@ -567,7 +576,10 @@ export default function SchematicCanvas({
                         strokeDasharray="3 2"
                       />
                     )}
-                    <g transform={bodyTx || bodyTy ? `translate(${bodyTx}, ${bodyTy})` : undefined} dangerouslySetInnerHTML={{ __html: pt.svgBody }} />
+                    <g
+                      transform={`${bodyTx || bodyTy ? `translate(${bodyTx}, ${bodyTy}) ` : ''}${pt.rot ? `rotate(${pt.rot}, ${pt.cx - bodyTx}, ${pt.cy - bodyTy})` : ''}`.trim() || undefined}
+                      dangerouslySetInnerHTML={{ __html: pt.svgBody }}
+                    />
                     <text
                       x={desX}
                       y={desY}
@@ -872,15 +884,27 @@ export default function SchematicCanvas({
                 </>
               )}
               {onDeleteComponent && selectedPartDes && !/^V/i.test(selectedPartDes) && (
-                <button
-                  type="button"
-                  className="es-chip"
-                  style={{ color: 'var(--crit)', borderColor: 'var(--crit-border)' }}
-                  onClick={() => onDeleteComponent(selectedPartDes)}
-                  title="从网表与 BOM 中移除当前选中的器件"
-                >
-                  删除 {selectedPartDes}
-                </button>
+                <>
+                  {onRotateSchematicPart && (
+                    <button
+                      type="button"
+                      className="es-chip"
+                      onClick={() => onRotateSchematicPart(selectedPartDes)}
+                      title="顺时针旋转当前选中器件 90 度"
+                    >
+                      旋转 90°
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="es-chip"
+                    style={{ color: 'var(--crit)', borderColor: 'var(--crit-border)' }}
+                    onClick={() => onDeleteComponent(selectedPartDes)}
+                    title="从网表与 BOM 中移除当前选中的器件"
+                  >
+                    删除 {selectedPartDes}
+                  </button>
+                </>
               )}
               {schTool === 'WIRE' && wireStart && (
                 <span className="mono" style={{ color: 'var(--accent)', fontSize: 10 }}>
