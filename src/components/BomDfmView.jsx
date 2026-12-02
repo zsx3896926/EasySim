@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ArrowSquareOut, CheckCircle, DownloadSimple, ShieldCheck, Warning } from '@phosphor-icons/react';
 
 export default function BomDfmView({
@@ -15,12 +15,19 @@ export default function BomDfmView({
   loopStability = null,
   busTiming = null,
   powerTree = null,
+  powerNetwork = null,
   powerSequencing = null,
   onRunPowerSequencing = null,
+  enableTimingMs = {},
+  onEnableTimingChange = null,
   confidence = null,
   consistency = null,
   benchmarkResult = null,
   onRunBenchmark = null,
+  onSaveMeasuredCase = null,
+  autoFixResult = null,
+  onRunAutoFix = null,
+  onApplyAutoFix = null,
   simRunning = false,
   onResetBaseline = null,
   onReplaceBomPart = null,
@@ -28,6 +35,11 @@ export default function BomDfmView({
   exportBusy = false,
   renderMode = 'full', // 'canvas' | 'inspector' | 'full'
 }) {
+  const [measId, setMeasId] = useState('');
+  const [measQty, setMeasQty] = useState('opNode:VOUT');
+  const [measVal, setMeasVal] = useState('');
+  const [measUnit, setMeasUnit] = useState('V');
+  const [measTol, setMeasTol] = useState('3');
   const bom = project?.bom || [];
   const powerMap = spiceOp?.componentPowerW || {};
   const hotspots = pcbPhysics?.thermal?.hotspots || [];
@@ -268,6 +280,16 @@ export default function BomDfmView({
                 仿真可信度与自洽性检查
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {onRunAutoFix && (
+                  <button
+                    type="button"
+                    className="es-chip"
+                    disabled={simRunning}
+                    onClick={onRunAutoFix}
+                  >
+                    AI 自动修复并复核
+                  </button>
+                )}
                 {onRunBenchmark && (
                   <button
                     type="button"
@@ -359,6 +381,75 @@ export default function BomDfmView({
               </div>
             )}
 
+            {autoFixResult && (
+              <div style={{ marginTop: 8, padding: 8, border: '1px solid var(--border)', borderRadius: 4, background: 'var(--bg-subtle)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                  <span className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+                    AI 闭环复核记录 ({autoFixResult.iterations?.length || 0} 轮) | LLM 状态: {autoFixResult.llmStatus || 'skipped'}
+                  </span>
+                  {onApplyAutoFix && (autoFixResult.appliedChanges?.length > 0 || autoFixResult.patchedProject) && (
+                    <button
+                      type="button"
+                      className="es-btn"
+                      disabled={simRunning}
+                      onClick={onApplyAutoFix}
+                    >
+                      应用已验证修改 ({autoFixResult.appliedChanges?.length || 0})
+                    </button>
+                  )}
+                </div>
+                {autoFixResult.iterations?.length > 0 ? (
+                  <table className="es-table" style={{ fontSize: 10, marginBottom: 4 }}>
+                    <thead>
+                      <tr>
+                        <th>轮次</th>
+                        <th>提出者</th>
+                        <th>告警</th>
+                        <th>修改</th>
+                        <th>复核</th>
+                        <th>原因</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {autoFixResult.iterations.map((it, idx) => (
+                        <tr key={`afx-${idx}`}>
+                          <td className="mono">{it.round}</td>
+                          <td className="mono">{it.proposer}</td>
+                          <td className="mono">{it.findingId}</td>
+                          <td className="mono">
+                            {Array.isArray(it.change)
+                              ? it.change.map((c) => (c.type === 'resistorValue' ? `${c.des}->${c.to}` : `${c.net}=${c.ms}ms`)).join(', ')
+                              : it.change?.type === 'resistorValue'
+                                ? `${it.change.des}: ${it.change.from}->${it.change.to}`
+                                : `${it.change?.net}: ${it.change?.from}->${it.change?.to}ms`}
+                          </td>
+                          <td>
+                            <span className={`es-badge ${it.accepted ? 'PASS' : 'CRITICAL'}`}>
+                              {it.accepted ? 'ACCEPTED' : 'REJECTED'}
+                            </span>
+                          </td>
+                          <td style={{ color: 'var(--text-secondary)' }}>{it.reason}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <div className="mono" style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    未发现可由规则或阻值/延时调整解决的问题。
+                  </div>
+                )}
+                {autoFixResult.needsHuman?.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    {autoFixResult.needsHuman.map((nh, i) => (
+                      <div key={`nh-${i}`} className="mono" style={{ fontSize: 10, color: 'var(--warn)' }}>
+                        [需人工确认] {nh.message} — {nh.reason}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {benchmarkResult?.cases?.length > 0 && (
               <div style={{ marginTop: 8, padding: 8, border: '1px solid var(--border)', borderRadius: 4, background: 'var(--bg-subtle)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
@@ -373,6 +464,7 @@ export default function BomDfmView({
                   <thead>
                     <tr>
                       <th>用例</th>
+                      <th>独立性</th>
                       <th>参考来源</th>
                       <th className="num">参考值</th>
                       <th className="num">仿真值</th>
@@ -385,6 +477,7 @@ export default function BomDfmView({
                     {benchmarkResult.cases.map((bc) => (
                       <tr key={`bench-${bc.id}`}>
                         <td className="mono" style={{ fontWeight: 600 }}>{bc.id}</td>
+                        <td className="mono">{bc.independence || '--'}</td>
                         <td className="mono">{bc.referenceSource}</td>
                         <td className="mono num">{bc.skipped ? '--' : `${bc.reference} ${bc.unit}`}</td>
                         <td className="mono num">{bc.skipped ? '--' : `${bc.simulated} ${bc.unit}`}</td>
@@ -399,9 +492,74 @@ export default function BomDfmView({
                     ))}
                   </tbody>
                 </table>
+                {onSaveMeasuredCase && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center', marginTop: 6, marginBottom: 5 }}>
+                    <span className="mono" style={{ fontSize: 10, fontWeight: 700 }}>添加实测对标数据:</span>
+                    <input
+                      type="text"
+                      className="es-input mono"
+                      style={{ width: 92, height: 22, fontSize: 10 }}
+                      placeholder="ID (e.g. bench1)"
+                      value={measId}
+                      onChange={(e) => setMeasId(e.target.value)}
+                    />
+                    <input
+                      type="text"
+                      className="es-input mono"
+                      style={{ width: 120, height: 22, fontSize: 10 }}
+                      placeholder="opNode:VOUT"
+                      value={measQty}
+                      onChange={(e) => setMeasQty(e.target.value)}
+                    />
+                    <input
+                      type="number"
+                      step="any"
+                      className="es-input mono"
+                      style={{ width: 68, height: 22, fontSize: 10 }}
+                      placeholder="实测值"
+                      value={measVal}
+                      onChange={(e) => setMeasVal(e.target.value)}
+                    />
+                    <input
+                      type="text"
+                      className="es-input mono"
+                      style={{ width: 42, height: 22, fontSize: 10 }}
+                      placeholder="单位"
+                      value={measUnit}
+                      onChange={(e) => setMeasUnit(e.target.value)}
+                    />
+                    <input
+                      type="number"
+                      step="0.5"
+                      className="es-input mono"
+                      style={{ width: 46, height: 22, fontSize: 10 }}
+                      placeholder="容差%"
+                      value={measTol}
+                      onChange={(e) => setMeasTol(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="es-chip"
+                      disabled={simRunning || !measId.trim() || !measVal}
+                      onClick={() => {
+                        onSaveMeasuredCase({
+                          id: measId.trim(),
+                          quantity: measQty.trim(),
+                          measured: Number(measVal),
+                          unit: measUnit.trim() || 'V',
+                          tolerancePct: Number(measTol || 5),
+                        });
+                        setMeasId('');
+                        setMeasVal('');
+                      }}
+                    >
+                      保存并对比
+                    </button>
+                  </div>
+                )}
                 {benchmarkResult.referenceNote && (
                   <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
-                    说明: {benchmarkResult.referenceNote}
+                    说明: {benchmarkResult.referenceNote}（仅用户台架实测数据代表真实板级误差）
                   </div>
                 )}
               </div>
@@ -522,15 +680,119 @@ export default function BomDfmView({
                   {powerSequencing.checks?.length > 0 && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 6, borderTop: '1px solid var(--border)', paddingTop: 5 }}>
                       {powerSequencing.checks.map((chk) => (
-                        <div key={chk.id} className="mono" style={{ fontSize: 10, color: chk.status === 'PASS' ? 'var(--pass)' : 'var(--crit)' }}>
+                        <div key={chk.id} className="mono" style={{ fontSize: 10, color: chk.status === 'PASS' ? 'var(--pass)' : chk.status === 'ASSUMED' ? 'var(--warn)' : 'var(--crit)' }}>
                           [{chk.status}] {chk.id}: {chk.detail}
                         </div>
                       ))}
                     </div>
                   )}
+                  {powerSequencing.rails.some((r) => r.enableSource) && (
+                    <table className="es-table" style={{ fontSize: 10, marginTop: 6 }}>
+                      <thead>
+                        <tr>
+                          <th>电源轨</th>
+                          <th>EN 类型</th>
+                          <th>驱动源</th>
+                          <th>使能时刻 (ms)</th>
+                          <th>时间来源</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {powerSequencing.rails.map((r) => {
+                          const es = r.enableSource || {};
+                          return (
+                            <tr key={`en-${r.name}`}>
+                              <td className="mono" style={{ fontWeight: 600 }}>{r.name}</td>
+                              <td className="mono">{es.type || '--'}</td>
+                              <td className="mono">{es.driver || '--'}</td>
+                              <td className="mono">
+                                {es.type === 'gpio' && es.net && onEnableTimingChange ? (
+                                  <input
+                                    type="number"
+                                    step="0.5"
+                                    min="0"
+                                    className="es-input mono"
+                                    style={{ width: 58, height: 20, fontSize: 10 }}
+                                    value={enableTimingMs[es.net] ?? es.timingMs ?? 4.0}
+                                    onChange={(e) => onEnableTimingChange(es.net, e.target.value)}
+                                  />
+                                ) : (
+                                  es.timingMs != null ? `${es.timingMs}` : '--'
+                                )}
+                              </td>
+                              <td className="mono" style={{ color: es.timingSource === 'assumed' ? 'var(--warn)' : 'var(--text-secondary)' }}>
+                                {es.timingSource || '--'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
                 </div>
               );
             })()}
+          </div>
+        )}
+
+        {powerNetwork?.regulators?.length > 0 && (
+          <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', background: 'var(--bg-surface)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+              <div className="es-section-head" style={{ marginBottom: 0 }}>
+                电源网络计算 ({powerNetwork.regulators.length} 路稳压器)
+              </div>
+              <span className={`es-badge ${powerNetwork.energyBalanceErrPct <= 0.5 ? 'PASS' : 'CRITICAL'}`}>
+                能量误差 {powerNetwork.energyBalanceErrPct}%
+              </span>
+            </div>
+            <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-secondary)', marginBottom: 6 }}>
+              {powerNetwork.summary}
+            </div>
+            <table className="es-table" style={{ fontSize: 10, marginBottom: 5 }}>
+              <thead>
+                <tr>
+                  <th>位号</th>
+                  <th>型号</th>
+                  <th>输入 -&gt; 输出</th>
+                  <th className="num">设定电压</th>
+                  <th className="num">命名电压</th>
+                  <th className="num">Iout</th>
+                  <th className="num">Pin</th>
+                  <th className="num">损耗</th>
+                  <th className="num">效率</th>
+                  <th>负载来源</th>
+                </tr>
+              </thead>
+              <tbody>
+                {powerNetwork.regulators.map((rg) => {
+                  const mismatch = rg.vName > 0.2 && Math.abs(rg.vSet - rg.vName) / rg.vName > 0.05;
+                  return (
+                    <tr
+                      key={`pn-${rg.des}`}
+                      style={mismatch ? { background: 'rgba(245, 158, 11, 0.14)' } : undefined}
+                    >
+                      <td className="mono" style={{ fontWeight: 700 }}>{rg.des}</td>
+                      <td className="mono">{rg.mpn}</td>
+                      <td className="mono">{rg.fromRail} -&gt; {rg.toRail}</td>
+                      <td className="mono num" style={mismatch ? { color: 'var(--warn)', fontWeight: 700 } : undefined}>
+                        {rg.vSet}V ({rg.vSetSource})
+                      </td>
+                      <td className="mono num">{rg.vName}V</td>
+                      <td className="mono num">{rg.iOutA}A</td>
+                      <td className="mono num">{rg.pInW}W</td>
+                      <td className="mono num">{rg.pLossW}W</td>
+                      <td className="mono num">{(rg.efficiency * 100).toFixed(1)}%</td>
+                      <td className="mono">{rg.loadSource}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {powerNetwork.assumptions?.length > 0 && (
+              <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                计算假设: {powerNetwork.assumptions.join(' | ')}
+              </div>
+            )}
           </div>
         )}
 

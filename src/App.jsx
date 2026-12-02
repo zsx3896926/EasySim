@@ -105,6 +105,8 @@ export default function App() {
   const [powerSequencing, setPowerSequencing] = useState(null);
   const [pdnCavity, setPdnCavity] = useState(null);
   const [benchmarkResult, setBenchmarkResult] = useState(null);
+  const [enableTimingMs, setEnableTimingMs] = useState({});
+  const [autoFixResult, setAutoFixResult] = useState(null);
   const [vaultModels, setVaultModels] = useState([]);
   const [bridgeStatus, setBridgeStatus] = useState(null);
   const [bridgeToast, setBridgeToast] = useState('');
@@ -222,6 +224,8 @@ export default function App() {
       setIbisResult(null);
       setPowerSequencing(null);
       setPdnCavity(null);
+      setEnableTimingMs({});
+      setAutoFixResult(null);
       setUndoStack([]);
       setRedoStack([]);
       setSchZoom(1.0);
@@ -1173,6 +1177,8 @@ export default function App() {
           project: activeProject,
           netlist,
           powerTree: simData?.powerTree || null,
+          enableTimingMs,
+          powerNetwork: simData?.powerNetwork || null,
         }),
       });
       const data = await resp.json();
@@ -1257,6 +1263,95 @@ export default function App() {
       setErrorBanner(`基准对标运行失败: ${err.message}`);
     } finally {
       setSimRunning(false);
+    }
+  };
+
+  const handleSaveMeasuredCase = async (form) => {
+    if (!form?.id || !Number.isFinite(Number(form.measured))) return;
+    setErrorBanner('');
+    setSimRunning(true);
+    try {
+      const payload = {
+        ...form,
+        measured: Number(form.measured),
+        tolerancePct: Number(form.tolerancePct || 5.0),
+        ...(activeProject?.sourcePath
+          ? { projectPath: activeProject.sourcePath }
+          : activeProject?.id
+            ? { projectPresetId: activeProject.id }
+            : { netlist }),
+      };
+      const resp = await fetch('/api/benchmark/measured', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Save measured benchmark failed');
+      await handleRunBenchmark();
+    } catch (err) {
+      setErrorBanner(`实测用例保存失败: ${err.message}`);
+    } finally {
+      setSimRunning(false);
+    }
+  };
+
+  const handleEnableTimingChange = (net, ms) => {
+    if (!net) return;
+    const v = Number(ms);
+    if (!Number.isFinite(v)) return;
+    setEnableTimingMs((prev) => ({ ...prev, [net]: v }));
+  };
+
+  const handleRunAutoFix = async () => {
+    if (!activeProject) return;
+    setErrorBanner('');
+    setSimRunning(true);
+    try {
+      const resp = await fetch('/api/ai/auto-fix', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: activeProject,
+          netlist,
+          enableTimingMs,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Auto-fix loop failed');
+      setAutoFixResult(data);
+    } catch (err) {
+      setErrorBanner(`AI 自动修复闭环失败: ${err.message}`);
+    } finally {
+      setSimRunning(false);
+    }
+  };
+
+  const handleApplyAutoFix = async () => {
+    if (!activeProject || !autoFixResult) return;
+    const nextProj = autoFixResult.patchedProject || activeProject;
+    const nextTiming = autoFixResult.enableTimingMs || enableTimingMs;
+    if (autoFixResult.patchedProject) {
+      pushUndoSnapshot(activeProject, netlist, pcbEnv, siConfig);
+      setActiveProject(nextProj);
+    }
+    setEnableTimingMs(nextTiming);
+    await runFullSimulation(nextProj, netlist, pcbEnv, siConfig, true);
+    try {
+      const seqResp = await fetch('/api/simulate/power-sequencing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: nextProj,
+          netlist,
+          enableTimingMs: nextTiming,
+        }),
+      });
+      if (seqResp.ok) {
+        setPowerSequencing(await seqResp.json());
+      }
+    } catch {
+      // Non-fatal follow-up refresh
     }
   };
 
@@ -2246,12 +2341,19 @@ export default function App() {
                 loopStability={simData?.loopStability}
                 busTiming={simData?.busTiming}
                 powerTree={simData?.powerTree || null}
+                powerNetwork={simData?.powerNetwork || null}
                 powerSequencing={powerSequencing}
                 onRunPowerSequencing={handleRunPowerSequencing}
+                enableTimingMs={enableTimingMs}
+                onEnableTimingChange={handleEnableTimingChange}
                 confidence={simData?.confidence || null}
                 consistency={simData?.consistency || null}
                 benchmarkResult={benchmarkResult}
                 onRunBenchmark={handleRunBenchmark}
+                onSaveMeasuredCase={handleSaveMeasuredCase}
+                autoFixResult={autoFixResult}
+                onRunAutoFix={handleRunAutoFix}
+                onApplyAutoFix={handleApplyAutoFix}
                 simRunning={simRunning}
                 onReplaceBomPart={handleReplaceBomPart}
                 onResetBaseline={() =>

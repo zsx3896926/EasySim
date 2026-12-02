@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -16,6 +17,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from engine.autonomous_agent import run_zero_violation_agent
+from engine.auto_fix_loop import apply_fix_changes, run_auto_fix_loop
 from engine.benchmark import run_benchmark_suite
 from engine.cli import dispatch_rpc, run_doctor
 from engine.consistency_checker import check_sequencing_result
@@ -37,7 +39,8 @@ from engine.optimizer import compute_instant_optimizations, run_pareto_optimizat
 from engine.pcb_crosstalk import analyze_pcb_crosstalk
 from engine.pcb_physics import solve_pcb_thermal_and_pdn, solve_pcb_transient_thermal
 from engine.pdn_cavity import solve_pdn_cavity_resonance
-from engine.power_tree import _is_power_net, estimate_ic_workload_power_w, extract_power_tree, extract_regulator_subcircuit, simulate_power_sequencing
+from engine.power_network import parse_resistance, solve_power_network
+from engine.power_tree import _is_power_net, analyze_enable_sources, estimate_ic_workload_power_w, extract_power_tree, extract_regulator_subcircuit, simulate_power_sequencing
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
 from engine.schematic_synth import synthesize_schematic_from_spice
 from engine.sim_calibrator import calibrate_from_measured_csv, calibrate_thermal_from_ir
@@ -1234,6 +1237,134 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
             self.assertGreaterEqual(full["modelSources"]["vaultModelCount"], 1)
         finally:
             dispatch_rpc({"action": "vault_delete", "id": mid})
+
+    def test_72_lpddr4_cs_dmi_reset_zq_filtered(self):
+        """Verifies _is_power_net filters LPDDR4 CS/DMI/RESET/ZQ signal nets."""
+        for bad in ("LPDDR4_CS0N_B", "LPDDR4_DMI0_B", "LPDDR4_RESETN", "LPDDR4_ZQ0"):
+            self.assertFalse(_is_power_net(bad), f"Signal net leaked: {bad}")
+
+    def test_73_parse_resistance_variants(self):
+        """Verifies parse_resistance handles kOhm, 4R7 BS1852, 0Ohm, and decimals."""
+        self.assertAlmostEqual(parse_resistance("120kΩ"), 120000.0, places=2)
+        self.assertAlmostEqual(parse_resistance("4R7"), 4.7, places=2)
+        self.assertAlmostEqual(parse_resistance("0Ω"), 0.0, places=2)
+        self.assertAlmostEqual(parse_resistance("22.1k"), 22100.0, places=2)
+
+    def test_74_quadvision_power_network_setpoints_and_conservation(self):
+        """Verifies QuadVision resistor-divider Vout calculations and bottom-up energy conservation."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        pt = extract_power_tree(qproj, qproj["spiceNetlist"])
+        pn = solve_power_network(qproj, pt)
+        regs = {r["des"]: r for r in pn["regulators"]}
+        self.assertEqual(regs["U102"]["vSetSource"], "fbDivider")
+        self.assertAlmostEqual(regs["U102"]["vSet"], 5.14, delta=0.2)
+        self.assertAlmostEqual(regs["U109"]["vSet"], 1.2, delta=0.05)
+        self.assertAlmostEqual(regs["U111"]["vSet"], 0.6, delta=0.05)
+        self.assertLess(pn["energyBalanceErrPct"], 0.5)
+
+    def test_75_full_run_quadvision_power_network_thermal_and_findings(self):
+        """Verifies full_run couples powerNetwork into powerTree, thermal powerSource, and FB setpoint findings."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        full = dispatch_rpc({"action": "full_run", "project": qproj})
+        self.assertIsNotNone(full.get("powerNetwork"))
+        rails = {r["name"]: r for r in full["powerTree"]["rails"]}
+        self.assertEqual(rails["VCC_5V0_SYS"]["voltageSource"], "powerNet")
+        hotspots = {h["des"]: h for h in full["pcbPhysics"]["thermal"]["hotspots"]}
+        if "U102" in hotspots:
+            self.assertEqual(hotspots["U102"]["powerSource"], "powerNetwork")
+        fb_msgs = [f["message"] for f in full["consistency"]["findings"] if f.get("id") == "CONSIST-FB-SETPOINT"]
+        self.assertTrue(any("U103" in m for m in fb_msgs))
+        self.assertTrue(any("U109" in m for m in fb_msgs))
+
+    def test_76_analyze_enable_sources_real_wiring(self):
+        """Verifies analyze_enable_sources identifies U201 GPIO enables and alwaysOn LDO."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        pt = extract_power_tree(qproj, qproj["spiceNetlist"])
+        en_map = analyze_enable_sources(qproj, pt)
+        self.assertEqual(en_map["U109"]["type"], "gpio")
+        self.assertTrue(en_map["U109"]["driver"].startswith("U201"))
+        self.assertEqual(en_map["U101"]["type"], "alwaysOn")
+
+    def test_77_project_mode_sequencing_vtt_track_and_assumptions(self):
+        """Verifies project-mode sequencing validates DDR VTT half-tracking and flags assumed GPIO timings."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        pt = extract_power_tree(qproj, qproj["spiceNetlist"])
+        pn = solve_power_network(qproj, pt)
+        seq = simulate_power_sequencing(pt, project=qproj, power_network=pn)
+        chks = {c["id"]: c for c in seq["checks"]}
+        self.assertEqual(chks["SEQ-DDR-VTT-TRACK"]["status"], "PASS")
+        self.assertEqual(chks["SEQ-ASSUMPTIONS"]["status"], "ASSUMED")
+        self.assertTrue(all("enableSource" in r for r in seq["rails"]))
+
+    def test_78_benchmark_independent_refs_and_measured_loader(self):
+        """Verifies circular cases removed, independence tags set, independent PDE/conservation pass, and measured loader works."""
+        with tempfile.TemporaryDirectory() as tmpd:
+            td = Path(tmpd)
+            (td / "syn_buck.json").write_text(
+                json.dumps({
+                    "id": "syn_buck_meas",
+                    "domain": "spice",
+                    "description": "Synthetic loader check",
+                    "projectPresetId": "jlc-buck-5v3a",
+                    "quantity": "opNode:VOUT",
+                    "measured": 5.0,
+                    "unit": "V",
+                    "tolerancePct": 5.0,
+                }),
+                encoding="utf-8",
+            )
+            bench = run_benchmark_suite(measured_dir=td)
+        ids = {c["id"] for c in bench["cases"]}
+        self.assertNotIn("microstrip_z0", ids)
+        self.assertNotIn("via_inductance", ids)
+        self.assertIn("syn_buck_meas", ids)
+        for c in bench["cases"]:
+            self.assertIn("independence", c)
+        by_id = {c["id"]: c for c in bench["cases"]}
+        self.assertTrue(by_id["cavity_tm10"]["pass"])
+        self.assertTrue(by_id["power_network_energy_balance"]["pass"])
+
+    def test_79_apply_fix_changes_immutable_copy(self):
+        """Verifies apply_fix_changes updates part val in sheets & bom on a copy without mutating original."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        patched, timing = apply_fix_changes(
+            buck,
+            {},
+            [{"type": "resistorValue", "des": "R1", "to": "105k"}, {"type": "enableTiming", "net": "EN_TEST", "ms": 7.5}],
+        )
+        orig_r1 = next(p["val"] for p in buck["sheets"][0]["parts"] if p["des"] == "R1")
+        new_r1_sh = next(p["val"] for p in patched["sheets"][0]["parts"] if p["des"] == "R1")
+        new_r1_bom = next(b["val"] for b in patched["bom"] if b["des"] == "R1")
+        self.assertNotEqual(orig_r1, "105k")
+        self.assertEqual(new_r1_sh, "105k")
+        self.assertEqual(new_r1_bom, "105k")
+        self.assertEqual(timing["EN_TEST"], 7.5)
+
+    def test_80_auto_fix_loop_verifies_u109_divider_fix(self):
+        """Verifies run_auto_fix_loop accepts E96 top resistor change on U109 bringing vSet within 2% of 1.35V."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        res = run_auto_fix_loop(qproj, qproj["spiceNetlist"])
+        self.assertIsNotNone(res.get("patchedProject"))
+        self.assertTrue(any(it["accepted"] and "U109" in it["findingId"] for it in res["iterations"]))
+        pn_after = solve_power_network(res["patchedProject"], extract_power_tree(res["patchedProject"], qproj["spiceNetlist"]))
+        u109_after = next(r for r in pn_after["regulators"] if r["des"] == "U109")
+        self.assertLess(abs(u109_after["vSet"] - 1.35) / 1.35, 0.02)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,9 @@ def assess_confidence(
         for h in top5
         if h.get("powerSource") in ("workloadEstimate", "default")
     ]
+    for h in top5:
+        if h.get("powerSource") == "powerNetwork":
+            est_inputs.append(f"{h.get('des','?')} {h.get('powerW',0)}W (powerNetwork 损耗推算，下游数字负载仍为估算)")
     top_src = hotspots[0].get("powerSource") if hotspots else "default"
     if top_src in ("workloadEstimate", "default"):
         th_level = "LOW"
@@ -35,7 +38,7 @@ def assess_confidence(
         th_level = "MEDIUM"
         th_score = 55
         th_band = "结温温升 +-30%"
-        th_basis = "主热源由 SPICE 耦合，但 Top5 含查表估算器件"
+        th_basis = "主热源由 SPICE 或电源网络功率流推导，部分器件含估算负载"
     else:
         th_level = "MEDIUM"
         th_score = 62
@@ -84,16 +87,19 @@ def assess_confidence(
 
     # 3. Power Tree domain
     rails = (full.get("powerTree") or {}).get("rails") or []
-    name_rails = [r.get("name", "") for r in rails if r.get("voltageSource") == "name"]
-    frac_name = (len(name_rails) / len(rails)) if rails else 1.0
-    if frac_name > 0.5:
+    computed_rails = [r for r in rails if r.get("voltageSource") in ("op", "powerNet")]
+    name_rails = [r.get("name", "") for r in rails if r.get("voltageSource") not in ("op", "powerNet")]
+    frac_computed = (len(computed_rails) / len(rails)) if rails else 0.0
+    if frac_computed >= 0.5:
+        pt_level = "MEDIUM"
+        pt_score = 60
+        pt_basis = f"{len(computed_rails)}/{max(1, len(rails))} 条电源轨已由 SPICE OP 或反馈分压网络实算"
+        pt_note = "电压来自反馈分压计算，负载功耗为估算"
+    else:
         pt_level = "LOW"
         pt_score = 35
         pt_basis = f"{len(name_rails)}/{max(1, len(rails))} 条电源轨标称电压仅由网络命名推断"
-    else:
-        pt_level = "MEDIUM"
-        pt_score = 60
-        pt_basis = f"多数电源轨已有 OP 节点电压实算 ({len(rails) - len(name_rails)}/{max(1, len(rails))})"
+        pt_note = "缺少反馈分压计算或 OP 实算驱动"
     items.append({
         "domain": "powerTree",
         "label": "电源树压差与分压",
@@ -101,8 +107,8 @@ def assess_confidence(
         "score": pt_score,
         "basis": pt_basis,
         "estimatedInputs": [f"{n} (命名反推)" for n in name_rails[:5]],
-        "errorBand": "+-10% (名称反推电压未涵盖带载压降)" if frac_name > 0.5 else "+-5%",
-        "note": "标称电压依据网表 OP 与命名规范协同推断",
+        "errorBand": "+-5% (分压计算) / 负载估值 +-30%" if frac_computed >= 0.5 else "+-10% (名称反推电压未涵盖带载压降)",
+        "note": pt_note,
     })
 
     # 4. Signal Integrity domain

@@ -61,6 +61,7 @@ def solve_pcb_thermal_and_pdn(
     convection_h: float = 12.5,
     copper_oz: float = 1.0,
     grid_nx: int = 56,
+    power_source_tags: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """
     Solves coupled 2D steady-state board temperature T(x, y) and power-net DC IR-drop ΔV(x, y)
@@ -69,6 +70,7 @@ def solve_pcb_thermal_and_pdn(
     t0 = time.perf_counter()
     comp_power_w = comp_power_w or {}
     comp_current_a = comp_current_a or {}
+    power_source_tags = power_source_tags or {}
 
     w_mm = max(12.0, float(pcb.get("wMm", 60.0)))
     h_mm = max(12.0, float(pcb.get("hMm", 45.0)))
@@ -141,7 +143,7 @@ def solve_pcb_thermal_and_pdn(
         p_spice = float(comp_power_w.get(des, comp_power_w.get(f"X{des}", comp_power_w.get(f"X_{des}", 0.0))))
         if p_spice > 0.0:
             p_w = p_spice
-            power_source = "spice"
+            power_source = power_source_tags.get(des, power_source_tags.get(f"X{des}", power_source_tags.get(f"X_{des}", "spice")))
         elif des.startswith("U"):
             from engine.power_tree import estimate_ic_workload_power_w
 

@@ -49,6 +49,16 @@ def check_sequencing_result(seq: dict[str, Any] | None) -> list[dict[str, Any]]:
             "evidence": "; ".join(f"{c.get('id')}: {c.get('detail')}" for c in failed_checks),
             "suggestion": "调整各级 EN 延时或 RC 软启动时间常数以满足先后顺序与 PG 门槛",
         })
+    assumed_chk = next((c for c in checks if c.get("id") == "SEQ-ASSUMPTIONS" and "假设" in str(c.get("detail") or "")), None)
+    if assumed_chk:
+        findings.append({
+            "id": "CONSIST-SEQ-ASSUMED-EN",
+            "severity": "INFO",
+            "domain": "powerSequencing",
+            "message": "上电顺序由 MCU 固件控制，当前使能时刻为假设值",
+            "evidence": str(assumed_chk.get("detail") or ""),
+            "suggestion": "在时序卡片手动输入真实固件各 EN 引脚延时（ms）后重新仿真核验",
+        })
     return findings
 
 
@@ -70,10 +80,13 @@ def run_consistency_checks(full: dict[str, Any], project: dict[str, Any] | None 
             "suggestion": "在原理图电源网络名中明确标注电压等级或接入直流源驱动后再做时序与压降分析",
         })
 
-    # 2. Regulator edges OP voltage vs name-inferred voltage mismatch > 10%
+    # 2. Regulator edges where SPICE OP actually solved that rail (`voltageSource == "op"`) and deviates > 10%
+    rail_vsrc = {str(r.get("name") or ""): r.get("voltageSource") for r in (pt.get("rails") or [])}
     for e in pt.get("edges") or []:
         to_r = str(e.get("toRail") or "")
         to_u = to_r.upper()
+        if rail_vsrc.get(to_r) != "op" and e.get("toVSource") != "op":
+            continue
         name_v = _infer_rail_voltage(to_r, str(e.get("mpn") or ""), None)
         if to_u in op_nodes_u and name_v and name_v > 0.3:
             op_v = op_nodes_u[to_u]
@@ -84,8 +97,42 @@ def run_consistency_checks(full: dict[str, Any], project: dict[str, Any] | None 
                     "domain": "powerTree",
                     "message": f"稳压器 {e.get('des')} 输出轨 {to_r} OP 实算与网络命名标称电压偏差 >10%",
                     "evidence": f"SPICE OP={op_v:.3f}V vs 命名推断={name_v:.3f}V",
-                    "suggestion": "核对反馈分压电阻比值或网表是否缺省对数字域的等效负载/驱动连接",
+                    "suggestion": "核对反馈分压电阻比值或网表负载连接",
                 })
+
+    # 2b. Power network checks: FB setpoint vs net name mismatch, LDO dropout, and energy balance
+    pn = full.get("powerNetwork") or {}
+    for reg in pn.get("regulators") or []:
+        v_name = float(reg.get("vName") or 0.0)
+        v_set = float(reg.get("vSet") or 0.0)
+        if reg.get("vSetSource") == "fbDivider" and v_name > 0.2 and abs(v_set - v_name) / v_name > 0.05:
+            div = reg.get("divider") or {}
+            findings.append({
+                "id": "CONSIST-FB-SETPOINT",
+                "severity": "WARN",
+                "domain": "powerNetwork",
+                "message": f"稳压器 {reg.get('des')} ({reg.get('toRail')}) 反馈分压设定电压与网络命名不符（疑似，需人工确认 Vref 与阻值）",
+                "evidence": f"{div.get('topDes','Rtop')}={div.get('topOhm')}Ohm/{div.get('botDes','Rbot')}={div.get('botOhm')}Ohm, Vref={reg.get('vref')}V -> 计算={v_set}V vs 命名={v_name}V",
+                "suggestion": "核查该芯片真实 Vref（可能存在不同后缀版本）及分压电阻标注；若确为误配可通过 AI 自动修复试算新阻值",
+            })
+        if reg.get("dropout"):
+            findings.append({
+                "id": "CONSIST-LDO-DROPOUT",
+                "severity": "WARN",
+                "domain": "powerNetwork",
+                "message": f"LDO {reg.get('des')} ({reg.get('toRail')}) 输入余量不足进入压差受限区 (Dropout)",
+                "evidence": f"Vin={reg.get('vIn')}V -> 实际输出受限于 {v_set}V",
+                "suggestion": "抬高前级供电或更换超低压差 LDO/同步 Buck",
+            })
+    if pn and float(pn.get("energyBalanceErrPct") or 0.0) > 1.0:
+        findings.append({
+            "id": "CONSIST-PN-ENERGY",
+            "severity": "CRITICAL",
+            "domain": "powerNetwork",
+            "message": "电源网络功率树全局能量不守恒",
+            "evidence": f"rootInputW={pn.get('rootInputW')}W vs load+loss={round((pn.get('totalLoadW',0)+pn.get('totalLossW',0)),3)}W (err={pn.get('energyBalanceErrPct')}%)",
+            "suggestion": "检查多路并联拓扑或供电环路配置",
+        })
 
     # 3. Thermal power estimation vs SPICE coverage
     th = (full.get("pcbPhysics") or {}).get("thermal") or {}

@@ -29,6 +29,7 @@ import numpy as np
 import scipy
 
 from engine.autonomous_agent import run_zero_violation_agent
+from engine.auto_fix_loop import run_auto_fix_loop, verify_fix_proposal
 from engine.benchmark import run_benchmark_suite
 from engine.confidence import assess_confidence
 from engine.consistency_checker import check_sequencing_result, run_consistency_checks
@@ -50,6 +51,7 @@ from engine.optimizer import compute_instant_optimizations, run_pareto_optimizat
 from engine.pcb_crosstalk import analyze_pcb_crosstalk
 from engine.pcb_physics import solve_pcb_thermal_and_pdn, solve_pcb_transient_thermal
 from engine.pdn_cavity import solve_pdn_cavity_resonance
+from engine.power_network import solve_power_network
 from engine.power_tree import extract_power_tree, extract_regulator_subcircuit, simulate_power_sequencing
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
 from engine.schematic_synth import netlist_matches_sheets, synthesize_schematic_from_spice
@@ -212,14 +214,31 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
                     "ac": ng_res.get("ac") or spice_res.get("ac"),
                 }
         op_res = spice_res.get("op", {})
+        pt = extract_power_tree(project, netlist, op_res.get("nodes"))
+        pn = solve_power_network(project, pt, req.get("railLoadsW"), req.get("rootVoltages")) if pt.get("edges") else None
+
+        def _merge_pn_powers(base_pw: dict[str, Any]) -> tuple[dict[str, float], dict[str, str]]:
+            eff = {str(k): float(v) for k, v in (base_pw or {}).items()}
+            tags: dict[str, str] = {}
+            if pn:
+                for reg in pn.get("regulators") or []:
+                    r_des = str(reg.get("des") or "")
+                    existing = eff.get(r_des, eff.get(f"X{r_des}", eff.get(f"X_{r_des}", 0.0)))
+                    if existing <= 0.0 and float(reg.get("pLossW") or 0.0) > 0.0:
+                        eff[r_des] = float(reg["pLossW"])
+                        tags[r_des] = "powerNetwork"
+            return eff, tags
+
+        comp_pw_eff, pw_tags = _merge_pn_powers(op_res.get("componentPowerW", {}))
         pcb_geom = project.get("pcb", {})
         pcb_res = solve_pcb_thermal_and_pdn(
             pcb_geom,
-            comp_power_w=op_res.get("componentPowerW", {}),
+            comp_power_w=comp_pw_eff,
             comp_current_a=op_res.get("componentCurrentA", {}),
             ambient_c=amb_c,
             convection_h=conv_h,
             copper_oz=cu_oz,
+            power_source_tags=pw_tags,
         )
         tj_1 = float(pcb_res["thermal"]["maxJunctionC"])
         et_info = {"coupled": False, "iterations": 1, "initialTjC": tj_1, "convergedTjC": tj_1, "deltaTjC": 0.0}
@@ -227,13 +246,15 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             t_si_eff = min(175.0, amb_c + 0.65 * (tj_1 - amb_c))
             sp_feedback = run_spice_bundle(netlist, analyses=["OP"], temp_c=t_si_eff, vendor_lib=vendor_lib)
             op_fb = sp_feedback.get("op", {})
+            comp_pw_fb, pw_tags_fb = _merge_pn_powers(op_fb.get("componentPowerW", {}))
             pcb_fb = solve_pcb_thermal_and_pdn(
                 pcb_geom,
-                comp_power_w=op_fb.get("componentPowerW", {}),
+                comp_power_w=comp_pw_fb,
                 comp_current_a=op_fb.get("componentCurrentA", {}),
                 ambient_c=amb_c,
                 convection_h=conv_h,
                 copper_oz=cu_oz,
+                power_source_tags=pw_tags_fb,
             )
             tj_2 = float(pcb_fb["thermal"]["maxJunctionC"])
             pcb_res = pcb_fb
@@ -244,6 +265,22 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
                 "convergedTjC": round(tj_2, 2),
                 "deltaTjC": round(tj_2 - tj_1, 2),
             }
+
+        if pn:
+            op_nodes_u = {str(k).upper(): float(v) for k, v in (op_res.get("nodes") or {}).items()}
+            pn_rails = pn.get("rails") or {}
+            for r in pt.get("rails") or []:
+                rn = str(r.get("name") or "")
+                op_v = op_nodes_u.get(rn.upper())
+                if (op_v is None or op_v <= 0.3) and rn in pn_rails:
+                    r["voltageV"] = pn_rails[rn]["voltageV"]
+                    r["voltageSource"] = "powerNet"
+            for e in pt.get("edges") or []:
+                tr = str(e.get("toRail") or "")
+                op_v = op_nodes_u.get(tr.upper())
+                if (op_v is None or op_v <= 0.3) and tr in pn_rails:
+                    e["toV"] = pn_rails[tr]["voltageV"]
+                    e["toVSource"] = "powerNet"
 
         si_cfg = req.get("siConfig") or project.get("siConfig") or {}
         si_res = solve_jlc_signal_integrity(
@@ -284,7 +321,8 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             "loopStability": compute_loop_stability(netlist),
             "busTiming": analyze_digital_bus_timing(project, netlist),
             "domains": slice_project_domains(project, netlist),
-            "powerTree": extract_power_tree(project, netlist, op_res.get("nodes")),
+            "powerTree": pt,
+            "powerNetwork": pn,
             "dfmChecks": dfm,
             "bomCost": estimate_bom_cost_cny(project.get("bom") or []),
             "bomAlternatives": find_lcsc_alternatives(project.get("bom") or []),
@@ -592,21 +630,59 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
         res["loopStability"] = compute_loop_stability(res["netlist"])
         return res
 
+    if action == "power_network":
+        project = req.get("project") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        op_nodes = req.get("opNodes")
+        if op_nodes is None and netlist:
+            op_nodes = run_spice_bundle(netlist, analyses=["OP"]).get("op", {}).get("nodes")
+        pt = req.get("powerTree") or extract_power_tree(project, netlist, op_nodes=op_nodes)
+        return solve_power_network(project, pt, req.get("railLoadsW"), req.get("rootVoltages"))
+
     if action == "power_sequencing":
         project = req.get("project") or {}
         netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
         pt = req.get("powerTree") or extract_power_tree(project, netlist)
-        seq_res = simulate_power_sequencing(pt)
+        pn = req.get("powerNetwork") or (solve_power_network(project, pt) if pt.get("edges") else None)
+        seq_res = simulate_power_sequencing(
+            pt,
+            project=project if project.get("sheets") else None,
+            enable_timing_ms=req.get("enableTimingMs"),
+            power_network=pn,
+        )
         seq_res["confidence"] = {
             "level": "LOW",
             "errorBand": "时序 +-40%",
-            "note": "理想化 RC 软启动 + 比较器 PG 模型，非原厂启动时序模型",
+            "note": "含固件使能假设与行为级 RC 软启动模型" if any(c.get("id") == "SEQ-ASSUMPTIONS" and "假设" in str(c.get("detail")) for c in seq_res.get("checks", [])) else "行为级 RC 软启动与 EN/PG 硬件逻辑仿真",
         }
         seq_res["consistency"] = check_sequencing_result(seq_res)
         return seq_res
 
     if action == "benchmark_suite":
         return run_benchmark_suite()
+
+    if action == "auto_fix_loop":
+        project = req.get("project") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        return run_auto_fix_loop(
+            project,
+            netlist,
+            enable_timing_ms=req.get("enableTimingMs"),
+            max_iter=int(req.get("maxIter", 4)),
+        )
+
+    if action == "verify_fix_proposal":
+        project = req.get("project") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        return verify_fix_proposal(
+            project,
+            netlist,
+            enable_timing_ms=req.get("enableTimingMs"),
+            changes=req.get("changes") or [],
+            target_finding_ids=req.get("targetFindingIds"),
+            proposer=str(req.get("proposer") or "llm"),
+            round_idx=int(req.get("round", 0)),
+        )
 
     if action == "pdn_cavity":
         project = req.get("project") or {}

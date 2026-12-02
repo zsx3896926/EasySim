@@ -401,6 +401,70 @@ ${JSON.stringify(badAction, null, 2)}`;
   }
 }
 
+async function requestFixProposalFromGateway(remainingFindings, regulatorsSummary) {
+  if (!gatewayState.key) return null;
+  const prompt = `你是硬件电源与时序纠偏助手。以下告警经过第一轮确定性规则后仍未解决：
+${JSON.stringify(remainingFindings.slice(0, 6), null, 2)}
+
+稳压器概况：
+${JSON.stringify(regulatorsSummary.slice(0, 12), null, 2)}
+
+请仅输出一个 JSON 代码块，给出可执行修改建议（仅允许两种类型 resistorValue / enableTiming）：
+\`\`\`json
+{
+  "changes": [
+    { "type": "resistorValue", "des": "R120", "to": "12.4k" },
+    { "type": "enableTiming", "net": "EN_MEM_PWR", "ms": 9.0 }
+  ]
+}
+\`\`\``;
+  try {
+    const resp = await fetch(gatewayState.endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${gatewayState.key}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'deepseek-v4.1-flash',
+        stream: true,
+        temperature: 0.1,
+        messages: [{ role: 'user', content: prompt }],
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!resp.ok || !resp.body) return null;
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    let acc = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const ln of lines) {
+        const s = ln.trim();
+        if (!s.startsWith('data:') || s === 'data: [DONE]') continue;
+        try {
+          const j = JSON.parse(s.slice(5).trim());
+          const d = j.choices?.[0]?.delta?.content || j.choices?.[0]?.message?.content || '';
+          if (d) acc += d;
+        } catch {
+          // ignore chunk parse error
+        }
+      }
+    }
+    const m = acc.match(/```(?:json)?\s*([\s\S]*?)```/i) || acc.match(/(\{[\s\S]*"changes"[\s\S]*\})/);
+    if (!m) return null;
+    const parsed = JSON.parse(m[1].trim());
+    return Array.isArray(parsed?.changes) ? parsed.changes : null;
+  } catch {
+    return null;
+  }
+}
+
 async function streamGatewayCompletion({ messages, requestedModel, allowFallback = true, res }) {
   if (!gatewayState.key) {
     res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -1324,6 +1388,73 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === '/api/ai/auto-fix' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      if (!proj) {
+        sendJson(res, 400, { error: 'Project required for auto-fix loop' });
+        return;
+      }
+      const netText = body.netlist || proj.spiceNetlist || '';
+      const loopRes = await physics.call({
+        action: 'auto_fix_loop',
+        project: proj,
+        netlist: netText,
+        enableTimingMs: body.enableTimingMs || null,
+        maxIter: 4,
+      });
+
+      const actionable = (loopRes.remainingFindings || []).filter(
+        (f) => f.severity === 'CRITICAL' || f.severity === 'WARN' || f.severity === 'FAIL'
+      );
+      let llmStatus = gatewayState.key ? 'skipped' : 'unavailable';
+      let combined = { ...loopRes, llmStatus };
+
+      if (gatewayState.key && actionable.length > 0) {
+        const ptForLlm = await physics.call({ action: 'power_network', project: proj, netlist: netText }).catch(() => ({}));
+        const proposal = await requestFixProposalFromGateway(actionable, ptForLlm?.regulators || []);
+        if (!proposal || proposal.length === 0) {
+          combined.llmStatus = 'no-proposal';
+        } else {
+          const baseProj = loopRes.patchedProject || proj;
+          const vRes = await physics.call({
+            action: 'verify_fix_proposal',
+            project: baseProj,
+            netlist: netText,
+            enableTimingMs: loopRes.enableTimingMs || body.enableTimingMs || null,
+            changes: proposal,
+            targetFindingIds: actionable.map((f) => f.key || f.id),
+            proposer: 'llm',
+            round: (loopRes.iterations?.length || 0) + 1,
+          });
+          combined.iterations = [
+            ...(loopRes.iterations || []),
+            {
+              round: vRes.round,
+              proposer: 'llm',
+              findingId: vRes.findingId,
+              change: vRes.change,
+              before: vRes.before,
+              after: vRes.after,
+              accepted: vRes.accepted,
+              reason: vRes.reason,
+            },
+          ];
+          if (vRes.accepted) {
+            combined.llmStatus = 'verified';
+            combined.appliedChanges = [...(loopRes.appliedChanges || []), ...proposal];
+            if (vRes.patchedProject) combined.patchedProject = vRes.patchedProject;
+            combined.enableTimingMs = vRes.enableTimingMs || combined.enableTimingMs;
+            combined.remainingFindings = vRes.remainingFindings || combined.remainingFindings;
+          } else {
+            combined.llmStatus = 'rejected';
+          }
+        }
+      }
+      sendJson(res, 200, combined);
+      return;
+    }
+
     if (pathname === '/api/simulate/ibis-channel' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const result = await physics.call({
@@ -1409,6 +1540,21 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === '/api/simulate/power-network' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      const result = await physics.call({
+        action: 'power_network',
+        project: proj || {},
+        netlist: body.netlist || proj?.spiceNetlist || '',
+        powerTree: body.powerTree || null,
+        railLoadsW: body.railLoadsW || null,
+        rootVoltages: body.rootVoltages || null,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
     if (pathname === '/api/simulate/power-sequencing' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const proj = body.project || projectStore.get(body.projectId);
@@ -1417,6 +1563,8 @@ const server = http.createServer(async (req, res) => {
         project: proj || {},
         netlist: body.netlist || proj?.spiceNetlist || '',
         powerTree: body.powerTree || null,
+        enableTimingMs: body.enableTimingMs || null,
+        powerNetwork: body.powerNetwork || null,
       });
       sendJson(res, 200, result);
       return;
@@ -1442,6 +1590,34 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/benchmark/run' && req.method === 'GET') {
       const result = await physics.call({ action: 'benchmark_suite' });
       sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/benchmark/measured' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const id = String(body.id || '').trim();
+      const measVal = Number(body.measured);
+      if (!/^[A-Za-z0-9_-]{1,60}$/.test(id) || !Number.isFinite(measVal)) {
+        sendJson(res, 400, { error: 'Valid id [A-Za-z0-9_-] and numeric measured value required' });
+        return;
+      }
+      const measDir = path.join(ROOT_DIR, 'benchmarks', 'measured');
+      fs.mkdirSync(measDir, { recursive: true });
+      const rec = {
+        id,
+        domain: String(body.domain || 'spice'),
+        description: String(body.description || `User measurement ${id}`),
+        quantity: String(body.quantity || 'opNode:VOUT'),
+        measured: measVal,
+        unit: String(body.unit || 'V'),
+        tolerancePct: Number.isFinite(Number(body.tolerancePct)) ? Number(body.tolerancePct) : 5.0,
+        ...(body.projectPresetId ? { projectPresetId: String(body.projectPresetId) } : {}),
+        ...(body.projectPath ? { projectPath: String(body.projectPath) } : {}),
+        ...(body.netlist ? { netlist: String(body.netlist) } : {}),
+      };
+      const outPath = path.join(measDir, `${id}.json`);
+      fs.writeFileSync(outPath, JSON.stringify(rec, null, 2), 'utf-8');
+      sendJson(res, 200, { ok: true, file: outPath, record: rec });
       return;
     }
 
