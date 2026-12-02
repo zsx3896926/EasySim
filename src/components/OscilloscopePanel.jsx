@@ -40,14 +40,19 @@ export default function OscilloscopePanel({
   emiResult = null,
   esdResult = null,
   onRunEsdTest,
+  loopStability = null,
+  busTiming = null,
+  onRunBusTiming,
   calResult = null,
   onCalibrateCsv,
   onApplyCalibratedNetlist,
   simRunning,
 }) {
-  const [mode, setMode] = useState('TRAN'); // TRAN | AC | FFT | EMI | STEP | MC
+  const [mode, setMode] = useState('TRAN'); // TRAN | AC | FFT | EMI | FRA | STEP | MC
   const [dualAxis, setDualAxis] = useState(true);
   const [acCoupled, setAcCoupled] = useState(false);
+  const [busTypeSel, setBusTypeSel] = useState('I2C_FAST');
+  const [pullupSel, setPullupSel] = useState(4700);
   const [cursorAFrac, setCursorAFrac] = useState(0.28);
   const [cursorBFrac, setCursorBFrac] = useState(0.74);
   const [draggingCursor, setDraggingCursor] = useState(null);
@@ -270,25 +275,27 @@ export default function OscilloscopePanel({
       <div className="es-panel-header">
         <div className="es-panel-title">
           <WaveSine size={13} color="var(--accent)" weight="bold" style={{ flexShrink: 0 }} />
-          <span>波形分析</span>
-          <div className="es-toolbar-inline" style={{ marginLeft: 4 }}>
+          <div className="es-toolbar-inline">
             <button type="button" className={`es-chip ${mode === 'TRAN' ? 'active' : ''}`} onClick={() => setMode('TRAN')}>
-              <ChartLine size={11} /> 瞬态 (.TRAN)
+              <ChartLine size={11} /> 瞬态
             </button>
             <button type="button" className={`es-chip ${mode === 'AC' ? 'active' : ''}`} onClick={() => setMode('AC')}>
-              <WaveSine size={11} /> 波特图 (.AC)
+              <WaveSine size={11} /> 波特
             </button>
             <button type="button" className={`es-chip ${mode === 'FFT' ? 'active' : ''}`} onClick={() => setMode('FFT')}>
-              <ChartBar size={11} /> FFT 频谱
+              <ChartBar size={11} /> FFT
             </button>
             <button type="button" className={`es-chip ${mode === 'EMI' ? 'active' : ''}`} onClick={() => setMode('EMI')}>
-              <WaveSine size={11} /> 传导 EMI
+              <WaveSine size={11} /> 传导EMI
+            </button>
+            <button type="button" className={`es-chip ${mode === 'FRA' ? 'active' : ''}`} onClick={() => setMode('FRA')}>
+              <ChartLine size={11} /> 环路FRA
             </button>
             <button type="button" className={`es-chip ${mode === 'STEP' ? 'active' : ''}`} onClick={() => setMode('STEP')}>
-              <SlidersHorizontal size={11} /> 参数扫描
+              <SlidersHorizontal size={11} /> 扫描
             </button>
             <button type="button" className={`es-chip ${mode === 'MC' ? 'active' : ''}`} onClick={() => setMode('MC')}>
-              <ChartBar size={11} /> 蒙特卡洛
+              <ChartBar size={11} /> 蒙卡
             </button>
           </div>
         </div>
@@ -456,6 +463,76 @@ export default function OscilloscopePanel({
               </span>
             );
           })}
+        </div>
+      )}
+
+      {mode === 'FRA' && (
+        <div
+          style={{
+            padding: '4px 10px',
+            background: 'var(--bg-surface)',
+            borderBottom: '1px solid var(--border)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 10,
+            fontSize: 10.5,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div className="mono" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+            {loopStability ? (
+              <>
+                <span className={`es-badge ${loopStability.status}`}>{loopStability.status}</span>
+                <span>拓扑={loopStability.topology}</span>
+                <span>穿越频率 f_c={fmtFreq(loopStability.crossoverHz)}</span>
+                <span style={{ color: loopStability.phaseMarginDeg >= 45 ? 'var(--pass)' : 'var(--warn)', fontWeight: 700 }}>
+                  相位裕度 PM={loopStability.phaseMarginDeg}°
+                </span>
+                <span>增益裕度 GM={loopStability.gainMarginDb} dB</span>
+                <span style={{ color: 'var(--text-muted)' }}>f_LC={fmtFreq(loopStability.fLcHz)}</span>
+              </>
+            ) : (
+              <span style={{ color: 'var(--text-muted)' }}>等待运行环路频率响应分析 (FRA)</span>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>总线时序:</span>
+            <select
+              className="es-select"
+              style={{ height: 21, fontSize: 10, width: 112 }}
+              value={busTypeSel}
+              onChange={(e) => {
+                const bt = e.target.value;
+                setBusTypeSel(bt);
+                if (onRunBusTiming) onRunBusTiming(bt, pullupSel);
+              }}
+            >
+              <option value="I2C_FAST">I2C 400kHz</option>
+              <option value="I2C_FM_PLUS">I2C Fm+ 1MHz</option>
+              <option value="SPI_20M">SPI 20MHz</option>
+            </select>
+            <select
+              className="es-select"
+              style={{ height: 21, fontSize: 10, width: 70 }}
+              value={pullupSel}
+              onChange={(e) => {
+                const rp = Number(e.target.value);
+                setPullupSel(rp);
+                if (onRunBusTiming) onRunBusTiming(busTypeSel, rp);
+              }}
+            >
+              <option value={10000}>10kΩ</option>
+              <option value={4700}>4.7kΩ</option>
+              <option value={2200}>2.2kΩ</option>
+              <option value={1000}>1kΩ</option>
+            </select>
+            {busTiming && (
+              <span className="mono" style={{ fontSize: 10, color: busTiming.status === 'PASS' ? 'var(--pass)' : 'var(--crit)', fontWeight: 600 }}>
+                tr={busTiming.riseTimeNs}ns/{busTiming.maxRiseNs}ns ({busTiming.status}, 建议 {busTiming.recommendedPullupOhm}Ω)
+              </span>
+            )}
+          </div>
         </div>
       )}
 
@@ -803,6 +880,10 @@ export default function OscilloscopePanel({
           <EmiSvg emi={emiResult} W={W} H={H} PAD={PAD} pw={pw} ph={ph} />
         )}
 
+        {mode === 'FRA' && (
+          <FraSvg loopStability={loopStability} W={W} H={H} PAD={PAD} pw={pw} ph={ph} />
+        )}
+
         {mode === 'STEP' && (
           <SweepSvg sweep={sweep} W={W} H={H} PAD={PAD} pw={pw} ph={ph} />
         )}
@@ -1017,6 +1098,74 @@ function EmiSvg({ emi, W, H, PAD, pw, ph }) {
       <path d={emiD} fill="none" stroke="var(--ch1)" strokeWidth="2.0" />
       <text x={W - PAD.r - 8} y={PAD.t + 14} textAnchor="end" fill="var(--crit)" fontSize="10" fontFamily="Consolas">
         CISPR 32 Class B QP Limit
+      </text>
+    </svg>
+  );
+}
+
+function FraSvg({ loopStability, W, H, PAD, pw, ph }) {
+  const freqs = loopStability?.freqHz || [];
+  const mags = loopStability?.magDb || [];
+  const phs = loopStability?.phaseDeg || [];
+  if (!freqs.length) {
+    return (
+      <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--scope-axis)', fontSize: 12 }}>
+        暂无 FRA 环路波特图数据
+      </div>
+    );
+  }
+  const fMinL = Math.log10(Math.max(10, freqs[0]));
+  const fMaxL = Math.log10(Math.max(100, freqs[freqs.length - 1]));
+  const magMin = -45;
+  const magMax = 55;
+  const phMin = -210;
+  const phMax = 30;
+  const rPad = Math.max(42, PAD.r);
+  const plotW = Math.max(80, W - PAD.l - rPad);
+  const toX = (f) => PAD.l + ((Math.log10(Math.max(10, f)) - fMinL) / Math.max(1e-6, fMaxL - fMinL)) * plotW;
+  const toYM = (db) => PAD.t + (1 - (Math.min(magMax, Math.max(magMin, db)) - magMin) / (magMax - magMin)) * ph;
+  const toYP = (deg) => PAD.t + (1 - (Math.min(phMax, Math.max(phMin, deg)) - phMin) / (phMax - phMin)) * ph;
+
+  const magPath = mags.map((v, i) => `${i === 0 ? 'M' : 'L'}${toX(freqs[i]).toFixed(1)},${toYM(v).toFixed(1)}`).join(' ');
+  const phPath = phs.map((v, i) => `${i === 0 ? 'M' : 'L'}${toX(freqs[i]).toFixed(1)},${toYP(v).toFixed(1)}`).join(' ');
+  const xFc = toX(Math.max(freqs[0], loopStability.crossoverHz || 1e3));
+
+  return (
+    <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', width: '100%', height: '100%' }}>
+      {[-40, -20, 0, 20, 40].map((db) => (
+        <g key={`m-${db}`}>
+          <line
+            x1={PAD.l}
+            y1={toYM(db)}
+            x2={W - rPad}
+            y2={toYM(db)}
+            stroke={db === 0 ? 'var(--pass)' : 'var(--scope-grid)'}
+            strokeDasharray={db === 0 ? '4 3' : undefined}
+          />
+          <text x={PAD.l - 6} y={toYM(db) + 3.5} textAnchor="end" fill="var(--ch2)" fontSize="9.5" fontFamily="Consolas">
+            {db}dB
+          </text>
+        </g>
+      ))}
+      {[-180, -135, -90, -45, 0].map((deg) => (
+        <text key={`p-${deg}`} x={W - rPad + 6} y={toYP(deg) + 3.5} textAnchor="start" fill="var(--ch1)" fontSize="9.5" fontFamily="Consolas">
+          {deg}°
+        </text>
+      ))}
+      {[10, 100, 1000, 10000, 100000, 1000000].map((f) => (
+        <g key={`f-${f}`}>
+          <line x1={toX(f)} y1={PAD.t} x2={toX(f)} y2={H - PAD.b} stroke="var(--scope-grid)" />
+          <text x={toX(f)} y={H - 8} textAnchor="middle" fill="var(--scope-axis)" fontSize="9.5" fontFamily="Consolas">
+            {fmtFreq(f)}
+          </text>
+        </g>
+      ))}
+      <line x1={PAD.l} y1={toYP(-180)} x2={W - rPad} y2={toYP(-180)} stroke="var(--crit)" strokeWidth="1" strokeDasharray="3 3" opacity="0.6" />
+      <line x1={xFc} y1={PAD.t} x2={xFc} y2={H - PAD.b} stroke="var(--pass)" strokeWidth="1.2" strokeDasharray="4 3" />
+      <path d={magPath} fill="none" stroke="var(--ch2)" strokeWidth="2.0" />
+      <path d={phPath} fill="none" stroke="var(--ch1)" strokeWidth="1.6" strokeDasharray="5 3" />
+      <text x={Math.min(W - rPad - 10, xFc + 6)} y={PAD.t + 14} fill="var(--pass)" fontSize="10" fontFamily="Consolas" fontWeight="bold">
+        fc={fmtFreq(loopStability.crossoverHz)} PM={loopStability.phaseMarginDeg}°
       </text>
     </svg>
   );

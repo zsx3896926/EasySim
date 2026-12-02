@@ -10,6 +10,11 @@ export default function BomDfmView({
   bomCost = null,
   bomAlternatives = [],
   ecoDiff = null,
+  baselineSnapshot = null,
+  emiResult = null,
+  loopStability = null,
+  busTiming = null,
+  onResetBaseline = null,
   onExportEpro2,
   exportBusy = false,
   renderMode = 'full', // 'canvas' | 'inspector' | 'full'
@@ -17,6 +22,153 @@ export default function BomDfmView({
   const bom = project?.bom || [];
   const powerMap = spiceOp?.componentPowerW || {};
   const hotspots = pcbPhysics?.thermal?.hotspots || [];
+
+  const curMetrics = {
+    maxTjC: Number(pcbPhysics?.thermal?.maxJunctionC ?? 25),
+    totalPowerMw: Number(((spiceOp?.totalPowerW || 0) * 1000).toFixed(1)),
+    pdnPeakZOhm: Number(pcbPhysics?.pdnImpedance?.peakZOhm ?? 0),
+    siMismatchPct: Number(siResult?.results?.mismatchPct ?? 0),
+    emiMarginDb: Number(emiResult?.marginDb ?? 0),
+    phaseMarginDeg: Number(loopStability?.phaseMarginDeg ?? 60),
+    bomCostCny: Number(bomCost?.totalCostCny ?? 0),
+  };
+
+  const diffRows = baselineSnapshot
+    ? [
+        {
+          label: '最高芯片结温',
+          unit: '°C',
+          before: baselineSnapshot.maxTjC,
+          after: curMetrics.maxTjC,
+          betterLower: true,
+        },
+        {
+          label: '整板功耗',
+          unit: 'mW',
+          before: baselineSnapshot.totalPowerMw,
+          after: curMetrics.totalPowerMw,
+          betterLower: true,
+        },
+        {
+          label: 'PDN 阻抗尖峰',
+          unit: 'Ω',
+          before: baselineSnapshot.pdnPeakZOhm,
+          after: curMetrics.pdnPeakZOhm,
+          betterLower: true,
+        },
+        {
+          label: '叠层阻抗偏差',
+          unit: '%',
+          before: baselineSnapshot.siMismatchPct,
+          after: curMetrics.siMismatchPct,
+          betterLower: true,
+        },
+        {
+          label: '传导 EMI 裕量',
+          unit: 'dB',
+          before: baselineSnapshot.emiMarginDb,
+          after: curMetrics.emiMarginDb,
+          betterLower: false,
+        },
+        {
+          label: '环路相位裕度',
+          unit: '°',
+          before: baselineSnapshot.phaseMarginDeg,
+          after: curMetrics.phaseMarginDeg,
+          betterLower: false,
+        },
+        {
+          label: 'BOM 预估总价',
+          unit: '¥',
+          before: baselineSnapshot.bomCostCny,
+          after: curMetrics.bomCostCny,
+          betterLower: true,
+        },
+      ]
+    : [];
+
+  const exportHtmlReport = () => {
+    if (!project) return;
+    const th = pcbPhysics?.thermal || {};
+    const si = siResult?.results || {};
+    const esc = (s) =>
+      String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    const diffHtml = diffRows
+      .map((r) => {
+        const delta = Number(r.after) - Number(r.before);
+        const improved = r.betterLower ? delta < -1e-3 : delta > 1e-3;
+        const regressed = r.betterLower ? delta > 1e-3 : delta < -1e-3;
+        const cls = improved ? 'pass' : regressed ? 'crit' : 'neu';
+        const dStr = `${delta >= 0 ? '+' : ''}${delta.toFixed(2)} ${r.unit}`;
+        return `<tr><td>${esc(r.label)}</td><td>${Number(r.before).toFixed(2)} ${esc(r.unit)}</td><td><strong>${Number(r.after).toFixed(2)} ${esc(r.unit)}</strong></td><td class="${cls}">${esc(dStr)}</td></tr>`;
+      })
+      .join('');
+    const dfmHtml = (dfmChecks || [])
+      .map(
+        (c) =>
+          `<tr><td><span class="badge ${esc(c.status)}">${esc(c.status)}</span></td><td>${esc(c.category)}</td><td>${esc(c.title)}</td><td>${esc(c.measured)}</td><td>${esc(c.detail)}</td></tr>`
+      )
+      .join('');
+    const bomHtml = bom
+      .map((b) => {
+        const pwr = powerMap[b.des] ?? powerMap[`X_${b.des}`] ?? 0;
+        const hs = hotspots.find((h) => h.des === b.des);
+        return `<tr><td><strong>${esc(b.des)}</strong></td><td>${esc(b.val)}</td><td>${esc(b.mpn || b.val)}</td><td>${esc(b.pkg)}</td><td>${esc(b.lcsc || '-')}</td><td>${(pwr * 1000).toFixed(1)} mW</td><td>${hs ? `${hs.tJunctionC.toFixed(1)} °C` : '--'}</td><td><span class="badge ${esc(hs?.status || 'PASS')}">${esc(hs?.status || 'PASS')}</span></td></tr>`;
+      })
+      .join('');
+
+    const html = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>${esc(project.name)} - EasySim 多物理场工程签核报告</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #0f172a; max-width: 1020px; margin: 24px auto; padding: 0 20px; line-height: 1.5; }
+  h1 { font-size: 20px; border-bottom: 2px solid #0d9488; padding-bottom: 8px; }
+  h2 { font-size: 15px; margin-top: 22px; color: #0f172a; border-left: 3px solid #0d9488; padding-left: 8px; }
+  .meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; background: #f8fafc; border: 1px solid #cbd5e1; padding: 10px 12px; border-radius: 4px; font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
+  th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
+  th { background: #f1f5f9; font-weight: 600; }
+  .badge { padding: 1px 6px; border-radius: 3px; font-weight: 700; font-size: 10px; }
+  .PASS { background: #dcfce7; color: #166534; }
+  .WARN { background: #fef3c7; color: #92400e; }
+  .CRITICAL, .FAIL { background: #fee2e2; color: #991b1b; }
+  .pass { color: #15803d; font-weight: 700; }
+  .crit { color: #b91c1c; font-weight: 700; }
+  .neu { color: #64748b; }
+  @media print { body { margin: 8mm; } }
+</style>
+</head>
+<body>
+  <h1>EasySim 智仿 多物理场工程签核交付报告</h1>
+  <div class="meta">
+    <div><strong>工程名称:</strong> ${esc(project.name)}</div>
+    <div><strong>板框层数:</strong> ${esc(project.pcb?.wMm)}x${esc(project.pcb?.hMm)}mm / ${esc(project.pcb?.layerCount || 2)}层</div>
+    <div><strong>最高结温:</strong> ${esc(th.maxJunctionC ?? '--')} °C</div>
+    <div><strong>特性阻抗:</strong> ${esc(si.zActualOhm ?? '--')} Ω (偏差 ${esc(si.mismatchPct ?? '--')}%)</div>
+    <div><strong>传导 EMI:</strong> ${emiResult ? `${emiResult.marginDb} dB (${emiResult.status})` : '--'}</div>
+    <div><strong>环路 PM / 总线:</strong> ${loopStability ? `${loopStability.phaseMarginDeg}° (${loopStability.status})` : '--'}${busTiming ? ` | ${busTiming.busType} tr=${busTiming.riseTimeNs}ns` : ''}</div>
+  </div>
+  ${diffRows.length ? `<h2>1. 基线 vs 当前优化对比</h2><table><thead><tr><th>KPI 指标</th><th>初始基线</th><th>当前结果</th><th>优化变化</th></tr></thead><tbody>${diffHtml}</tbody></table>` : ''}
+  <h2>2. 嘉立创 DFM 与物理门禁签核</h2>
+  <table><thead><tr><th>状态</th><th>域</th><th>检查项</th><th>实测值</th><th>工程说明</th></tr></thead><tbody>${dfmHtml}</tbody></table>
+  <h2>3. 立创商城 BOM 与电热降额明细</h2>
+  <table><thead><tr><th>位号</th><th>参数</th><th>MPN</th><th>封装</th><th>立创 C号</th><th>功耗</th><th>结温</th><th>状态</th></tr></thead><tbody>${bomHtml}</tbody></table>
+</body>
+</html>`;
+
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(project.id || 'easysim').replace(/[^a-zA-Z0-9_-]/g, '_')}_engineering_report.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const exportSignoffReport = () => {
     if (!project) return;
@@ -63,20 +215,20 @@ export default function BomDfmView({
 
   const canvasPane = (
     <div className="es-panel" style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
-      <div className="es-panel-header">
+      <div className="es-panel-header" style={{ height: 'auto', minHeight: 32, padding: '4px 10px', flexWrap: 'wrap', gap: 6 }}>
         <div className="es-panel-title">
           <ShieldCheck size={13} color="var(--pass)" weight="fill" />
-          <span>立创商城 BOM 配单与器件电热降额总表 ({bom.length} 项)</span>
+          <span>BOM 与降额总表 ({bom.length})</span>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
           {bomCost && (
             <span className="es-chip es-chip-pass" title={`BOM 预估总价 ¥${bomCost.totalCostCny}，基础库占比 ${bomCost.basicRatioPct}%`}>
-              ¥{Number(bomCost.totalCostCny || 0).toFixed(2)} | 基础库 {Number(bomCost.basicRatioPct || 0).toFixed(0)}%
+              ¥{Number(bomCost.totalCostCny || 0).toFixed(2)} | 基础 {Number(bomCost.basicRatioPct || 0).toFixed(0)}%
             </span>
           )}
           {ecoDiff && ecoDiff.totalChanges > 0 && (
             <span className="es-chip active" title="对比原始 BOM 检测到的参数/拓扑增量变更">
-              ECO: 改 {ecoDiff.modifiedParts?.length || 0} / 增 {ecoDiff.addedParts?.length || 0}
+              ECO 改{ecoDiff.modifiedParts?.length || 0}/增{ecoDiff.addedParts?.length || 0}
             </span>
           )}
           {onExportEpro2 && (
@@ -87,16 +239,64 @@ export default function BomDfmView({
               disabled={exportBusy}
               title="将本次 AI ECO 改型与仿真参数无损回写并导出 .epro2 工程包"
             >
-              <DownloadSimple size={12} /> {exportBusy ? '导出中...' : '回写导出 .epro2'}
+              <DownloadSimple size={12} /> {exportBusy ? '导出中...' : '导出 .epro2'}
             </button>
           )}
           <button type="button" className="es-tbtn es-tbtn-outline" onClick={exportSignoffReport}>
-            <DownloadSimple size={12} /> 导出签核报告 (.md)
+            <DownloadSimple size={12} /> 导出 .md
+          </button>
+          <button type="button" className="es-tbtn es-tbtn-primary" onClick={exportHtmlReport} title="导出可直接浏览器打印或归档的独立 HTML 工程报告">
+            <DownloadSimple size={12} /> 导出报告 (.html)
           </button>
         </div>
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto' }}>
+        {diffRows.length > 0 && (
+          <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', background: 'var(--bg-surface)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <div className="es-section-head" style={{ marginBottom: 0 }}>基线 vs 当前优化对比</div>
+              {onResetBaseline && (
+                <button type="button" className="es-chip" onClick={onResetBaseline}>
+                  设为新基线
+                </button>
+              )}
+            </div>
+            <table className="es-table" style={{ fontSize: 10.5 }}>
+              <thead>
+                <tr>
+                  <th>关键工程指标</th>
+                  <th className="num">初始基线</th>
+                  <th className="num">当前结果</th>
+                  <th className="num">变化量</th>
+                </tr>
+              </thead>
+              <tbody>
+                {diffRows.map((r) => {
+                  const delta = Number(r.after) - Number(r.before);
+                  const improved = r.betterLower ? delta < -1e-3 : delta > 1e-3;
+                  const regressed = r.betterLower ? delta > 1e-3 : delta < -1e-3;
+                  const col = improved ? 'var(--pass)' : regressed ? 'var(--crit)' : 'var(--text-muted)';
+                  return (
+                    <tr key={r.label}>
+                      <td style={{ fontWeight: 600 }}>{r.label}</td>
+                      <td className="mono num" style={{ color: 'var(--text-muted)' }}>
+                        {Number(r.before).toFixed(2)} {r.unit}
+                      </td>
+                      <td className="mono num" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
+                        {Number(r.after).toFixed(2)} {r.unit}
+                      </td>
+                      <td className="mono num" style={{ fontWeight: 700, color: col }}>
+                        {Math.abs(delta) < 1e-3 ? '无变化' : `${delta >= 0 ? '+' : ''}${delta.toFixed(2)} ${r.unit}`}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
         <table className="es-table" style={{ border: 'none' }}>
           <thead>
             <tr>

@@ -1210,9 +1210,10 @@ class MnaCircuitSolver:
             delta = x_new - x
             diff = float(np.max(np.abs(delta))) if dim > 0 else 0.0
             rel_tol = 1e-6 * max(1.0, float(np.max(np.abs(x_new)))) + 1e-9
-            alpha = 1.0 if it < 12 else 0.55
+            # Dampen large initial jumps outside narrow PWM/MOSFET active band to avoid NR ping-pong
+            alpha = 1.0 if (diff < 0.15 or it >= 28) else (0.32 if dt is None else 0.65)
             x = x + alpha * delta
-            if diff < rel_tol and (it >= 1 or dt is not None):
+            if diff < rel_tol and (it >= 2 or dt is not None):
                 converged = True
                 break
 

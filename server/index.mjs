@@ -474,6 +474,268 @@ async function streamGatewayCompletion({ messages, requestedModel, allowFallback
   }
 }
 
+const AGENT_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'run_dvt_corners',
+      description: 'Execute -40C/25C/85C and +/-10% Vin DVT corners, transient load-step droop, and Monte Carlo yield on the live SPICE + thermal coupled engine.',
+      parameters: {
+        type: 'object',
+        properties: {
+          mcRuns: { type: 'integer', description: 'Monte Carlo runs (default 18)' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_esd_test',
+      description: 'Simulate IEC 61000-4-2 contact ESD surge clamping peak voltage and energy on the input port.',
+      parameters: {
+        type: 'object',
+        properties: {
+          levelKv: { type: 'number', description: 'ESD contact voltage in kV (default 8.0)' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_loop_stability',
+      description: 'Compute small-signal open-loop Frequency Response Analysis (FRA Bode) returning crossover Hz, phase margin deg, and gain margin dB.',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_zero_violation_fix',
+      description: 'Run 5-round autonomous multi-physics zero-violation repair (thermal Buck/vias/pour, PDN decoupling matrix, 4L stackup impedance, EMI Pi-filter, ESD TVS) and produce a ready-to-apply easysim-action.',
+      parameters: {
+        type: 'object',
+        properties: {
+          goal: { type: 'string', description: 'Repair objective' },
+        },
+      },
+    },
+  },
+];
+
+async function executeAgentTool(name, rawArgs, verifyPayload) {
+  let args = {};
+  try {
+    args = typeof rawArgs === 'string' ? JSON.parse(rawArgs || '{}') : rawArgs || {};
+  } catch {
+    args = {};
+  }
+  const proj = verifyPayload?.project || {};
+  const netlist = verifyPayload?.netlist || proj.spiceNetlist || '';
+  const baseRpc = {
+    project: proj,
+    netlist,
+    ambientC: verifyPayload?.ambientC ?? 25.0,
+    convectionH: verifyPayload?.convectionH ?? 12.5,
+    copperOz: verifyPayload?.copperOz ?? 1.0,
+    siConfig: verifyPayload?.siConfig || proj.siConfig || {},
+  };
+
+  if (name === 'run_dvt_corners') {
+    const dvt = await physics.call({ action: 'run_dvt', ...baseRpc, mcRuns: args.mcRuns || 18 });
+    return {
+      summary: `DVT verdict=${dvt.verdict}, worstTj=${Math.max(...(dvt.corners || []).map((c) => c.maxTjC))}C, droop=${dvt.loadStep?.droopMv}mV, yield=${dvt.monteCarloYield?.yieldPct}%`,
+      data: { verdict: dvt.verdict, corners: dvt.corners, loadStep: dvt.loadStep, yield: dvt.monteCarloYield, rootCauses: dvt.rootCauses },
+    };
+  }
+  if (name === 'run_esd_test') {
+    const kv = Number(args.levelKv || 8.0);
+    const esd = await physics.call({ action: 'esd_surge', project: proj, netlist, levelKv: kv, standard: 'IEC61000-4-2' });
+    return {
+      summary: `${kv}kV ESD clamp=${esd.vClampPeakV}V (${esd.status}), iPeak=${esd.iPeakA}A`,
+      data: { vClampPeakV: esd.vClampPeakV, status: esd.status, hasTvsProtection: esd.hasTvsProtection, recommendation: esd.recommendation },
+    };
+  }
+  if (name === 'run_loop_stability') {
+    const fra = await physics.call({ action: 'loop_stability', project: proj, netlist });
+    return {
+      summary: `FRA fc=${(fra.crossoverHz / 1e3).toFixed(1)}kHz, PM=${fra.phaseMarginDeg}deg, GM=${fra.gainMarginDb}dB (${fra.status})`,
+      data: { topology: fra.topology, crossoverHz: fra.crossoverHz, phaseMarginDeg: fra.phaseMarginDeg, gainMarginDb: fra.gainMarginDb, status: fra.status, recommendation: fra.recommendation },
+    };
+  }
+  if (name === 'run_zero_violation_fix') {
+    const fix = await physics.call({ action: 'autonomous_fix', ...baseRpc, goal: args.goal || '全物理场零违规自主清零' });
+    return {
+      summary: `清零结果: 余${(fix.remainingViolations || []).length}项告警, 结温${fix.afterSummary?.maxTjC}C, PDN=${fix.afterSummary?.pdnPeakZOhm}Ω, EMI=${fix.afterSummary?.emiMarginDb}dB, DVT=${fix.afterSummary?.dvtVerdict}`,
+      data: { beforeSummary: fix.beforeSummary, afterSummary: fix.afterSummary, remainingViolations: fix.remainingViolations, finalAction: fix.finalAction },
+    };
+  }
+  return { summary: `Unknown tool ${name}`, data: { error: `Unknown tool: ${name}` } };
+}
+
+async function runToolCallingChatWithFallback({ messages, requestedModel, allowFallback = true, verifyPayload, res }) {
+  if (!gatewayState.key || !verifyPayload?.project) {
+    await streamGatewayCompletion({ messages, requestedModel, allowFallback, res });
+    return;
+  }
+
+  const candidates = allowFallback ? buildCandidateModels(requestedModel) : [requestedModel];
+  const modelName = candidates[0] || 'deepseek-v4.1-flash';
+  const workMsgs = [...messages];
+  let sseOpened = false;
+  let capturedZeroAction = null;
+
+  const ensureSse = () => {
+    if (sseOpened) return;
+    sseOpened = true;
+    gatewayState.lastVerifiedModel = modelName;
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'Access-Control-Allow-Origin': '*',
+    });
+    res.write(
+      `data: ${JSON.stringify({
+        type: 'meta',
+        modelUsed: modelName,
+        requestedModel: requestedModel || 'auto',
+        fallback: null,
+      })}\n\n`
+    );
+  };
+
+  try {
+    for (let round = 0; round < 2; round++) {
+      const resp = await fetch(gatewayState.endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${gatewayState.key}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: modelName,
+          stream: false,
+          temperature: 0.2,
+          messages: workMsgs,
+          tools: AGENT_TOOLS,
+          tool_choice: 'auto',
+        }),
+        signal: AbortSignal.timeout(18000),
+      });
+
+      if (!resp.ok) {
+        if (!sseOpened) {
+          await streamGatewayCompletion({ messages, requestedModel, allowFallback, res });
+          return;
+        }
+        break;
+      }
+
+      const json = await resp.json();
+      const msg = json?.choices?.[0]?.message;
+      const toolCalls = Array.isArray(msg?.tool_calls) ? msg.tool_calls : [];
+
+      if (toolCalls.length === 0) {
+        let finalText = String(msg?.content || '').trim();
+        if (!sseOpened && !finalText) {
+          await streamGatewayCompletion({ messages, requestedModel, allowFallback, res });
+          return;
+        }
+        ensureSse();
+        if (capturedZeroAction && !finalText.includes('```easysim-action')) {
+          finalText += `\n\n\`\`\`easysim-action\n${JSON.stringify(capturedZeroAction, null, 2)}\n\`\`\``;
+        }
+        if (finalText) {
+          res.write(`data: ${JSON.stringify({ type: 'delta', text: finalText })}\n\n`);
+        }
+        res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
+        res.end();
+        return;
+      }
+
+      ensureSse();
+      workMsgs.push({
+        role: 'assistant',
+        content: msg.content || '',
+        tool_calls: toolCalls,
+      });
+
+      for (const tc of toolCalls) {
+        const fnName = tc?.function?.name || '';
+        const fnArgs = tc?.function?.arguments || '{}';
+        res.write(`data: ${JSON.stringify({ type: 'tool_call', name: fnName, args: fnArgs })}\n\n`);
+        const exec = await executeAgentTool(fnName, fnArgs, verifyPayload);
+        if (fnName === 'run_zero_violation_fix' && exec.data?.finalAction) {
+          capturedZeroAction = exec.data.finalAction;
+        }
+        res.write(`data: ${JSON.stringify({ type: 'tool_result', name: fnName, summary: exec.summary })}\n\n`);
+        workMsgs.push({
+          role: 'tool',
+          tool_call_id: tc.id || `call_${Date.now()}`,
+          content: JSON.stringify(exec.data),
+        });
+      }
+    }
+
+    // After executing 2 tool rounds, stream final grounded response with collected tool outputs
+    const upstream = await fetch(gatewayState.endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${gatewayState.key}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: modelName,
+        stream: true,
+        temperature: 0.2,
+        messages: workMsgs,
+      }),
+      signal: AbortSignal.timeout(25000),
+    });
+
+    ensureSse();
+    if (upstream.ok && upstream.body) {
+      const reader = upstream.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const rawLine of lines) {
+          const ln = rawLine.trim();
+          if (!ln.startsWith('data:')) continue;
+          const pStr = ln.slice(5).trim();
+          if (pStr === '[DONE]') continue;
+          try {
+            const delta = JSON.parse(pStr)?.choices?.[0]?.delta || {};
+            if (delta.content) res.write(`data: ${JSON.stringify({ type: 'delta', text: delta.content })}\n\n`);
+          } catch {
+            // ignore keepalive chunks
+          }
+        }
+      }
+    }
+    if (capturedZeroAction) {
+      res.write(`data: ${JSON.stringify({ type: 'delta', text: `\n\n\`\`\`easysim-action\n${JSON.stringify(capturedZeroAction, null, 2)}\n\`\`\`` })}\n\n`);
+    }
+    res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
+    res.end();
+  } catch (err) {
+    if (!sseOpened) {
+      await streamGatewayCompletion({ messages, requestedModel, allowFallback, res });
+      return;
+    }
+    res.write(`data: ${JSON.stringify({ type: 'delta', text: `\n\n[工具协同流中断: ${err.message}]` })}\n\n`);
+    res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
+    res.end();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 4. HTTP Request Helpers & Routes
 // ---------------------------------------------------------------------------
@@ -869,6 +1131,21 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === '/api/simulate/bus-timing' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      const result = await physics.call({
+        action: 'bus_timing',
+        project: proj || {},
+        netlist: body.netlist || proj?.spiceNetlist || '',
+        busType: body.busType || 'I2C_FAST',
+        rPullupOhm: body.rPullupOhm ?? 4700.0,
+        cBusPf: body.cBusPf ?? 45.0,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
     if (pathname === '/api/calibrate/csv' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const proj = body.project || projectStore.get(body.projectId);
@@ -942,12 +1219,22 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const sysMsg = { role: 'system', content: buildCopilotSystemPrompt(body.context) };
       const history = Array.isArray(body.messages) ? body.messages.slice(-10) : [];
-      await streamGatewayCompletion({
-        messages: [sysMsg, ...history],
-        requestedModel: body.model || 'auto',
-        allowFallback: body.allowFallback !== false,
-        res,
-      });
+      if (body.agentTools !== false && body.verifyPayload?.project) {
+        await runToolCallingChatWithFallback({
+          messages: [sysMsg, ...history],
+          requestedModel: body.model || 'auto',
+          allowFallback: body.allowFallback !== false,
+          verifyPayload: body.verifyPayload,
+          res,
+        });
+      } else {
+        await streamGatewayCompletion({
+          messages: [sysMsg, ...history],
+          requestedModel: body.model || 'auto',
+          allowFallback: body.allowFallback !== false,
+          res,
+        });
+      }
       return;
     }
 

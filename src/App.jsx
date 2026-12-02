@@ -76,6 +76,7 @@ export default function App() {
 
   const [simData, setSimData] = useState(null);
   const [baselineSpice, setBaselineSpice] = useState(null);
+  const [baselineSnapshot, setBaselineSnapshot] = useState(null);
   const [simRunning, setSimRunning] = useState(false);
   const [errorBanner, setErrorBanner] = useState('');
 
@@ -118,6 +119,17 @@ export default function App() {
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.error || 'Simulation failed');
         setSimData(data);
+        if (!keepBaseline) {
+          setBaselineSnapshot({
+            maxTjC: Number(data?.pcbPhysics?.thermal?.maxJunctionC ?? 25),
+            totalPowerMw: Number(((data?.spice?.op?.totalPowerW || 0) * 1000).toFixed(1)),
+            pdnPeakZOhm: Number(data?.pcbPhysics?.pdnImpedance?.peakZOhm ?? 0),
+            siMismatchPct: Number(data?.si?.results?.mismatchPct ?? 0),
+            emiMarginDb: Number(data?.emi?.marginDb ?? 0),
+            phaseMarginDeg: Number(data?.loopStability?.phaseMarginDeg ?? 60),
+            bomCostCny: Number(data?.bomCost?.totalCostCny ?? 0),
+          });
+        }
         const availTraces = Object.keys(data?.spice?.tran?.traces || {});
         if (availTraces.length > 0) {
           setActiveProbes((prev) => {
@@ -187,6 +199,7 @@ export default function App() {
       setNetlist(proj.spiceNetlist || '');
       setActiveProbes(proj.defaultProbes || []);
       setBaselineSpice(null);
+      setBaselineSnapshot(null);
       const nextSi = proj.siConfig || siConfig;
       setSiConfig(nextSi);
       await runFullSimulation(proj, proj.spiceNetlist, pcbEnv, nextSi, false, null, null);
@@ -386,19 +399,30 @@ export default function App() {
   const handleApplyAiAction = async (action) => {
     if (!activeProject || !action) return;
     let targetProj = activeProject;
-    if ((action.addedFootprints?.length > 0) || (action.addedBomItems?.length > 0)) {
+    const hasGeomUpdate =
+      (action.addedFootprints?.length > 0) ||
+      (action.addedBomItems?.length > 0) ||
+      (action.addedVias?.length > 0) ||
+      (action.addedPours?.length > 0) ||
+      Boolean(action.layerCount);
+    if (hasGeomUpdate) {
       const curFps = activeProject.pcb?.footprints || [];
       const curBom = activeProject.bom || [];
+      const curVias = activeProject.pcb?.vias || [];
+      const curPours = activeProject.pcb?.pours || [];
       const fpSeen = new Set(curFps.map((f) => String(f.des).toUpperCase()));
       const bomSeen = new Set(curBom.map((b) => String(b.des).toUpperCase()));
       targetProj = {
         ...activeProject,
         pcb: {
           ...(activeProject.pcb || {}),
+          layerCount: action.layerCount || activeProject.pcb?.layerCount || 2,
           footprints: [
             ...curFps,
             ...(action.addedFootprints || []).filter((f) => !fpSeen.has(String(f.des).toUpperCase())),
           ],
+          vias: [...curVias, ...(action.addedVias || [])],
+          pours: [...curPours, ...(action.addedPours || [])],
         },
         bom: [
           ...curBom,
@@ -414,6 +438,23 @@ export default function App() {
     if (action.pcbEnv) setPcbEnv(nextEnv);
     if (action.siConfig) setSiConfig(nextSi);
     await runFullSimulation(targetProj, nextNet, nextEnv, nextSi, true);
+  };
+
+  const handleRunBusTiming = async (busType, rPullupOhm) => {
+    if (!activeProject) return;
+    try {
+      const resp = await fetch('/api/simulate/bus-timing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: activeProject, netlist, busType, rPullupOhm }),
+      });
+      const data = await resp.json();
+      if (resp.ok && data.busType) {
+        setSimData((prev) => (prev ? { ...prev, busTiming: data } : prev));
+      }
+    } catch (err) {
+      setErrorBanner(`总线时序分析失败: ${err.message}`);
+    }
   };
 
   const handleRunEsdTest = async () => {
@@ -1158,6 +1199,9 @@ export default function App() {
                   emiResult={simData?.emi}
                   esdResult={esdResult}
                   onRunEsdTest={handleRunEsdTest}
+                  loopStability={simData?.loopStability}
+                  busTiming={simData?.busTiming}
+                  onRunBusTiming={handleRunBusTiming}
                   calResult={calResult}
                   onCalibrateCsv={handleCalibrateCsv}
                   onApplyCalibratedNetlist={handleApplyCalibratedNetlist}
@@ -1232,6 +1276,21 @@ export default function App() {
               bomCost={simData?.bomCost}
               bomAlternatives={simData?.bomAlternatives || []}
               ecoDiff={simData?.ecoDiff || null}
+              baselineSnapshot={baselineSnapshot}
+              emiResult={simData?.emi}
+              loopStability={simData?.loopStability}
+              busTiming={simData?.busTiming}
+              onResetBaseline={() =>
+                setBaselineSnapshot({
+                  maxTjC: Number(simData?.pcbPhysics?.thermal?.maxJunctionC ?? 25),
+                  totalPowerMw: Number(((op?.totalPowerW || 0) * 1000).toFixed(1)),
+                  pdnPeakZOhm: Number(simData?.pcbPhysics?.pdnImpedance?.peakZOhm ?? 0),
+                  siMismatchPct: Number(simData?.si?.results?.mismatchPct ?? 0),
+                  emiMarginDb: Number(simData?.emi?.marginDb ?? 0),
+                  phaseMarginDeg: Number(simData?.loopStability?.phaseMarginDeg ?? 60),
+                  bomCostCny: Number(simData?.bomCost?.totalCostCny ?? 0),
+                })
+              }
               onExportEpro2={handleExportEpro2}
               exportBusy={epro2ExportBusy}
             />

@@ -224,7 +224,10 @@ def solve_pcb_thermal_and_pdn(
         if nearby_vias >= 2:
             r_jc = r_jc / (1.0 + 0.08 * min(8, nearby_vias))
         t_junc = t_board_local + item["powerW"] * r_jc
-        tj_limit = 125.0 if item["des"].startswith(("U", "Q", "M", "D")) else 105.0
+        is_ic_part = item["des"].startswith(("U", "Q", "M", "D")) or any(
+            k_p in item["pkg"].upper() for k_p in ("LQFP", "QFN", "DFN", "BGA", "SOIC", "SOP", "MSOP", "SOT")
+        )
+        tj_limit = 125.0 if is_ic_part else 105.0
         status = "CRITICAL" if t_junc >= tj_limit - 10.0 else ("WARN" if t_junc >= 75.0 else "PASS")
         hotspots.append(
             {

@@ -24,6 +24,7 @@ from engine.epro2_writer import compute_eco_diff, export_patched_epro2
 from engine.jlc_si import parse_touchstone_sparam, solve_jlc_signal_integrity
 from engine.jlceda_parser import ingest_jlceda_path
 from engine.lcsc_models import estimate_bom_cost_cny, find_lcsc_alternatives, lookup_lcsc_part
+from engine.loop_stability import analyze_digital_bus_timing, compute_loop_stability
 from engine.ngspice_bridge import run_ngspice_batch
 from engine.optimizer import compute_instant_optimizations, run_pareto_optimization, verify_ai_action
 from engine.pcb_physics import solve_pcb_thermal_and_pdn
@@ -564,6 +565,91 @@ Thermal Resistance Rtheta_JC: 40 C/W
                 self.assertIn('"type":"WIRE"', esch_out)
                 self.assertIn('"type":"NETFLAG"', esch_out)
                 self.assertIn('"net":"VDD_3V3"', esch_out)
+
+    def test_29_true_zero_violation_agent_clears_all_gates(self):
+        """Verifies autonomous agent reaches zero violations + DVT PASS + ESD PASS + 4L/vias/pours."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        ldo = projs["jlc-ldo-3v3-mcu"]
+        rep = run_zero_violation_agent(
+            ldo,
+            ldo["spiceNetlist"],
+            {"ambientC": 25.0, "convectionH": 12.5, "copperOz": 1.0},
+            ldo["siConfig"],
+        )
+        self.assertEqual(rep["remainingViolations"], [])
+        self.assertEqual(rep["afterSummary"]["dvtVerdict"], "PASS")
+        self.assertGreater(rep["afterSummary"]["emiMarginDb"], 0.0)
+        self.assertEqual(rep["afterSummary"]["esdStatus"], "PASS")
+        self.assertLessEqual(rep["afterSummary"]["siMismatchPct"], 6.0)
+        self.assertGreaterEqual(len(rep["finalAction"]["addedVias"]), 9)
+        self.assertGreaterEqual(len(rep["finalAction"]["addedPours"]), 1)
+
+    def test_30_emi_pi_filter_attenuation_and_tvs_injection(self):
+        """Verifies LC Pi-filter attenuates conducted EMI >=10dB and reverse TVS passes 8kV ESD safely."""
+        net_raw = (
+            "* Buck No Filter\n"
+            "V_IN VIN 0 DC 12.0\n"
+            "C1 VIN 0 10u ESR=0.02\n"
+            "X_U1 VIN SW 0 FB VIN BUCK_CTRL VREF=0.80 FREQ=400k DUTY=0.42\n"
+            "L1 SW VOUT 4.7u\n"
+            "R1 VOUT FB 100k\n"
+            "R2 FB 0 19.1k\n"
+            "C2 VOUT 0 44u ESR=0.008\n"
+            "RLOAD VOUT 0 2.5\n"
+            ".TRAN 2u 900u\n"
+        )
+        net_pi = net_raw.replace("V_IN VIN 0", "V_IN VIN_RAW 0").replace(
+            "C1 VIN 0", "L_EMI VIN_RAW VIN 10u RSER=0.08\nC_EMI VIN 0 22u ESR=0.25\nD_TVS 0 VIN TVS_15V\n.MODEL TVS_15V D(IS=1e-12 N=1.2 RS=0.2)\nC1 VIN 0"
+        )
+        sp_raw = run_spice_bundle(net_raw, analyses=["OP", "TRAN"])
+        sp_pi = run_spice_bundle(net_pi, analyses=["OP", "TRAN"])
+        emi_raw = compute_conducted_emi(sp_raw["tran"], net_raw)
+        emi_pi = compute_conducted_emi(sp_pi["tran"], net_pi)
+        self.assertTrue(emi_pi["hasPiFilter"])
+        self.assertGreaterEqual(emi_pi["marginDb"] - emi_raw["marginDb"], 10.0)
+        self.assertGreater(sp_pi["op"]["nodes"]["VIN"], 11.5)
+        esd_pi = run_esd_surge_test(net_pi, level_kv=8.0)
+        self.assertEqual(esd_pi["status"], "PASS")
+
+    def test_31_buck_loop_stability_fra_phase_margin(self):
+        """Verifies continuous-time FRA Bode loop stability computation on Buck converter."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        fra = compute_loop_stability(buck["spiceNetlist"])
+        self.assertEqual(fra["topology"], "BUCK")
+        self.assertGreaterEqual(len(fra["freqHz"]), 40)
+        self.assertGreater(fra["crossoverHz"], 1000.0)
+        self.assertGreater(fra["phaseMarginDeg"], 35.0)
+        self.assertGreater(fra["gainMarginDb"], 6.0)
+
+    def test_32_digital_bus_i2c_spi_rise_time_timing(self):
+        """Verifies I2C pull-up rise-time violation vs fixed value and SPI timing analysis."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        bad = analyze_digital_bus_timing(buck, bus_type="I2C_FM_PLUS", r_pullup_ohm=10000.0, c_bus_pf=45.0)
+        good = analyze_digital_bus_timing(buck, bus_type="I2C_FM_PLUS", r_pullup_ohm=1000.0, c_bus_pf=45.0)
+        spi = analyze_digital_bus_timing(buck, bus_type="SPI_20M", c_bus_pf=25.0)
+        self.assertEqual(bad["status"], "CRITICAL")
+        self.assertEqual(good["status"], "PASS")
+        self.assertGreater(spi["maxSafeClockKhz"], 20000.0)
+
+    def test_33_2l_stackup_extended_width_search(self):
+        """Verifies 2-layer 1.6mm FR4 stackup width search reaches true 50-Ohm width > 2.2mm."""
+        si = solve_jlc_signal_integrity(stackup_id="JLC-2L-160", mode="SINGLE_MICROSTRIP", trace_w_mm=0.25, target_z_ohm=50.0)
+        rec_w = si["results"]["recommendedWidthMm"]
+        self.assertGreater(rec_w, 2.2)
+        si_matched = solve_jlc_signal_integrity(stackup_id="JLC-2L-160", mode="SINGLE_MICROSTRIP", trace_w_mm=rec_w, target_z_ohm=50.0)
+        self.assertLess(si_matched["results"]["mismatchPct"], 3.0)
+
+    def test_34_full_run_includes_loop_stability_and_bus_timing(self):
+        """Verifies full_run RPC attaches loopStability FRA and busTiming payload."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        full = dispatch_rpc({"action": "full_run", "project": buck})
+        self.assertIn("loopStability", full)
+        self.assertIn("busTiming", full)
+        self.assertEqual(full["loopStability"]["topology"], "BUCK")
+        self.assertIn(full["busTiming"]["status"], ("PASS", "WARN", "CRITICAL"))
 
 
 if __name__ == "__main__":

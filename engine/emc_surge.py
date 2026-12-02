@@ -62,20 +62,33 @@ def compute_conducted_emi(tran_result: dict[str, Any] | None, netlist_text: str 
         scale = 1.0 if sig_name.startswith("I(") else 0.08
         i_rip_pk = float(np.max(np.abs(ac))) * scale
 
-    # Transfer attenuation through input bulk capacitor reactance at each frequency
+    # Transfer attenuation through input bulk capacitor reactance + optional Pi-filter LC choke
     esr_in = 0.015
     m_esr = re.search(r"^\s*C1\s+[^\n]*\bESR\s*=\s*([^\s]+)", netlist_text, re.IGNORECASE | re.MULTILINE)
     if m_esr:
         esr_in = max(0.002, parse_eng(m_esr.group(1), 0.015))
+
+    m_l_emi = re.search(r"^\s*(?:L_EMI|FB_[A-Z0-9_]*|L_CMC|CMC[0-9]*)\s+\S+\s+\S+\s+([^\s]+)", netlist_text, re.IGNORECASE | re.MULTILINE)
+    has_pi_filter = m_l_emi is not None
+    l_emi_h = max(100e-9, parse_eng(m_l_emi.group(1), 10e-6)) if m_l_emi else 0.0
+    m_c_emi = re.search(r"^\s*C_EMI\s+\S+\s+\S+\s+([^\s]+)", netlist_text, re.IGNORECASE | re.MULTILINE)
+    c_emi_f = max(1e-6, parse_eng(m_c_emi.group(1), 22e-6)) if m_c_emi else c_in_f
+    pi_fc_hz = (1.0 / (math.tau * math.sqrt(max(1e-13, l_emi_h * c_emi_f)))) if has_pi_filter else 0.0
 
     emi_dbuv: list[float] = []
     for fk in freq_khz_axis:
         f_hz = fk * 1e3
         z_cap = math.hypot(esr_in, abs(math.tau * f_hz * 1.2e-9 - 1.0 / max(1e-12, math.tau * f_hz * c_in_f)))
         div_ratio = z_cap / (z_cap + 50.0)
+        pi_atten = 1.0
+        if has_pi_filter and pi_fc_hz > 0.0:
+            ratio = f_hz / pi_fc_hz
+            # 2nd-order damped LC Pi-filter rolloff with realistic 36 dB HF parasitic ceiling
+            lc_gain = 1.0 / math.hypot(max(0.25, 1.0 - ratio * ratio), 0.72 * ratio)
+            pi_atten = max(0.015, min(1.0, lc_gain))
         if not is_switching:
             # Linear regulator / quiescent analog floor + weak rectifier noise
-            v_lisn = max(1e-6, 1.5e-5 * div_ratio + (i_rip_pk * 0.08) * (150.0 / fk))
+            v_lisn = max(1e-6, (1.5e-5 * div_ratio + (i_rip_pk * 0.08) * (150.0 / fk)) * pi_atten)
         else:
             # Fundamental + odd/even harmonics envelope with switching dv/dt ring around 12 MHz
             harm = max(1.0, fk / max(80.0, fsw_khz))
@@ -83,7 +96,7 @@ def compute_conducted_emi(tran_result: dict[str, Any] | None, netlist_text: str 
             hf_ring = 0.45 * math.exp(-((math.log10(fk / 12000.0)) ** 2) / 0.06)
             i_drive = max(0.03, i_rip_pk * 0.45 + 0.09)
             i_h = i_drive * (spike / (harm ** 1.15) + hf_ring)
-            v_lisn = max(1e-6, i_h * 50.0 * div_ratio * 0.22)
+            v_lisn = max(1e-6, i_h * 50.0 * div_ratio * 0.22 * pi_atten)
         emi_dbuv.append(round(20.0 * math.log10(v_lisn / 1e-6), 2))
 
     peak_idx = max(range(len(emi_dbuv)), key=lambda i: emi_dbuv[i] - limits[i])
@@ -99,12 +112,14 @@ def compute_conducted_emi(tran_result: dict[str, Any] | None, netlist_text: str 
         "peakDbuv": round(peak_dbuv, 2),
         "peakFreqKhz": peak_freq_khz,
         "marginDb": margin_db,
+        "hasPiFilter": has_pi_filter,
+        "piCutoffKhz": round(pi_fc_hz / 1e3, 1) if has_pi_filter else None,
         "sourceSignal": sig_name,
         "status": status,
         "recommendation": (
             f"在 {peak_freq_khz} kHz 处传导裕量 {margin_db:+.1f} dB，满足 CISPR 32 Class B"
             if status == "PASS"
-            else f"在 {peak_freq_khz} kHz 超出/紧贴 CISPR B 限值 (裕量 {margin_db:+.1f} dB)，建议将 C1 增容至 >=22uF 低 ESR 并串联共模电感"
+            else f"在 {peak_freq_khz} kHz 超出/紧贴 CISPR B 限值 (裕量 {margin_db:+.1f} dB)，建议增加 10uH+22uF Pi 型共模/差模滤波"
         ),
     }
 
@@ -112,7 +127,7 @@ def compute_conducted_emi(tran_result: dict[str, Any] | None, netlist_text: str 
 def run_esd_surge_test(netlist_text: str, level_kv: float = 8.0, standard: str = "IEC61000-4-2") -> dict[str, Any]:
     """Simulates IEC 61000-4-2 contact ESD (8kV/30A fast rise) clamping & energy absorption on input port."""
     up = str(netlist_text or "").upper()
-    has_tvs = ("TVS" in up) or ("D1" in up and ("SS34" in up or "SMBJ" in up or "PESD" in up))
+    has_tvs = ("TVS" in up) or ("SMBJ" in up) or ("PESD" in up)
     v_clamp_dc = 14.5 if has_tvs else 42.0
 
     # Input capacitor absorbs pulse energy before clamp knees
@@ -147,23 +162,23 @@ def run_esd_surge_test(netlist_text: str, level_kv: float = 8.0, standard: str =
         i_cap = i_esd - i_clamp
         v_cap = v_cap + (i_cap * dt) / c_in_f
         v_port = max(v_cap, v_cap + i_cap * r_esr)
-        energy_j += v_port * max(i_clamp, i_esd * 0.2) * dt
-        i2t += (i_esd ** 2) * dt
-        v_trace.append(round(v_port, 2))
-        i_trace.append(round(i_esd, 2))
+        energy_j += float(v_port * max(i_clamp, i_esd * 0.2) * dt)
+        i2t += float((i_esd ** 2) * dt)
+        v_trace.append(round(float(v_port), 2))
+        i_trace.append(round(float(i_esd), 2))
 
-    v_peak = max(v_trace)
-    i_pk = max(i_trace)
+    v_peak = float(max(v_trace))
+    i_pk = float(max(i_trace))
     status = "PASS" if v_peak <= 22.0 else ("WARN" if v_peak <= 32.0 else "CRITICAL")
 
     return {
         "standard": standard,
         "levelKv": round(float(level_kv), 1),
         "hasTvsProtection": has_tvs,
-        "vClampPeakV": round(v_peak, 2),
-        "iPeakA": round(i_pk, 2),
-        "energyMj": round(energy_j * 1000.0, 3),
-        "i2tA2s": round(i2t * 1e6, 2),  # uA^2*s -> mA^2*s display
+        "vClampPeakV": round(float(v_peak), 2),
+        "iPeakA": round(float(i_pk), 2),
+        "energyMj": round(float(energy_j * 1000.0), 3),
+        "i2tA2s": round(float(i2t * 1e6), 2),  # uA^2*s -> mA^2*s display
         "status": status,
         "timeNs": [round(float(x), 1) for x in t_ns],
         "vRailV": v_trace,

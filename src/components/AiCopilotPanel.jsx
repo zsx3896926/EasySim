@@ -323,6 +323,8 @@ export default function AiCopilotPanel({
         body: JSON.stringify({
           model: selectedModel,
           context: simContext,
+          verifyPayload,
+          agentTools: true,
           messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
         }),
       });
@@ -338,6 +340,7 @@ export default function AiCopilotPanel({
       let accContent = '';
       let accReason = '';
       let usedModel = selectedModel;
+      let accTools = [];
 
       while (true) {
         const { done, value } = await reader.read();
@@ -353,6 +356,15 @@ export default function AiCopilotPanel({
             const evt = JSON.parse(ln.slice(5).trim());
             if (evt.type === 'meta') {
               usedModel = evt.modelUsed;
+            } else if (evt.type === 'tool_call') {
+              accTools = [...accTools, { name: evt.name, args: evt.args, summary: '调用本地求解器中...' }];
+            } else if (evt.type === 'tool_result') {
+              const lastIdx = accTools.length - 1;
+              if (lastIdx >= 0 && accTools[lastIdx].name === evt.name) {
+                accTools = accTools.map((t, ti) => (ti === lastIdx ? { ...t, summary: evt.summary } : t));
+              } else {
+                accTools = [...accTools, { name: evt.name, summary: evt.summary }];
+              }
             } else if (evt.type === 'reasoning') {
               accReason += evt.text;
             } else if (evt.type === 'delta') {
@@ -365,6 +377,7 @@ export default function AiCopilotPanel({
                 role: 'assistant',
                 content: accContent,
                 reasoning: accReason,
+                toolCalls: accTools,
                 modelUsed: usedModel,
               };
               return copy;
@@ -481,6 +494,26 @@ export default function AiCopilotPanel({
               {m.role === 'assistant' && m.modelUsed && (
                 <div className="mono" style={{ fontSize: 9.5, color: 'var(--text-muted)', marginBottom: 3 }}>
                   {m.modelUsed}
+                </div>
+              )}
+              {Array.isArray(m.toolCalls) && m.toolCalls.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 5 }}>
+                  {m.toolCalls.map((tc, tIdx) => (
+                    <div
+                      key={tIdx}
+                      className="mono"
+                      style={{
+                        fontSize: 9.5,
+                        padding: '3px 6px',
+                        borderRadius: 3,
+                        background: 'rgba(13, 148, 136, 0.08)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <strong style={{ color: 'var(--accent)' }}>[工具调用] {tc.name}</strong>: {tc.summary}
+                    </div>
+                  ))}
                 </div>
               )}
               {m.reasoning && !text && (
@@ -643,13 +676,25 @@ export default function AiCopilotPanel({
 
               {m.agentReport && (
                 <div className="es-eco-box" style={{ padding: 6 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 4, flexWrap: 'wrap' }}>
                     <span style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--text-primary)' }}>
                       多轮工具清零轨迹 ({m.agentReport.elapsedMs}ms)
                     </span>
-                    <span className={`es-badge ${m.agentReport.remainingViolations?.length === 0 ? 'PASS' : 'WARN'}`}>
-                      余 {m.agentReport.remainingViolations?.length || 0} 告警
-                    </span>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <span className={`es-badge ${m.agentReport.remainingViolations?.length === 0 ? 'PASS' : 'WARN'}`}>
+                        余 {m.agentReport.remainingViolations?.length || 0} 告警
+                      </span>
+                      {m.agentReport.afterSummary?.dvtVerdict && (
+                        <span className={`es-badge ${m.agentReport.afterSummary.dvtVerdict === 'PASS' ? 'PASS' : 'WARN'}`}>
+                          DVT {m.agentReport.afterSummary.dvtVerdict}
+                        </span>
+                      )}
+                      {m.agentReport.afterSummary?.esdStatus && (
+                        <span className={`es-badge ${m.agentReport.afterSummary.esdStatus === 'PASS' ? 'PASS' : 'WARN'}`}>
+                          ESD {m.agentReport.afterSummary.esdStatus}
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <div className="mono" style={{ fontSize: 9.8, color: 'var(--text-secondary)', lineHeight: 1.45, marginBottom: 6 }}>
                     {(m.agentReport.steps || []).map((st) => (

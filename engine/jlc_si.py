@@ -360,7 +360,7 @@ def solve_jlc_signal_integrity(
     # Optimal trace width recommendation for target Z on this JLC stackup (1D secant search)
     best_w = trace_w_mm
     best_err = 999.0
-    for w_cand in np.linspace(st["minTraceMm"], 1.8, 180):
+    for w_cand in np.linspace(st["minTraceMm"], 3.4, 240):
         zs_c, _ = calc_microstrip_z0(float(w_cand), h_mm, t_mm, er)
         z_c = 2.0 * zs_c * (1.0 - 0.48 * math.exp(-0.96 * (gap / h_mm))) if is_diff else zs_c
         err = abs(z_c - z_ref)

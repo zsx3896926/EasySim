@@ -36,6 +36,7 @@ from engine.epro2_writer import compute_eco_diff, export_patched_epro2
 from engine.jlc_si import JLC_STACKUPS, parse_touchstone_sparam, run_jlc_dfm_audit, solve_jlc_signal_integrity
 from engine.jlceda_parser import ingest_jlceda_path
 from engine.lcsc_models import estimate_bom_cost_cny, find_lcsc_alternatives
+from engine.loop_stability import analyze_digital_bus_timing, compute_loop_stability
 from engine.optimizer import compute_instant_optimizations, run_pareto_optimization, verify_ai_action
 from engine.pcb_physics import solve_pcb_thermal_and_pdn
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
@@ -219,6 +220,8 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             "electroThermal": et_info,
             "si": si_res,
             "emi": compute_conducted_emi(spice_res.get("tran", {}), netlist),
+            "loopStability": compute_loop_stability(netlist),
+            "busTiming": analyze_digital_bus_timing(project, netlist),
             "dfmChecks": dfm,
             "bomCost": estimate_bom_cost_cny(project.get("bom") or []),
             "bomAlternatives": find_lcsc_alternatives(project.get("bom") or []),
@@ -358,6 +361,21 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             base_env=base_env,
             base_si=base_si,
             goal_text=str(req.get("goal") or ""),
+        )
+
+    if action == "loop_stability":
+        netlist = str(req.get("netlist") or (req.get("project") or {}).get("spiceNetlist") or "")
+        return compute_loop_stability(netlist)
+
+    if action == "bus_timing":
+        project = req.get("project") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        return analyze_digital_bus_timing(
+            project,
+            netlist,
+            bus_type=str(req.get("busType") or "I2C_FAST"),
+            r_pullup_ohm=float(req.get("rPullupOhm", 4700.0)),
+            c_bus_pf=float(req.get("cBusPf", 45.0)),
         )
 
     raise ValueError(f"Unknown RPC action: {action}")
