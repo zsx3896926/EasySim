@@ -18,9 +18,9 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-def _parse_netlist_overrides(netlist_text: str) -> dict[str, dict[str, str]]:
-    """Extracts editable component values & LDO->Buck swaps keyed by uppercase designator."""
-    overrides: dict[str, dict[str, str]] = {}
+def _parse_netlist_overrides(netlist_text: str) -> dict[str, dict[str, Any]]:
+    """Extracts editable component values, pin nets, and LDO->Buck swaps keyed by uppercase designator."""
+    overrides: dict[str, dict[str, Any]] = {}
     for raw in str(netlist_text or "").splitlines():
         ln = raw.strip()
         if not ln or ln.startswith(("*", ".")):
@@ -31,17 +31,19 @@ def _parse_netlist_overrides(netlist_text: str) -> dict[str, dict[str, str]]:
         name = toks[0].upper()
         lead = name[0]
         if lead in ("R", "C", "L") and not name.startswith(("R_ESR_", "R_SER_", "R_D_", "R_IN_", "R_POLE_", "C_POLE_", "R_BLEED_", "R_SUB_")):
-            overrides[name] = {"value": toks[3]}
+            overrides[name] = {"value": toks[3], "nodes": [toks[1], toks[2]]}
         elif lead == "X":
             des = name[2:] if name.startswith("X_") else name[1:]
             up_ln = ln.upper()
+            non_kv = [t for t in toks[1:] if "=" not in t]
+            pins = non_kv[:-1] if len(non_kv) >= 2 else []
             if "BUCK_CTRL" in up_ln:
                 if "FREQ=1.4MEG" in up_ln:
-                    overrides[des] = {"value": "MP2359DJ-LF-Z", "mpn": "MP2359DJ-LF-Z", "lcsc": "C354534"}
+                    overrides[des] = {"value": "MP2359DJ-LF-Z", "mpn": "MP2359DJ-LF-Z", "lcsc": "C354534", "nodes": pins}
                 elif "RON_HS=0.14" in up_ln:
-                    overrides[des] = {"value": "RY9121", "mpn": "RY9121", "lcsc": "C5122557"}
+                    overrides[des] = {"value": "RY9121", "mpn": "RY9121", "lcsc": "C5122557", "nodes": pins}
                 else:
-                    overrides[des] = {"value": "TPS54302DDCR", "mpn": "TPS54302DDCR", "lcsc": "C209803"}
+                    overrides[des] = {"value": "TPS54302DDCR", "mpn": "TPS54302DDCR", "lcsc": "C209803", "nodes": pins}
     return overrides
 
 
@@ -79,6 +81,7 @@ def compute_eco_diff(
                 "value": str(ov.get("value", "")),
                 "mpn": str(ov.get("mpn") or ov.get("value", "")),
                 "lcsc": str(ov.get("lcsc", "")),
+                "nodes": list(ov.get("nodes") or []),
             })
 
     for des, b in bom_map.items():
@@ -104,15 +107,17 @@ def compute_eco_diff(
     }
 
 
-def _build_added_ndjson_records(added_parts: list[dict[str, str]], use_pipe: bool = True) -> bytes:
-    """Generates syntactically valid JLCEDA Pro COMPONENT + ATTR records for newly added ECO components."""
+def _build_added_ndjson_records(added_parts: list[dict[str, Any]], use_pipe: bool = True) -> tuple[bytes, int, int]:
+    """Generates JLCEDA Pro COMPONENT + ATTR + WIRE + NETFLAG records for newly added ECO components."""
     chunks: list[str] = []
     t_counter = 9000
+    wires_cnt = 0
+    netflags_cnt = 0
     for idx, part in enumerate(added_parts):
         des = part["des"]
         cid = f"easysim_eco_c_{idx + 1}"
-        x = 920 + idx * 140
-        y = -200 - (idx % 3) * 80
+        x = 920 + idx * 160
+        y = -200 - (idx % 3) * 90
         attrs = [("Designator", des), ("Value", part["value"])]
         if part.get("mpn"):
             attrs.append(("Manufacturer Part", part["mpn"]))
@@ -127,6 +132,22 @@ def _build_added_ndjson_records(added_parts: list[dict[str, str]], use_pipe: boo
             recs.append(({"type": "ATTR", "ticket": t_counter, "id": f"easysim_eco_a_{idx + 1}_{k_i + 1}"}, {"parentId": cid, "key": ak, "value": av}))
             t_counter += 1
 
+        # Emit schematic WIRE stubs and NETFLAG labels for up to 2 primary pins
+        for p_i, raw_net in enumerate((part.get("nodes") or [])[:2]):
+            net_lbl = "GND" if str(raw_net).strip() in ("0", "GND") else str(raw_net).strip()
+            if not net_lbl:
+                continue
+            pin_x = x - 20 if p_i == 0 else x + 20
+            stub_x = pin_x - 30 if p_i == 0 else pin_x + 30
+            wid = f"easysim_eco_w_{idx + 1}_{p_i + 1}"
+            nf_id = f"easysim_eco_nf_{idx + 1}_{p_i + 1}"
+            recs.append(({"type": "WIRE", "ticket": t_counter, "id": wid}, {"line": [pin_x, y, stub_x, y], "net": net_lbl}))
+            t_counter += 1
+            wires_cnt += 1
+            recs.append(({"type": "NETFLAG", "ticket": t_counter, "id": nf_id}, {"x": stub_x, "y": y, "net": net_lbl, "mark": "N"}))
+            t_counter += 1
+            netflags_cnt += 1
+
         for h, b in recs:
             if use_pipe:
                 chunks.append(
@@ -134,16 +155,16 @@ def _build_added_ndjson_records(added_parts: list[dict[str, str]], use_pipe: boo
                 )
             else:
                 chunks.append(json.dumps([h, b], ensure_ascii=False, separators=(",", ":")))
-    return ("\n".join(chunks) + "\n").encode("utf-8") if chunks else b""
+    return (("\n".join(chunks) + "\n").encode("utf-8") if chunks else b""), wires_cnt, netflags_cnt
 
 
 def _patch_ndjson_stream(
     raw_bytes: bytes,
-    overrides: dict[str, dict[str, str]],
+    overrides: dict[str, dict[str, Any]],
     patched_items: list[dict[str, str]],
-    added_parts: list[dict[str, str]] | None = None,
+    added_parts: list[dict[str, Any]] | None = None,
     inject_added: bool = False,
-) -> tuple[bytes, int]:
+) -> tuple[bytes, int, int, int]:
     """Patches component attributes inside JLCEDA NDJSON (both header||body| and [header,body] formats) preserving BLOB lines byte-for-byte."""
     lines = raw_bytes.splitlines(keepends=True)
     # Pass 1: find component ID -> Designator mapping
@@ -238,12 +259,14 @@ def _patch_ndjson_stream(
             out_chunks.append(raw_line)
 
     injected_cnt = 0
+    wires_cnt = 0
+    netflags_cnt = 0
     if inject_added and added_parts:
         existing_des = set(parent_to_des.values())
         to_inject = [p for p in added_parts if p["des"] not in existing_des]
         if to_inject:
             use_pipe = any(fmt == "pipe" for _, fmt, _, _, _ in records_parsed)
-            added_bytes = _build_added_ndjson_records(to_inject, use_pipe=use_pipe)
+            added_bytes, wires_cnt, netflags_cnt = _build_added_ndjson_records(to_inject, use_pipe=use_pipe)
             if out_chunks and not out_chunks[-1].endswith((b"\n", b"\r")):
                 out_chunks.append(b"\n")
             out_chunks.append(added_bytes)
@@ -251,7 +274,7 @@ def _patch_ndjson_stream(
             for p in to_inject:
                 patched_items.append({"des": p["des"], "attr": "ECO_ADD_COMPONENT", "before": "(none)", "after": p["value"]})
 
-    return b"".join(out_chunks), injected_cnt
+    return b"".join(out_chunks), injected_cnt, wires_cnt, netflags_cnt
 
 
 def export_patched_epro2(
@@ -279,6 +302,8 @@ def export_patched_epro2(
     eco_diff = compute_eco_diff(project, netlist_text, pcb_env, si_cfg)
     patched_items: list[dict[str, str]] = []
     injected_total = 0
+    injected_wires = 0
+    injected_netflags = 0
     did_inject_sch = False
     out_buf = io.BytesIO()
     with zipfile.ZipFile(src_candidate, "r") as zin, zipfile.ZipFile(out_buf, "w", compression=zipfile.ZIP_DEFLATED) as zout:
@@ -290,7 +315,7 @@ def export_patched_epro2(
             is_sch_file = low_name.endswith((".esch2", ".esch", ".epru"))
             if (overrides or eco_diff["addedParts"]) and low_name.endswith((".esch2", ".esch", ".epcb2", ".epcb", ".epru")):
                 should_inject = is_sch_file and not did_inject_sch and bool(eco_diff["addedParts"])
-                raw_data, inj_c = _patch_ndjson_stream(
+                raw_data, inj_c, inj_w, inj_nf = _patch_ndjson_stream(
                     raw_data,
                     overrides,
                     patched_items,
@@ -300,6 +325,8 @@ def export_patched_epro2(
                 if inj_c > 0:
                     did_inject_sch = True
                     injected_total += inj_c
+                    injected_wires += inj_w
+                    injected_netflags += inj_nf
             zout.writestr(info, raw_data)
 
         manifest = {
@@ -316,6 +343,8 @@ def export_patched_epro2(
             "parameterOverrides": overrides,
             "ecoDiff": eco_diff,
             "injectedComponentsCount": injected_total,
+            "injectedWiresCount": injected_wires,
+            "injectedNetflagsCount": injected_netflags,
             "patchedRecordsCount": len(patched_items),
             "patchedRecords": patched_items[:80],
             "verifiedSpiceNetlist": netlist_text,
@@ -334,6 +363,8 @@ def export_patched_epro2(
         "outputPath": str(output_path) if output_path else "",
         "patchedCount": len(patched_items),
         "injectedCount": injected_total,
+        "injectedWiresCount": injected_wires,
+        "injectedNetflagsCount": injected_netflags,
         "ecoDiff": eco_diff,
         "patchedItems": patched_items[:30],
         "sizeBytes": len(zip_bytes),

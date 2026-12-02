@@ -88,6 +88,8 @@ export default function App() {
   const [customSParams, setCustomSParams] = useState(null);
   const [customSParamsName, setCustomSParamsName] = useState('');
   const [modelStatusMsg, setModelStatusMsg] = useState('');
+  const [esdResult, setEsdResult] = useState(null);
+  const [calResult, setCalResult] = useState(null);
 
   const runFullSimulation = useCallback(
     async (proj, netlistOverride, envOverride, siOverride, keepBaseline = false, libOverride = null, sparamOverride = null) => {
@@ -179,6 +181,8 @@ export default function App() {
       setSubcircuitInfo(null);
       setCustomSParams(null);
       setCustomSParamsName('');
+      setEsdResult(null);
+      setCalResult(null);
       setSchZoom(1.0);
       setNetlist(proj.spiceNetlist || '');
       setActiveProbes(proj.defaultProbes || []);
@@ -381,13 +385,76 @@ export default function App() {
 
   const handleApplyAiAction = async (action) => {
     if (!activeProject || !action) return;
+    let targetProj = activeProject;
+    if ((action.addedFootprints?.length > 0) || (action.addedBomItems?.length > 0)) {
+      const curFps = activeProject.pcb?.footprints || [];
+      const curBom = activeProject.bom || [];
+      const fpSeen = new Set(curFps.map((f) => String(f.des).toUpperCase()));
+      const bomSeen = new Set(curBom.map((b) => String(b.des).toUpperCase()));
+      targetProj = {
+        ...activeProject,
+        pcb: {
+          ...(activeProject.pcb || {}),
+          footprints: [
+            ...curFps,
+            ...(action.addedFootprints || []).filter((f) => !fpSeen.has(String(f.des).toUpperCase())),
+          ],
+        },
+        bom: [
+          ...curBom,
+          ...(action.addedBomItems || []).filter((b) => !bomSeen.has(String(b.des).toUpperCase())),
+        ],
+      };
+      setActiveProject(targetProj);
+    }
     const nextNet = action.spiceNetlist ? action.spiceNetlist.trim() : netlist;
     const nextEnv = action.pcbEnv ? { ...pcbEnv, ...action.pcbEnv } : pcbEnv;
     const nextSi = action.siConfig ? { ...siConfig, ...action.siConfig } : siConfig;
     if (action.spiceNetlist) setNetlist(nextNet);
     if (action.pcbEnv) setPcbEnv(nextEnv);
     if (action.siConfig) setSiConfig(nextSi);
-    await runFullSimulation(activeProject, nextNet, nextEnv, nextSi, true);
+    await runFullSimulation(targetProj, nextNet, nextEnv, nextSi, true);
+  };
+
+  const handleRunEsdTest = async () => {
+    if (!activeProject) return;
+    setErrorBanner('');
+    try {
+      const resp = await fetch('/api/simulate/esd', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: activeProject, netlist, levelKv: 8.0, standard: 'IEC61000-4-2' }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'ESD test failed');
+      setEsdResult(data);
+    } catch (err) {
+      setErrorBanner(`ESD 浪涌测试失败: ${err.message}`);
+    }
+  };
+
+  const handleCalibrateCsv = async (file) => {
+    if (!file || !activeProject) return;
+    setErrorBanner('');
+    try {
+      const csvText = await file.text();
+      const resp = await fetch('/api/calibrate/csv', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: activeProject, netlist, csvText }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.patchedNetlist) throw new Error(data.error || 'Calibration failed');
+      setCalResult(data);
+    } catch (err) {
+      setErrorBanner(`CSV 波形校准失败: ${err.message}`);
+    }
+  };
+
+  const handleApplyCalibratedNetlist = async () => {
+    if (!calResult?.patchedNetlist || !activeProject) return;
+    setNetlist(calResult.patchedNetlist);
+    await runFullSimulation(activeProject, calResult.patchedNetlist, pcbEnv, siConfig, true);
   };
 
   const handleRunSubcircuit = async (sheetIndex, selectedDes) => {
@@ -1088,6 +1155,12 @@ export default function App() {
                   activeProbes={activeProbes}
                   onRunSweep={handleRunSweep}
                   onRunMonteCarlo={handleRunMonteCarlo}
+                  emiResult={simData?.emi}
+                  esdResult={esdResult}
+                  onRunEsdTest={handleRunEsdTest}
+                  calResult={calResult}
+                  onCalibrateCsv={handleCalibrateCsv}
+                  onApplyCalibratedNetlist={handleApplyCalibratedNetlist}
                   simRunning={simRunning}
                 />
               </div>

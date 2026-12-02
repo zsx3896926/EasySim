@@ -37,9 +37,15 @@ export default function OscilloscopePanel({
   activeProbes,
   onRunSweep,
   onRunMonteCarlo,
+  emiResult = null,
+  esdResult = null,
+  onRunEsdTest,
+  calResult = null,
+  onCalibrateCsv,
+  onApplyCalibratedNetlist,
   simRunning,
 }) {
-  const [mode, setMode] = useState('TRAN'); // TRAN | AC | FFT | STEP | MC
+  const [mode, setMode] = useState('TRAN'); // TRAN | AC | FFT | EMI | STEP | MC
   const [dualAxis, setDualAxis] = useState(true);
   const [acCoupled, setAcCoupled] = useState(false);
   const [cursorAFrac, setCursorAFrac] = useState(0.28);
@@ -275,6 +281,9 @@ export default function OscilloscopePanel({
             <button type="button" className={`es-chip ${mode === 'FFT' ? 'active' : ''}`} onClick={() => setMode('FFT')}>
               <ChartBar size={11} /> FFT 频谱
             </button>
+            <button type="button" className={`es-chip ${mode === 'EMI' ? 'active' : ''}`} onClick={() => setMode('EMI')}>
+              <WaveSine size={11} /> 传导 EMI
+            </button>
             <button type="button" className={`es-chip ${mode === 'STEP' ? 'active' : ''}`} onClick={() => setMode('STEP')}>
               <SlidersHorizontal size={11} /> 参数扫描
             </button>
@@ -310,11 +319,52 @@ export default function OscilloscopePanel({
               <Eraser size={11} /> 清除基准
             </button>
           )}
+          {onCalibrateCsv && (
+            <label className="es-chip" style={{ cursor: 'pointer' }} title="上传实测示波器 CSV，自动反演拟合 ESR / 容值 DC-Bias 与负载">
+              实测 CSV 校准
+              <input
+                type="file"
+                accept=".csv,.txt"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) onCalibrateCsv(f);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          )}
           <button type="button" className="es-chip" onClick={exportCsv}>
             <DownloadSimple size={11} /> 导出 CSV
           </button>
         </div>
       </div>
+
+      {calResult && (
+        <div
+          className="mono"
+          style={{
+            padding: '4px 10px',
+            background: 'rgba(13, 148, 136, 0.08)',
+            borderBottom: '1px solid var(--border)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            fontSize: 10.5,
+            gap: 8,
+            flexWrap: 'wrap',
+          }}
+        >
+          <span style={{ color: 'var(--pass)', fontWeight: 600 }}>
+            Sim-to-Real 校准 ({calResult.signalName}): RMSE {calResult.rmseBeforeMv}mV -&gt; {calResult.rmseAfterMv}mV (-{calResult.improvementPct}%) | ESRx{calResult.fittedParams?.esrScale} C_effx{calResult.fittedParams?.capScale}
+          </span>
+          {onApplyCalibratedNetlist && (
+            <button type="button" className="es-chip active" onClick={onApplyCalibratedNetlist}>
+              应用校准网表
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Mode Readout Bar */}
       {mode === 'TRAN' && tranRender && (
@@ -406,6 +456,48 @@ export default function OscilloscopePanel({
               </span>
             );
           })}
+        </div>
+      )}
+
+      {mode === 'EMI' && (
+        <div
+          style={{
+            padding: '4px 10px',
+            background: 'var(--bg-surface)',
+            borderBottom: '1px solid var(--border)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 10,
+            fontSize: 10.5,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div className="mono" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {emiResult ? (
+              <>
+                <span style={{ fontWeight: 700 }}>CISPR 32 Class B (150kHz-30MHz):</span>
+                <span>峰值={emiResult.peakDbuv}dBuV @ {emiResult.peakFreqKhz}kHz</span>
+                <span>裕量={emiResult.marginDb >= 0 ? `+${emiResult.marginDb}` : emiResult.marginDb}dB</span>
+                <span className={`es-badge ${emiResult.status}`}>{emiResult.status}</span>
+              </>
+            ) : (
+              <span>暂无传导 EMI 扫描结果</span>
+            )}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {esdResult && (
+              <span className="mono" style={{ fontSize: 10.5 }}>
+                ESD 8kV 钳位={esdResult.vClampPeakV}V | {esdResult.energyMj}mJ{' '}
+                <span className={`es-badge ${esdResult.status}`}>{esdResult.status}</span>
+              </span>
+            )}
+            {onRunEsdTest && (
+              <button type="button" className="es-chip active" onClick={onRunEsdTest} disabled={simRunning}>
+                IEC 8kV ESD 浪涌
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -707,6 +799,10 @@ export default function OscilloscopePanel({
           <FftSvg fft={tran?.fft} probes={probesToPlot} W={W} H={H} PAD={PAD} pw={pw} ph={ph} />
         )}
 
+        {mode === 'EMI' && (
+          <EmiSvg emi={emiResult} W={W} H={H} PAD={PAD} pw={pw} ph={ph} />
+        )}
+
         {mode === 'STEP' && (
           <SweepSvg sweep={sweep} W={W} H={H} PAD={PAD} pw={pw} ph={ph} />
         )}
@@ -877,6 +973,51 @@ function FftSvg({ fft, probes, W, H, PAD, pw, ph }) {
           </g>
         );
       })}
+    </svg>
+  );
+}
+
+function EmiSvg({ emi, W, H, PAD, pw, ph }) {
+  const freqs = emi?.freqKhz || [];
+  if (!freqs.length) {
+    return (
+      <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--scope-axis)', fontSize: 12 }}>
+        暂无传导 EMI 数据
+      </div>
+    );
+  }
+  const fMinL = Math.log10(150);
+  const fMaxL = Math.log10(30000);
+  const dbMin = 15;
+  const dbMax = 88;
+  const toX = (fk) => PAD.l + ((Math.log10(Math.max(150, fk)) - fMinL) / (fMaxL - fMinL)) * pw;
+  const toY = (db) => PAD.t + (1 - (Math.min(dbMax, Math.max(dbMin, db)) - dbMin) / (dbMax - dbMin)) * ph;
+  const emiD = (emi.emiDbuv || []).map((v, i) => `${i === 0 ? 'M' : 'L'}${toX(freqs[i]).toFixed(1)},${toY(v).toFixed(1)}`).join(' ');
+  const limD = (emi.limitDbuv || []).map((v, i) => `${i === 0 ? 'M' : 'L'}${toX(freqs[i]).toFixed(1)},${toY(v).toFixed(1)}`).join(' ');
+
+  return (
+    <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', width: '100%', height: '100%' }}>
+      {[20, 40, 56, 66, 80].map((db) => (
+        <g key={db}>
+          <line x1={PAD.l} y1={toY(db)} x2={W - PAD.r} y2={toY(db)} stroke="var(--scope-grid)" />
+          <text x={PAD.l - 6} y={toY(db) + 3.5} textAnchor="end" fill="var(--scope-axis)" fontSize="9.5" fontFamily="Consolas">
+            {db}dBuV
+          </text>
+        </g>
+      ))}
+      {[150, 500, 1000, 5000, 15000, 30000].map((fk) => (
+        <g key={fk}>
+          <line x1={toX(fk)} y1={PAD.t} x2={toX(fk)} y2={H - PAD.b} stroke="var(--scope-grid)" />
+          <text x={toX(fk)} y={H - 8} textAnchor="middle" fill="var(--scope-axis)" fontSize="9.5" fontFamily="Consolas">
+            {fk >= 1000 ? `${fk / 1000}MHz` : `${fk}kHz`}
+          </text>
+        </g>
+      ))}
+      <path d={limD} fill="none" stroke="var(--crit)" strokeWidth="1.4" strokeDasharray="5 4" />
+      <path d={emiD} fill="none" stroke="var(--ch1)" strokeWidth="2.0" />
+      <text x={W - PAD.r - 8} y={PAD.t + 14} textAnchor="end" fill="var(--crit)" fontSize="10" fontFamily="Consolas">
+        CISPR 32 Class B QP Limit
+      </text>
     </svg>
   );
 }

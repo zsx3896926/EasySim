@@ -106,6 +106,7 @@ export default function AiCopilotPanel({
   const [optBusy, setOptBusy] = useState(false);
   const [paretoBusy, setParetoBusy] = useState(false);
   const [dvtBusy, setDvtBusy] = useState(false);
+  const [agentBusy, setAgentBusy] = useState(false);
   const [appliedIdx, setAppliedIdx] = useState({});
   const feedRef = useRef(null);
 
@@ -266,6 +267,43 @@ export default function AiCopilotPanel({
     }
   };
 
+  const handleZeroViolationAgent = async () => {
+    if (!verifyPayload?.project || agentBusy || dvtBusy || paretoBusy || optBusy || streaming) return;
+    setAgentBusy(true);
+    try {
+      const resp = await fetch('/api/ai/autonomous-fix', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(verifyPayload),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Zero-violation agent failed');
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          modelUsed: `多轮清零 Agent (${data.steps?.length || 0} 轮闭环)`,
+          content: data.finalAction?.summary || '已完成热、PDN、叠层与 EMI 多轮协同寻优。',
+          agentReport: data,
+        },
+      ]);
+      setTimeout(() => {
+        if (feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight;
+      }, 40);
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          modelUsed: 'ERROR',
+          content: `自主清零失败: ${err.message}`,
+        },
+      ]);
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
   const sendMessage = async (promptText) => {
     const q = (promptText ?? input).trim();
     if (!q || streaming) return;
@@ -386,11 +424,20 @@ export default function AiCopilotPanel({
           <button
             type="button"
             className="es-tbtn es-tbtn-outline"
-            disabled={dvtBusy || paretoBusy || optBusy || streaming || !verifyPayload?.project}
+            disabled={dvtBusy || paretoBusy || optBusy || agentBusy || streaming || !verifyPayload?.project}
             onClick={handleRunDvt}
             title="自动执行 -40C/25C/85C 高低温角点、+/-10% 输入偏置、负载阶跃与蒙特卡洛良率验证"
           >
             {dvtBusy ? '压测中...' : 'DVT 压测'}
+          </button>
+          <button
+            type="button"
+            className="es-tbtn es-tbtn-primary"
+            disabled={agentBusy || dvtBusy || paretoBusy || optBusy || streaming || !verifyPayload?.project}
+            onClick={handleZeroViolationAgent}
+            title="多轮自动调用 SPICE、热场、PDN 去耦阵列、叠层与 EMI 工具直至全指标清零"
+          >
+            {agentBusy ? '寻优中...' : '一键清零'}
           </button>
         </div>
 
@@ -591,6 +638,37 @@ export default function AiCopilotPanel({
                     <div>阶跃({m.dvtReport.loadStep?.stepCurrentA}A): 跌落 {m.dvtReport.loadStep?.droopMv}mV | 恢复 {m.dvtReport.loadStep?.recoveryUs}us</div>
                     <div>蒙特卡洛良率 ({m.dvtReport.monteCarloYield?.runs}次): {m.dvtReport.monteCarloYield?.yieldPct}% (极差 {m.dvtReport.monteCarloYield?.spreadMv}mV)</div>
                   </div>
+                </div>
+              )}
+
+              {m.agentReport && (
+                <div className="es-eco-box" style={{ padding: 6 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                    <span style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+                      多轮工具清零轨迹 ({m.agentReport.elapsedMs}ms)
+                    </span>
+                    <span className={`es-badge ${m.agentReport.remainingViolations?.length === 0 ? 'PASS' : 'WARN'}`}>
+                      余 {m.agentReport.remainingViolations?.length || 0} 告警
+                    </span>
+                  </div>
+                  <div className="mono" style={{ fontSize: 9.8, color: 'var(--text-secondary)', lineHeight: 1.45, marginBottom: 6 }}>
+                    {(m.agentReport.steps || []).map((st) => (
+                      <div key={st.round}>R{st.round} [{st.tool}]: {st.detail}</div>
+                    ))}
+                  </div>
+                  {m.agentReport.finalAction && (
+                    <button
+                      type="button"
+                      className={appliedIdx[`ag-${idx}`] ? 'es-tbtn es-tbtn-outline' : 'es-tbtn es-tbtn-primary'}
+                      style={{ width: '100%', justifyContent: 'center' }}
+                      onClick={() => {
+                        onApplyAiAction(m.agentReport.finalAction);
+                        setAppliedIdx((prev) => ({ ...prev, [`ag-${idx}`]: true }));
+                      }}
+                    >
+                      {appliedIdx[`ag-${idx}`] ? '已全量应用并重算' : '应用全量清零方案'}
+                    </button>
+                  )}
                 </div>
               )}
             </div>

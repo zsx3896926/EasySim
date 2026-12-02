@@ -855,6 +855,55 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === '/api/simulate/esd' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      const result = await physics.call({
+        action: 'esd_surge',
+        project: proj || {},
+        netlist: body.netlist || proj?.spiceNetlist || '',
+        levelKv: body.levelKv ?? 8.0,
+        standard: body.standard || 'IEC61000-4-2',
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/calibrate/csv' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      const result = await physics.call({
+        action: 'calibrate_csv',
+        project: proj || {},
+        netlist: body.netlist || proj?.spiceNetlist || '',
+        csvText: body.csvText || '',
+        signalName: body.signalName || null,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/ai/autonomous-fix' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      if (!proj) {
+        sendJson(res, 400, { error: 'Project required for autonomous zero-violation agent' });
+        return;
+      }
+      const result = await physics.call({
+        action: 'autonomous_fix',
+        project: proj,
+        netlist: body.netlist || proj.spiceNetlist,
+        ambientC: body.ambientC ?? 25.0,
+        convectionH: body.convectionH ?? 12.5,
+        copperOz: body.copperOz ?? 1.0,
+        siConfig: body.siConfig || proj.siConfig,
+        goal: body.goal || '',
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
     if (pathname === '/api/ai/verify-action' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const proj = body.project || projectStore.get(body.projectId);

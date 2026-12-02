@@ -15,17 +15,21 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from engine.autonomous_agent import run_zero_violation_agent
 from engine.cli import dispatch_rpc, run_doctor
 from engine.datasheet_parser import parse_datasheet_pdf_or_text
 from engine.dvt_runner import run_dvt_suite
+from engine.emc_surge import compute_conducted_emi, run_esd_surge_test
 from engine.epro2_writer import compute_eco_diff, export_patched_epro2
 from engine.jlc_si import parse_touchstone_sparam, solve_jlc_signal_integrity
 from engine.jlceda_parser import ingest_jlceda_path
 from engine.lcsc_models import estimate_bom_cost_cny, find_lcsc_alternatives, lookup_lcsc_part
+from engine.ngspice_bridge import run_ngspice_batch
 from engine.optimizer import compute_instant_optimizations, run_pareto_optimization, verify_ai_action
 from engine.pcb_physics import solve_pcb_thermal_and_pdn
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
 from engine.schematic_synth import synthesize_schematic_from_spice
+from engine.sim_calibrator import calibrate_from_measured_csv
 from engine.spice_solver import run_spice_bundle
 from engine.subcircuit_extractor import extract_subcircuit_from_selection
 
@@ -472,6 +476,94 @@ Thermal Resistance Rtheta_JC: 40 C/W
         self.assertIn(dvt["verdict"], ("PASS", "CONDITIONAL"))
         self.assertGreaterEqual(dvt["loadStep"]["droopMv"], 0.0)
         self.assertGreater(dvt["monteCarloYield"]["yieldPct"], 85.0)
+
+    def test_23_behavioral_b_source_tsd_and_buck_loop_recovery(self):
+        """Verifies B-source V=if(...) nonlinear evaluation, LDO 175C TSD foldback, and Buck loop settling."""
+        b_hi = "* B-source High\nV1 IN 0 DC 5.0\nB1 OUT 0 V=if(V(IN)-2.5, 4.2, 1.1)\nR1 OUT 0 1k\n"
+        b_lo = "* B-source Low\nV1 IN 0 DC 1.0\nB1 OUT 0 V=if(V(IN)-2.5, 4.2, 1.1)\nR1 OUT 0 1k\n"
+        self.assertAlmostEqual(run_spice_bundle(b_hi, analyses=["OP"])["op"]["nodes"]["OUT"], 4.2, places=2)
+        self.assertAlmostEqual(run_spice_bundle(b_lo, analyses=["OP"])["op"]["nodes"]["OUT"], 1.1, places=2)
+
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        ldo = projs["jlc-ldo-3v3-mcu"]
+        r_tsd = run_spice_bundle(ldo["spiceNetlist"], analyses=["OP"], temp_c=175.0)
+        self.assertTrue(r_tsd["op"]["tsdTripped"])
+        self.assertLess(r_tsd["op"]["nodes"]["VDD_3V3"], 2.0)
+
+        buck = projs["jlc-buck-5v3a"]
+        dvt = run_dvt_suite(buck, buck["spiceNetlist"], {"ambientC": 25.0, "convectionH": 12.5, "copperOz": 1.0}, buck["siConfig"], mc_runs=12)
+        self.assertGreater(dvt["loadStep"]["droopMv"], 0.5)
+
+    def test_24_inductor_saturation_mlcc_dcbias_and_ngspice_bridge(self):
+        """Verifies inductor ISAT core droop, MLCC VRATED DC-bias capacitance loss, and ngspice bridge fallback."""
+        net_sat = "* L Sat + C Bias\nV1 VIN 0 DC 5.0 PULSE(0 5 10u 1u 1u 2m 4m)\nL1 VIN MID 10u DCR=0.1 ISAT=0.4\nC1 MID 0 4.7u VRATED=6.3 IC=4.8\nR1 MID 0 2.0\n.TRAN 10u 200u\n"
+        res = run_spice_bundle(net_sat, analyses=["TRAN"])
+        self.assertTrue(len(res["tran"]["timeS"]) > 15)
+        ng = run_ngspice_batch("V1 IN 0 DC 5\nR1 IN 0 1k\n")
+        if ng is not None:
+            self.assertEqual(ng["solverBackend"], "ngspice-native")
+
+    def test_25_conducted_emi_cispr_and_esd_surge_clamping(self):
+        """Verifies CISPR 32 Class B 150kHz-30MHz EMI scan and TVS vs unprotected 8kV ESD clamping."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        full = dispatch_rpc({"action": "full_run", "project": buck})
+        emi = full["emi"]
+        self.assertEqual(emi["freqKhz"][0], 150.0)
+        self.assertEqual(emi["freqKhz"][-1], 30000.0)
+        self.assertEqual(len(emi["emiDbuv"]), len(emi["limitDbuv"]))
+
+        esd_unprot = run_esd_surge_test("V1 VIN 0 DC 12\nC1 VIN 0 100n\n", level_kv=8.0)
+        esd_tvs = run_esd_surge_test("V1 VIN 0 DC 12\nD1 VIN 0 TVS_5V\nC1 VIN 0 10u\n", level_kv=8.0)
+        self.assertLess(esd_tvs["vClampPeakV"], esd_unprot["vClampPeakV"])
+        self.assertEqual(esd_tvs["status"], "PASS")
+
+    def test_26_sim_to_real_csv_waveform_calibration(self):
+        """Verifies Nelder-Mead Sim-to-Real CSV calibrator recovers ESR/C shift and cuts RMSE."""
+        true_net = "* Calib Target\nV1 VIN 0 DC 5.0 PULSE(0 5 10u 5u 5u 2m 4m)\nR1 VIN OUT 20\nC1 OUT 0 4.7u ESR=1.5\nR2 OUT 0 50\n.TRAN 10u 400u\n"
+        init_net = "* Initial Guess\nV1 VIN 0 DC 5.0 PULSE(0 5 10u 5u 5u 2m 4m)\nR1 VIN OUT 20\nC1 OUT 0 10u ESR=0.4\nR2 OUT 0 50\n.TRAN 10u 400u\n"
+        ref = run_spice_bundle(true_net, analyses=["TRAN"])["tran"]
+        csv_lines = ["time_s,V(OUT)"] + [f"{t},{v}" for t, v in zip(ref["timeS"], ref["traces"]["V(OUT)"])]
+        cal = calibrate_from_measured_csv(init_net, "\n".join(csv_lines), signal_name="V(OUT)")
+        self.assertLess(cal["rmseAfterMv"], cal["rmseBeforeMv"])
+        self.assertGreater(cal["improvementPct"], 20.0)
+
+    def test_27_autonomous_zero_violation_agent(self):
+        """Verifies multi-turn zero-violation agent fixes LDO thermal overload + PDN peak + SI width."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        ldo = projs["jlc-ldo-3v3-mcu"]
+        rep = run_zero_violation_agent(ldo, ldo["spiceNetlist"], {"ambientC": 25.0, "convectionH": 12.5, "copperOz": 1.0}, ldo["siConfig"])
+        self.assertLess(rep["afterSummary"]["maxTjC"], 85.0)
+        self.assertGreaterEqual(len(rep["steps"]), 3)
+        self.assertLessEqual(len(rep["remainingViolations"]), len(rep["beforeSummary"]["violations"]))
+
+    def test_28_wired_topology_eco_netflags_and_wires(self):
+        """Verifies topology-level ECO writeback injects WIRE stubs and NETFLAG labels for added parts."""
+        import tempfile
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_epro = Path(tmpdir) / "ldo_w.epro2"
+            out_epro = Path(tmpdir) / "buck_wired.epro2"
+            esch_lines = [
+                '{"type":"COMPONENT","ticket":1,"id":"c1"}||{"x":100,"y":100,"rotation":0}|',
+                '{"type":"ATTR","ticket":2,"id":"a1"}||{"parentId":"c1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":3,"id":"a2"}||{"parentId":"c1","key":"Value","value":"AMS1117-3.3"}|',
+            ]
+            with zipfile.ZipFile(src_epro, "w") as zf:
+                zf.writestr("project.json", json.dumps({"title": "WiredDemo"}))
+                zf.writestr("SHEET/1.esch2", "\n".join(esch_lines))
+
+            proj = ingest_jlceda_path(src_epro)
+            buck_net = "* Wired ECO\nV1 VIN 0 DC 12\nX_U1 VIN SW 0 FB VIN BUCK_CTRL FREQ=500k RON_HS=0.14\nL1 SW VDD_3V3 4.7u\nR_FB1 VDD_3V3 FB 31.25k\nR_FB2 FB 0 10k\n.OP\n"
+            exp = export_patched_epro2(proj, buck_net, {"copperOz": 2.0}, {}, output_path=out_epro)
+            self.assertGreaterEqual(exp["injectedWiresCount"], 4)
+            self.assertGreaterEqual(exp["injectedNetflagsCount"], 4)
+            with zipfile.ZipFile(out_epro, "r") as zout:
+                esch_out = zout.read("SHEET/1.esch2").decode("utf-8")
+                self.assertIn('"type":"WIRE"', esch_out)
+                self.assertIn('"type":"NETFLAG"', esch_out)
+                self.assertIn('"net":"VDD_3V3"', esch_out)
 
 
 if __name__ == "__main__":

@@ -351,6 +351,10 @@ def _preprocess_subckts_and_params(joined: list[str]) -> list[str]:
                     toks[0] = el_name
                     for k_i in (1, 2, 3, 4):
                         toks[k_i] = _map_node(toks[k_i])
+                elif lead == "B" and len(toks) >= 4:
+                    toks[0] = el_name
+                    toks[1] = _map_node(toks[1])
+                    toks[2] = _map_node(toks[2])
                 elif lead == "X" and len(toks) >= 4:
                     toks[0] = el_name
                     non_kv_x = [t for t in toks[1:] if "=" not in t]
@@ -370,7 +374,7 @@ def parse_spice_netlist(netlist_text: str) -> SpiceDeck:
     joined: list[str] = []
     for idx, ln in enumerate(raw_lines):
         s = ln.strip()
-        if idx == 0 and s and not s.startswith(("*", ".", "R", "C", "L", "V", "I", "D", "M", "Q", "E", "G", "X")):
+        if idx == 0 and s and not s.startswith(("*", ".", "R", "C", "L", "V", "I", "D", "M", "Q", "E", "G", "X", "B")):
             deck.title = s
             continue
         if not s or s.startswith("*"):
@@ -503,6 +507,22 @@ def parse_spice_netlist(netlist_text: str) -> SpiceDeck:
                 mname = "2N3906" if "PNP" in mname or "3906" in mname else "2N3904"
             expanded_elements.append(Element(name=name, kind="Q", nodes=[nc, nb, ne], model=mname, params=kv_num))
 
+        elif lead == "B" and len(toks) >= 4:
+            n1, n2 = norm_node(toks[1]), norm_node(toks[2])
+            tail_str = " ".join(toks[3:])
+            m_b = re.search(r"\b([VI])\s*=\s*(.+)$", tail_str, re.IGNORECASE)
+            if m_b:
+                b_type = m_b.group(1).upper()
+                b_expr = m_b.group(2).strip()
+                expanded_elements.append(
+                    Element(
+                        name=name,
+                        kind="BV" if b_type == "V" else "BI",
+                        nodes=[n1, n2],
+                        params={"EXPR": b_expr},
+                    )
+                )
+
         elif lead in ("E", "G") and len(toks) >= 6:
             np_, nn_, ncp, ncn = norm_node(toks[1]), norm_node(toks[2]), norm_node(toks[3]), norm_node(toks[4])
             gain = parse_eng(toks[5], 1.0)
@@ -614,16 +634,16 @@ class MnaCircuitSolver:
                     nodes_seen.append(nd)
         self.idx_to_node = nodes_seen
         self.node_map = {n: i for i, n in enumerate(nodes_seen)}
-        self.vbranch_elems = [el for el in self.deck.elements if el.kind in ("V", "L", "E")]
+        self.vbranch_elems = [el for el in self.deck.elements if el.kind in ("V", "L", "E", "BV")]
         self.n_nodes = len(nodes_seen)
         self.dim = self.n_nodes + len(self.vbranch_elems)
         self.esr_mask = np.array([n.startswith("__esr_") for n in nodes_seen], dtype=bool)
         self.has_nonlinear = any(
-            el.kind in ("D", "M", "Q", "X_OPAMP", "X_NE555", "X_BUCK", "X_LDO")
+            el.kind in ("D", "M", "Q", "BV", "BI", "X_OPAMP", "X_NE555", "X_BUCK", "X_LDO")
             for el in self.deck.elements
         )
         self.has_smooth_nonlinear = any(
-            el.kind in ("D", "M", "Q", "X_OPAMP", "X_LDO")
+            el.kind in ("D", "M", "Q", "BV", "BI", "X_OPAMP", "X_LDO")
             for el in self.deck.elements
         )
         self.has_buck = any(el.kind == "X_BUCK" for el in self.deck.elements)
@@ -631,7 +651,7 @@ class MnaCircuitSolver:
         vb_cursor = self.n_nodes
         vb_rows: list[int] = []
         for el in self.deck.elements:
-            if el.kind in ("V", "L", "E"):
+            if el.kind in ("V", "L", "E", "BV"):
                 vb_rows.append(vb_cursor)
                 vb_cursor += 1
             else:
@@ -658,7 +678,7 @@ class MnaCircuitSolver:
                     G[i2, i1] -= g
             elif k == "G":
                 self._stamp_vccs_idx(G, nidx[0], nidx[1], nidx[2], nidx[3], el.value)
-            elif k in ("V", "L"):
+            elif k in ("V", "L", "BV"):
                 i1, i2 = nidx[0], nidx[1]
                 if i1 >= 0:
                     G[i1, row] += 1.0
@@ -808,6 +828,46 @@ class MnaCircuitSolver:
         i_eq = ids - gm * vgs - gds * vds
         return ids, gm, gds, i_eq
 
+    def _eval_b_expr_and_derivs(self, expr: str, x: np.ndarray) -> tuple[float, dict[str, float]]:
+        """Safely evaluates behavioral B-source V(...)/if(...)/math expression and numerical node Jacobians."""
+        node_refs = sorted(set(m.group(1).strip().upper() for m in re.finditer(r"\bV\(\s*([^)]+)\s*\)", expr, re.IGNORECASE)))
+        vals = {n: (0.0 if n in GND_NAMES or n == "0" else self._v(x, n)) for n in node_refs}
+
+        def _eval_with_map(vmap: dict[str, float]) -> float:
+            def _sub_v(m: re.Match) -> str:
+                key = m.group(1).strip().upper()
+                return repr(float(vmap.get(key, 0.0)))
+
+            s_expr = re.sub(r"\bV\(\s*([^)]+)\s*\)", _sub_v, expr, flags=re.IGNORECASE)
+            s_expr = re.sub(r"\bif\s*\(", "_sp_if(", s_expr, flags=re.IGNORECASE)
+            s_expr = s_expr.replace("^", "**")
+            env = {
+                "_sp_if": lambda c, a, b: a if c > 0.5 else b,
+                "min": min,
+                "max": max,
+                "abs": abs,
+                "tanh": math.tanh,
+                "exp": lambda v: math.exp(max(-40.0, min(40.0, float(v)))),
+                "sqrt": lambda v: math.sqrt(max(0.0, float(v))),
+                "limit": lambda v, lo, hi: max(lo, min(hi, v)),
+            }
+            try:
+                res = float(eval(s_expr, {"__builtins__": {}}, env))
+                return res if math.isfinite(res) else 0.0
+            except Exception:
+                return 0.0
+
+        f0 = _eval_with_map(vals)
+        derivs: dict[str, float] = {}
+        eps = 1e-4
+        for n in node_refs:
+            if n in GND_NAMES or n == "0":
+                continue
+            v_up = dict(vals)
+            v_up[n] = vals[n] + eps
+            derivs[n] = (_eval_with_map(v_up) - f0) / eps
+        return f0, derivs
+
     def _solve_step(
         self,
         t: float,
@@ -872,11 +932,20 @@ class MnaCircuitSolver:
                 per = 1.0 / max(1e3, freq)
                 err = vref - v_fb
                 duty_nom = float(el.params.get("DUTY", min(d_max, max(0.05, vref / max(vref, v_vin * 0.16)))))
-                duty = max(0.02, min(d_max, duty_nom + 2.8 * err))
-                if dt is not None:
+                th_loop = math.tanh(max(-12.0, min(12.0, 22.0 * err)))
+                duty_closed = max(0.02, min(d_max, 0.44 + 0.46 * th_loop))
+                if dt is not None and dt > 0:
+                    ea_map = latch_state.setdefault("ea", {})
+                    prev_ea = float(ea_map.get(el.name, duty_nom))
+                    f_ea = float(el.params.get("FEA", 28e3))
+                    alpha = min(0.92, max(0.12, math.tau * f_ea * dt))
+                    duty = max(0.02, min(d_max, prev_ea + alpha * (duty_closed - prev_ea)))
+                    ea_map[el.name] = duty
                     t_ss = float(el.params.get("TSS", 1.5e-4))
                     if t < t_ss and t_ss > 0:
                         duty *= max(0.08, t / t_ss)
+                else:
+                    duty = max(0.02, min(d_max, duty_nom + 2.8 * err))
                 if dt is not None and dt <= 0.35 * per:
                     phase = (t % per) / per
                     if phase < duty:
@@ -918,8 +987,12 @@ class MnaCircuitSolver:
 
                 elif k == "C":
                     if dt is not None and dt > 0:
-                        c_val = max(1e-16, el.value)
                         v_prev, i_prev = cap_state.get(el.name, (0.0, 0.0))
+                        c_eff = el.value
+                        if "VRATED" in el.params:
+                            v_rated = max(1.0, float(el.params["VRATED"]))
+                            c_eff = el.value / (1.0 + 0.35 * ((abs(v_prev) / v_rated) ** 2))
+                        c_val = max(1e-16, c_eff)
                         if method == "be":
                             g_eq = c_val / dt
                             i_eq = -g_eq * v_prev
@@ -938,8 +1011,10 @@ class MnaCircuitSolver:
                     if dt is None:
                         G[row, row] -= r_dcr
                     else:
-                        l_val = max(1e-12, el.value)
                         v_prev, i_prev = ind_state.get(el.name, (0.0, 0.0))
+                        i_sat = float(el.params.get("ISAT", 6.5 if el.value <= 1e-3 else 100.0))
+                        l_eff = el.value / ((1.0 + ((abs(i_prev) / max(0.2, i_sat)) ** 4)) ** 0.35)
+                        l_val = max(1e-12, l_eff)
                         if method == "be":
                             r_eq = r_dcr + l_val / dt
                             v_hist = -(l_val / dt) * i_prev
@@ -948,6 +1023,28 @@ class MnaCircuitSolver:
                             v_hist = -(2.0 * l_val / dt - r_dcr) * i_prev - v_prev
                         G[row, row] -= r_eq
                         rhs[row] += v_hist
+
+                elif k == "BV":
+                    f0, derivs = self._eval_b_expr_and_derivs(str(el.params.get("EXPR", "0")), x)
+                    f_scaled = f0 * (dc_scale if dt is None else 1.0)
+                    lin_sum = 0.0
+                    for d_node, dv_d in derivs.items():
+                        d_idx = self._ni(d_node)
+                        if d_idx >= 0 and abs(dv_d) > 1e-12:
+                            G[row, d_idx] -= dv_d
+                            lin_sum += dv_d * self._v_idx(x, d_idx)
+                    rhs[row] += f_scaled - lin_sum
+
+                elif k == "BI":
+                    f0, derivs = self._eval_b_expr_and_derivs(str(el.params.get("EXPR", "0")), x)
+                    f_scaled = f0 * (dc_scale if dt is None else 1.0)
+                    lin_sum = 0.0
+                    for d_node, di_d in derivs.items():
+                        d_idx = self._ni(d_node)
+                        if d_idx >= 0 and abs(di_d) > 1e-12:
+                            self._stamp_vccs_idx(G, nidx[0], nidx[1], d_idx, -1, di_d)
+                            lin_sum += di_d * self._v_idx(x, d_idx)
+                    self._stamp_i_idx(rhs, nidx[0], nidx[1], f_scaled - lin_sum)
 
                 elif k == "D":
                     i_a, i_k = nidx[0], nidx[1]
@@ -1042,9 +1139,17 @@ class MnaCircuitSolver:
                         ron_ls = max(0.01, float(el.params.get("RON_LS", 0.045)) * self.si_ron_scale)
                         v_vin = max(0.5, self._v_idx(x, i_vin) - self._v_idx(x, i_gnd))
                         v_fb = self._v_idx(x, i_fb) - self._v_idx(x, i_gnd)
-                        th_b = math.tanh(max(-12.0, min(12.0, 22.0 * (vref - v_fb))))
-                        duty = max(0.02, min(d_max, 0.44 + 0.46 * th_b))
-                        dd_dvfb = -0.46 * 22.0 * max(1e-4, 1.0 - th_b * th_b)
+                        if dt is not None and dt > 0:
+                            ea_d = float(latch_state.get("ea", {}).get(el.name, abs(g_hs)))
+                            th_b = math.tanh(max(-12.0, min(12.0, 22.0 * (vref - v_fb))))
+                            duty_inst = max(0.02, min(d_max, 0.44 + 0.46 * th_b))
+                            w_ea = 0.20 if dt <= 5e-6 else 0.05
+                            duty = max(0.02, min(d_max, w_ea * ea_d + (1.0 - w_ea) * duty_inst))
+                            dd_dvfb = -(1.0 - w_ea) * 0.46 * 22.0 * max(1e-4, 1.0 - th_b * th_b)
+                        else:
+                            th_b = math.tanh(max(-12.0, min(12.0, 22.0 * (vref - v_fb))))
+                            duty = max(0.02, min(d_max, 0.44 + 0.46 * th_b))
+                            dd_dvfb = -0.46 * 22.0 * max(1e-4, 1.0 - th_b * th_b)
                         r_eff = ron_hs * duty + ron_ls * (1.0 - duty)
                         g_eff = 1.0 / max(0.01, r_eff)
                         self._stamp_g_idx(G, i_sw, i_gnd, g_eff)
@@ -1063,6 +1168,11 @@ class MnaCircuitSolver:
                     vdo = float(el.params.get("VDO", 1.1))
                     iq = float(el.params.get("IQ", 4.5e-3)) * dc_scale
                     rout = max(0.015, float(el.params.get("ROUT", 0.045)) * self.si_ron_scale)
+                    tsd_c = float(el.params.get("TSD", 155.0))
+                    tsd_en = float(el.params.get("TSD_EN", 1.0))
+                    tsd_fold = 1.0
+                    if tsd_en > 0.5 and self.temp_c > tsd_c - 10.0:
+                        tsd_fold = max(0.06, 1.0 / (1.0 + math.exp(min(20.0, (self.temp_c - tsd_c) / 4.5))))
                     v_in = self._v_idx(x, i_vin) - self._v_idx(x, i_gnd)
                     v_avail = max(0.0, v_in - vdo)
                     k_sm = 18.0
@@ -1074,8 +1184,10 @@ class MnaCircuitSolver:
                         er = math.exp(-k_sm * (vreg - min(vreg, v_avail)))
                         v_t = min(vreg, max(0.0, min(vreg, v_avail) - math.log(ea + er) / k_sm))
                         dv_dvin = ea / (ea + er) if v_in > vdo else 0.0
+                    v_t *= tsd_fold
+                    dv_dvin *= tsd_fold
                     v_out = self._v_idx(x, i_vout) - self._v_idx(x, i_gnd)
-                    g_p = 1.0 / rout
+                    g_p = tsd_fold / rout
                     i_pass = max(0.0, g_p * (v_t - v_out))
                     if v_t >= v_out - 0.05:
                         self._stamp_g_idx(G, i_vout, i_gnd, g_p)
@@ -1201,10 +1313,14 @@ class MnaCircuitSolver:
                 comp_currents[el.name] = round(iq, 6)
                 comp_power[el.name] = round(v_span * iq, 6)
 
+        tsd_tripped = bool(
+            any(el.kind == "X_LDO" and float(el.params.get("TSD_EN", 1.0)) > 0.5 and self.temp_c >= float(el.params.get("TSD", 155.0)) for el in self.deck.elements)
+        )
         return {
             "x_vec": x,
             "converged": conv,
             "iterations": iters,
+            "tsdTripped": tsd_tripped,
             "nodes": node_voltages,
             "branchCurrents": branch_currents,
             "componentPowerW": comp_power,
@@ -1268,7 +1384,7 @@ class MnaCircuitSolver:
 
         for step_i in range(1, n_steps + 1):
             t_cur = step_i * dt
-            method = "be" if step_i <= 2 else "trap"
+            method = "be" if (step_i <= 2 or dt > 5e-6) else "trap"
             x_next, _, _ = self._solve_step(t_cur, dt, x, cap_state, ind_state, latch_state, method=method)
 
             # Update capacitor & inductor history states
@@ -1592,6 +1708,14 @@ def run_spice_bundle(
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     merged_net = _merge_vendor_lib(netlist_text, vendor_lib)
+    if backend == "ngspice":
+        from engine.ngspice_bridge import run_ngspice_batch
+
+        ng_res = run_ngspice_batch(merged_net, analyses=analyses)
+        if ng_res is not None:
+            ng_res["elapsedMs"] = round((time.perf_counter() - t0) * 1000.0, 2)
+            return ng_res
+
     deck = parse_spice_netlist(merged_net)
     solver = MnaCircuitSolver(deck, temp_c=temp_c)
     req = {a.upper() for a in (analyses or ["OP", "TRAN", "AC"])}
@@ -1601,7 +1725,7 @@ def run_spice_bundle(
         "elementCount": len(deck.elements),
         "nodeCount": len([n for n in solver.idx_to_node if not n.startswith("__")]),
         "tempC": round(float(temp_c), 2),
-        "solverBackend": "ngspice-hybrid" if (backend == "ngspice" and shutil.which("ngspice")) else "easysim-mna",
+        "solverBackend": "easysim-mna",
     }
 
     if "OP" in req:

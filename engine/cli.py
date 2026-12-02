@@ -28,8 +28,10 @@ if str(REPO_ROOT) not in sys.path:
 import numpy as np
 import scipy
 
+from engine.autonomous_agent import run_zero_violation_agent
 from engine.datasheet_parser import parse_datasheet_pdf_or_text
 from engine.dvt_runner import run_dvt_suite
+from engine.emc_surge import compute_conducted_emi, run_esd_surge_test
 from engine.epro2_writer import compute_eco_diff, export_patched_epro2
 from engine.jlc_si import JLC_STACKUPS, parse_touchstone_sparam, run_jlc_dfm_audit, solve_jlc_signal_integrity
 from engine.jlceda_parser import ingest_jlceda_path
@@ -38,6 +40,7 @@ from engine.optimizer import compute_instant_optimizations, run_pareto_optimizat
 from engine.pcb_physics import solve_pcb_thermal_and_pdn
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
 from engine.schematic_synth import netlist_matches_sheets, synthesize_schematic_from_spice
+from engine.sim_calibrator import calibrate_from_measured_csv
 from engine.spice_solver import run_spice_bundle
 from engine.subcircuit_extractor import extract_subcircuit_from_selection
 
@@ -209,11 +212,13 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
         )
         dfm = run_jlc_dfm_audit(project, op_res, pcb_res)
         pcb_env = {"ambientC": amb_c, "convectionH": conv_h, "copperOz": cu_oz}
+        et_info["tsdTripped"] = bool(op_res.get("tsdTripped", False))
         out_full = {
             "spice": spice_res,
             "pcbPhysics": pcb_res,
             "electroThermal": et_info,
             "si": si_res,
+            "emi": compute_conducted_emi(spice_res.get("tran", {}), netlist),
             "dfmChecks": dfm,
             "bomCost": estimate_bom_cost_cny(project.get("bom") or []),
             "bomAlternatives": find_lcsc_alternatives(project.get("bom") or []),
@@ -324,6 +329,36 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
     if action == "bom_alternatives":
         project = req.get("project") or {}
         return {"alternatives": find_lcsc_alternatives(project.get("bom") or req.get("bom") or [])}
+
+    if action == "esd_surge":
+        netlist = str(req.get("netlist") or (req.get("project") or {}).get("spiceNetlist") or "")
+        return run_esd_surge_test(
+            netlist,
+            level_kv=float(req.get("levelKv", 8.0)),
+            standard=str(req.get("standard", "IEC61000-4-2")),
+        )
+
+    if action == "calibrate_csv":
+        netlist = str(req.get("netlist") or (req.get("project") or {}).get("spiceNetlist") or "")
+        csv_text = str(req.get("csvText") or "")
+        return calibrate_from_measured_csv(netlist, csv_text, signal_name=req.get("signalName"))
+
+    if action == "autonomous_fix":
+        project = req.get("project") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        base_env = {
+            "ambientC": float(req.get("ambientC", 25.0)),
+            "convectionH": float(req.get("convectionH", 12.5)),
+            "copperOz": float(req.get("copperOz", 1.0)),
+        }
+        base_si = req.get("siConfig") or project.get("siConfig") or {}
+        return run_zero_violation_agent(
+            project,
+            netlist,
+            base_env=base_env,
+            base_si=base_si,
+            goal_text=str(req.get("goal") or ""),
+        )
 
     raise ValueError(f"Unknown RPC action: {action}")
 
