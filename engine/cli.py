@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""
+EasySim CLI & Persistent Warm Physics Worker Daemon.
+Commands:
+  python engine/cli.py doctor
+  python engine/cli.py ingest <path_to_epro2_eprj3_esch2_epcb2_cir>
+  python engine/cli.py simulate --project jlc-buck-5v3a
+  python engine/cli.py --daemon
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import sys
+import traceback
+from pathlib import Path
+from typing import Any
+
+# Ensure repo root is on sys.path when invoked as `python engine/cli.py`
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+import numpy as np
+import scipy
+
+from engine.jlc_si import JLC_STACKUPS, run_jlc_dfm_audit, solve_jlc_signal_integrity
+from engine.jlceda_parser import ingest_jlceda_path
+from engine.pcb_physics import solve_pcb_thermal_and_pdn
+from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
+from engine.spice_solver import run_spice_bundle
+
+
+def get_jlc_api_key_status() -> dict[str, Any]:
+    key = os.environ.get("JLC-API-KEY") or os.environ.get("JLC_API_KEY") or ""
+    source = "process.env" if key else "missing"
+    if not key and platform.system() == "Windows":
+        try:
+            import winreg
+
+            for root_hive, label in ((winreg.HKEY_CURRENT_USER, "HKCU\\Environment"), (winreg.HKEY_LOCAL_MACHINE, "HKLM\\Environment")):
+                subkey = "Environment" if root_hive == winreg.HKEY_CURRENT_USER else r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+                try:
+                    with winreg.OpenKey(root_hive, subkey) as reg_k:
+                        val, _ = winreg.QueryValueEx(reg_k, "JLC-API-KEY")
+                        if val:
+                            key = str(val)
+                            source = label
+                            break
+                except OSError:
+                    continue
+        except Exception:
+            pass
+    return {
+        "configured": bool(key),
+        "length": len(key),
+        "source": source,
+        "endpoint": "https://claude.jlcops.com/openai/v1/chat/completions",
+    }
+
+
+def run_doctor() -> dict[str, Any]:
+    sample_epro2 = ensure_sample_epro2_bundle(REPO_ROOT / "samples")
+    return {
+        "ok": True,
+        "engine": "EasySim Multi-Physics & JLCEDA Native Engine v1.0",
+        "python": sys.version.split()[0],
+        "numpy": np.__version__,
+        "scipy": scipy.__version__,
+        "ngspiceExternal": shutil.which("ngspice"),
+        "jlcGateway": get_jlc_api_key_status(),
+        "builtinProjects": len(get_builtin_projects()),
+        "stackups": list(JLC_STACKUPS.keys()),
+        "sampleEpro2": str(sample_epro2),
+    }
+
+
+def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
+    action = str(req.get("action", "")).lower()
+    if action == "doctor":
+        return run_doctor()
+
+    if action == "presets":
+        ensure_sample_epro2_bundle(REPO_ROOT / "samples")
+        return {"projects": get_builtin_projects()}
+
+    if action == "ingest":
+        target = Path(str(req["path"]))
+        return {"project": ingest_jlceda_path(target)}
+
+    if action == "spice":
+        netlist = str(req.get("netlist", ""))
+        analyses = req.get("analyses") or ["OP", "TRAN", "AC"]
+        probe = req.get("probeSignal")
+        step_cfg = req.get("stepConfig")
+        mc_runs = int(req.get("mcRuns") or 0)
+        return run_spice_bundle(netlist, analyses=analyses, probe_signal=probe, step_cfg=step_cfg, mc_runs=mc_runs)
+
+    if action == "pcb":
+        pcb = req.get("pcb") or {}
+        comp_p = req.get("componentPowerW") or {}
+        comp_i = req.get("componentCurrentA") or {}
+        amb = float(req.get("ambientC", 25.0))
+        conv = float(req.get("convectionH", 12.5))
+        oz = float(req.get("copperOz", 1.0))
+        return solve_pcb_thermal_and_pdn(pcb, comp_power_w=comp_p, comp_current_a=comp_i, ambient_c=amb, convection_h=conv, copper_oz=oz)
+
+    if action == "si":
+        return solve_jlc_signal_integrity(
+            stackup_id=str(req.get("stackupId", "JLC04161H-7628")),
+            mode=str(req.get("mode", "DIFF_MICROSTRIP")),
+            trace_w_mm=float(req.get("traceWidthMm", 0.20)),
+            trace_gap_mm=float(req.get("traceGapMm", 0.15)),
+            trace_len_mm=float(req.get("traceLenMm", 45.0)),
+            data_rate_mbps=float(req.get("dataRateMbps", 480.0)),
+            c_parasitic_pf=float(req.get("cParasiticPf", 0.85)),
+            target_z_ohm=float(req.get("targetZOhm", 90.0)),
+        )
+
+    if action == "full_run":
+        project = req.get("project") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        analyses = req.get("analyses") or ["OP", "TRAN", "AC"]
+        mc_runs = int(req.get("mcRuns") or 0)
+        step_cfg = req.get("stepConfig")
+        spice_res = run_spice_bundle(
+            netlist,
+            analyses=analyses,
+            probe_signal=req.get("probeSignal"),
+            step_cfg=step_cfg,
+            mc_runs=mc_runs,
+        )
+        op_res = spice_res.get("op", {})
+        pcb_res = solve_pcb_thermal_and_pdn(
+            project.get("pcb", {}),
+            comp_power_w=op_res.get("componentPowerW", {}),
+            comp_current_a=op_res.get("componentCurrentA", {}),
+            ambient_c=float(req.get("ambientC", 25.0)),
+            convection_h=float(req.get("convectionH", 12.5)),
+            copper_oz=float(req.get("copperOz", 1.0)),
+        )
+        si_cfg = req.get("siConfig") or project.get("siConfig") or {}
+        si_res = solve_jlc_signal_integrity(
+            stackup_id=str(si_cfg.get("stackupId", "JLC04161H-7628")),
+            mode=str(si_cfg.get("mode", "DIFF_MICROSTRIP")),
+            trace_w_mm=float(si_cfg.get("traceWidthMm", 0.22)),
+            trace_gap_mm=float(si_cfg.get("traceGapMm", 0.15)),
+            trace_len_mm=float(si_cfg.get("traceLenMm", 40.0)),
+            data_rate_mbps=float(si_cfg.get("dataRateMbps", 480.0)),
+            c_parasitic_pf=float(si_cfg.get("cParasiticPf", 0.85)),
+            target_z_ohm=float(si_cfg.get("targetZOhm", 90.0)),
+        )
+        dfm = run_jlc_dfm_audit(project, op_res, pcb_res)
+        return {
+            "spice": spice_res,
+            "pcbPhysics": pcb_res,
+            "si": si_res,
+            "dfmChecks": dfm,
+        }
+
+    raise ValueError(f"Unknown RPC action: {action}")
+
+
+def run_daemon_loop():
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
+    # Signal ready line
+    sys.stdout.write(json.dumps({"ready": True}, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        req_id = None
+        try:
+            payload = json.loads(line)
+            req_id = payload.get("id")
+            res = dispatch_rpc(payload)
+            out = {"id": req_id, "ok": True, "data": res}
+        except Exception as exc:
+            out = {"id": req_id, "ok": False, "error": str(exc), "trace": traceback.format_exc(limit=4)}
+        sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+
+
+def main():
+    if "--daemon" in sys.argv:
+        run_daemon_loop()
+        return
+
+    parser = argparse.ArgumentParser(description="EasySim Physics & JLCEDA CLI")
+    sub = parser.add_subparsers(dest="cmd")
+    sub.add_parser("doctor", help="Check Python/NumPy/SciPy & JLC-API-KEY environment")
+    p_ing = sub.add_parser("ingest", help="Parse a JLCEDA .epro2/.eprj3/.esch2/.epcb2/.cir file")
+    p_ing.add_argument("path", help="Target path")
+    p_sim = sub.add_parser("simulate", help="Run full multi-physics simulation on a project ID")
+    p_sim.add_argument("--project", default="jlc-buck-5v3a", help="Builtin project ID")
+
+    args = parser.parse_args()
+    if args.cmd == "doctor" or not args.cmd:
+        print(json.dumps(run_doctor(), ensure_ascii=False, indent=2))
+    elif args.cmd == "ingest":
+        proj = ingest_jlceda_path(Path(args.path))
+        print(json.dumps({"id": proj["id"], "name": proj["name"], "sheets": len(proj["sheets"]), "bomCount": len(proj["bom"]), "pcbLayers": proj["pcb"]["layerCount"]}, ensure_ascii=False, indent=2))
+    elif args.cmd == "simulate":
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        proj = projs.get(args.project)
+        if not proj:
+            raise SystemExit(f"Unknown project: {args.project}. Choices: {list(projs.keys())}")
+        res = dispatch_rpc({"action": "full_run", "project": proj})
+        summary = {
+            "project": proj["id"],
+            "opNodes": res["spice"]["op"]["nodes"],
+            "totalPowerW": res["spice"]["op"]["totalPowerW"],
+            "maxJunctionC": res["pcbPhysics"]["thermal"]["maxJunctionC"],
+            "maxDropMv": res["pcbPhysics"]["pdn"]["maxDropMv"],
+            "zActualOhm": res["si"]["results"]["zActualOhm"],
+            "dfmStatuses": [c["status"] for c in res["dfmChecks"]],
+        }
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

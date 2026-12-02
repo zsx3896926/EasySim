@@ -1,0 +1,116 @@
+import React from 'react';
+import { ArrowSquareOut, CheckCircle, ShieldCheck, Warning } from '@phosphor-icons/react';
+
+export default function BomDfmView({ project, spiceOp, pcbPhysics, dfmChecks }) {
+  const bom = project?.bom || [];
+  const powerMap = spiceOp?.componentPowerW || {};
+  const hotspots = pcbPhysics?.thermal?.hotspots || [];
+
+  return (
+    <div className="es-workspace-grid" style={{ gridTemplateColumns: 'minmax(0, 1.35fr) minmax(320px, 1fr)' }}>
+      {/* Left: LCSC C-Number BOM + Electrical & Thermal Stress Table */}
+      <div className="es-panel" style={{ borderBottom: 'none', overflow: 'hidden' }}>
+        <div className="es-panel-header">
+          <div className="es-panel-title">
+            <ShieldCheck size={15} color="#38bdf8" weight="fill" />
+            <span>立创商城 BOM 配单与器件电热降额总表 ({bom.length} 项)</span>
+          </div>
+          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            点击立创 C 编号可直达立创商城核对现货与数据手册
+          </span>
+        </div>
+
+        <div style={{ flex: 1, overflowY: 'auto' }}>
+          <table className="es-table">
+            <thead>
+              <tr>
+                <th>位号</th>
+                <th>标称参数</th>
+                <th>完整型号 (MPN)</th>
+                <th>封装</th>
+                <th>立创商城 C号</th>
+                <th>仿真功耗</th>
+                <th>稳态结温</th>
+                <th>降额状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              {bom.map((item, idx) => {
+                const pwr = powerMap[item.des] ?? powerMap[`X_${item.des}`] ?? 0;
+                const hs = hotspots.find((h) => h.des === item.des);
+                const tj = hs?.tJunctionC;
+                const st = hs?.status || 'PASS';
+                return (
+                  <tr key={`${item.des}-${idx}`}>
+                    <td className="mono" style={{ fontWeight: 700, color: '#93c5fd' }}>
+                      {item.des}
+                    </td>
+                    <td className="mono">{item.val}</td>
+                    <td className="mono" style={{ color: 'var(--text-primary)' }}>
+                      {item.mpn || item.val}
+                    </td>
+                    <td className="mono">{item.pkg}</td>
+                    <td className="mono">
+                      {item.lcsc && item.lcsc.startsWith('C') && item.lcsc !== 'C00000' ? (
+                        <a
+                          href={`https://so.szlcsc.com/global.html?k=${encodeURIComponent(item.lcsc)}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{
+                            color: '#38bdf8',
+                            textDecoration: 'none',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                          }}
+                        >
+                          {item.lcsc} <ArrowSquareOut size={12} />
+                        </a>
+                      ) : (
+                        <span style={{ color: 'var(--text-muted)' }}>未绑定</span>
+                      )}
+                    </td>
+                    <td className="mono">{(pwr * 1000).toFixed(1)} mW</td>
+                    <td className="mono">{typeof tj === 'number' ? `${tj.toFixed(1)} °C` : '--'}</td>
+                    <td>
+                      <span className={`es-badge ${st}`}>{st}</span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Right: JLC PCB / SMT / Multi-Physics Sign-Off Gate */}
+      <div className="es-scroll-pane">
+        <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 10 }}>
+          嘉立创制造与仿真联合签核门禁 (DFM + ERC + Thermal)
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+          {(dfmChecks || []).map((chk) => (
+            <div key={chk.id} className="es-param-card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                <span style={{ fontSize: 11, color: '#93c5fd', fontWeight: 600 }}>{chk.category}</span>
+                <span className={`es-badge ${chk.status}`}>{chk.status}</span>
+              </div>
+              <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text-primary)', marginBottom: 4 }}>
+                {chk.status === 'PASS' ? (
+                  <CheckCircle size={14} color="#34d399" weight="fill" style={{ verticalAlign: '-2px', marginRight: 5 }} />
+                ) : (
+                  <Warning size={14} color="#f59e0b" weight="fill" style={{ verticalAlign: '-2px', marginRight: 5 }} />
+                )}
+                {chk.title}
+              </div>
+              <div className="mono" style={{ fontSize: 11.5, color: '#fde68a', marginBottom: 4 }}>
+                实测指标: {chk.measured}
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>{chk.detail}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

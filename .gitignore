@@ -1,0 +1,11 @@
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+uploads/
+.easysim-cache/
+*.log
+.env
+.env.local
+.DS_Store

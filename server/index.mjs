@@ -1,0 +1,665 @@
+#!/usr/bin/env node
+/**
+ * EasySim Backend API Server & JLC-API-KEY Intelligent Simulation Gateway
+ * - Persistent warm Python NumPy/SciPy multi-physics RPC daemon (<45ms per solve)
+ * - Native JLCEDA Pro (.epro2 / .zip / .eprj3 / .esch2 / .epcb2 / .cir) upload & local workspace discovery
+ * - SSE Streaming AI Copilot wired to https://claude.jlcops.com/openai/v1/chat/completions via JLC-API-KEY
+ */
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { spawn, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(__dirname, '..');
+const UPLOADS_DIR = path.join(ROOT_DIR, 'uploads');
+const DIST_DIR = path.join(ROOT_DIR, 'dist');
+fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+
+const DEFAULT_GATEWAY_URL = 'https://claude.jlcops.com/openai/v1/chat/completions';
+const PORT = Number(process.env.EASYSIM_API_PORT || 8786);
+const IS_PROD = process.argv.includes('--prod') || process.env.NODE_ENV === 'production';
+
+// ---------------------------------------------------------------------------
+// 1. Resilient JLC-API-KEY Resolution (Process Env -> Windows User/Machine Env)
+// ---------------------------------------------------------------------------
+function resolveJlcApiKey() {
+  if (process.env['JLC-API-KEY']) {
+    return { key: process.env['JLC-API-KEY'].trim(), source: 'process.env[JLC-API-KEY]' };
+  }
+  if (process.env.JLC_API_KEY) {
+    return { key: process.env.JLC_API_KEY.trim(), source: 'process.env[JLC_API_KEY]' };
+  }
+  if (process.platform === 'win32') {
+    const regTargets = [
+      { keyPath: 'HKCU\\Environment', label: 'Windows User Env (HKCU)' },
+      {
+        keyPath: 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment',
+        label: 'Windows Machine Env (HKLM)',
+      },
+    ];
+    for (const target of regTargets) {
+      try {
+        const out = execFileSync('reg.exe', ['query', target.keyPath, '/v', 'JLC-API-KEY'], {
+          encoding: 'utf8',
+          timeout: 3000,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        const match = out.match(/JLC-API-KEY\s+REG_(?:EXPAND_)?SZ\s+([^\r\n]+)/i);
+        if (match && match[1]?.trim()) {
+          return { key: match[1].trim(), source: target.label };
+        }
+      } catch {
+        // Ignore if value not in this hive
+      }
+    }
+  }
+  return { key: '', source: 'missing' };
+}
+
+const gatewayState = {
+  endpoint: process.env.JLC_API_URL || DEFAULT_GATEWAY_URL,
+  ...resolveJlcApiKey(),
+  models: [
+    'deepseek-v4.1-flash',
+    'minimax-m3.1-flash',
+    'claude-sonnet-5-5',
+    'claude-opus-5-5',
+    'claude-sonnet-5',
+    'claude-opus-5',
+    'claude-opus-4-8',
+  ],
+  lastVerifiedModel: '',
+};
+
+async function refreshGatewayModels() {
+  if (!gatewayState.key) return gatewayState.models;
+  try {
+    const modelsUrl = gatewayState.endpoint.replace(/\/chat\/completions\/?$/, '/models');
+    const resp = await fetch(modelsUrl, {
+      headers: { Authorization: `Bearer ${gatewayState.key}` },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      if (Array.isArray(data?.data) && data.data.length > 0) {
+        gatewayState.models = data.data.map((m) => m.id).filter(Boolean);
+      }
+    }
+  } catch {
+    // Keep default model list
+  }
+  return gatewayState.models;
+}
+
+// ---------------------------------------------------------------------------
+// 2. Persistent Warm Python Physics Engine Daemon
+// ---------------------------------------------------------------------------
+class PythonPhysicsDaemon {
+  constructor() {
+    this.proc = null;
+    this.seq = 1;
+    this.pending = new Map();
+    this.readyPromise = null;
+    this.start();
+  }
+
+  start() {
+    const cliPath = path.join(ROOT_DIR, 'engine', 'cli.py');
+    const pyCmd = process.env.PYTHON_BIN || 'python';
+    this.proc = spawn(pyCmd, [cliPath, '--daemon'], {
+      cwd: ROOT_DIR,
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    const rl = readline.createInterface({ input: this.proc.stdout });
+    let resolvedReady;
+    this.readyPromise = new Promise((resolve) => {
+      resolvedReady = resolve;
+    });
+
+    rl.on('line', (line) => {
+      if (!line.trim()) return;
+      try {
+        const msg = JSON.parse(line);
+        if (msg.ready) {
+          resolvedReady(true);
+          return;
+        }
+        const entry = this.pending.get(msg.id);
+        if (entry) {
+          this.pending.delete(msg.id);
+          if (msg.ok) entry.resolve(msg.data);
+          else entry.reject(new Error(msg.error || 'Python engine error'));
+        }
+      } catch (err) {
+        console.error('[EasySim] Failed to parse daemon JSON:', err.message);
+      }
+    });
+
+    this.proc.stderr.on('data', (chunk) => {
+      const s = chunk.toString().trim();
+      if (s && !s.includes('LinAlgWarning')) {
+        console.warn('[EasySim Engine]', s);
+      }
+    });
+
+    this.proc.on('exit', () => {
+      for (const [, entry] of this.pending) {
+        entry.reject(new Error('Physics daemon restarted'));
+      }
+      this.pending.clear();
+      setTimeout(() => this.start(), 500);
+    });
+  }
+
+  async call(payload) {
+    await this.readyPromise;
+    const id = this.seq++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pending.has(id)) {
+          this.pending.delete(id);
+          reject(new Error('Simulation request timed out after 30s'));
+        }
+      }, 30000);
+      this.pending.set(id, {
+        resolve: (val) => {
+          clearTimeout(timer);
+          resolve(val);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      });
+      this.proc.stdin.write(JSON.stringify({ ...payload, id }) + '\n');
+    });
+  }
+}
+
+const physics = new PythonPhysicsDaemon();
+const projectStore = new Map();
+
+async function bootstrapProjects() {
+  const { projects } = await physics.call({ action: 'presets' });
+  for (const p of projects) {
+    projectStore.set(p.id, p);
+  }
+}
+
+function discoverLocalJlcFiles() {
+  const results = [];
+  const samplesDir = path.join(ROOT_DIR, 'samples');
+  if (fs.existsSync(samplesDir)) {
+    for (const f of fs.readdirSync(samplesDir)) {
+      if (/\.(epro2|eprj3|esch2|epcb2|cir)$/i.test(f)) {
+        results.push({ name: f, path: path.join(samplesDir, f), tag: 'EasySim 示例包' });
+      }
+    }
+  }
+  // Shallow scan of sibling scratch folders for .epro2 / .eprj3 convenience
+  const scratchRoot = path.resolve(ROOT_DIR, '..');
+  try {
+    for (const dirEntry of fs.readdirSync(scratchRoot, { withFileTypes: true })) {
+      if (!dirEntry.isDirectory() || dirEntry.name === 'EasySim' || dirEntry.name.startsWith('.')) continue;
+      const subDir = path.join(scratchRoot, dirEntry.name);
+      for (const f of fs.readdirSync(subDir)) {
+        if (/\.(epro2|eprj3)$/i.test(f)) {
+          results.push({ name: f, path: path.join(subDir, f), tag: dirEntry.name });
+        }
+      }
+    }
+    const cirqData = path.join(scratchRoot, 'EasyCirq', 'app', 'data', 'eprj3');
+    if (fs.existsSync(cirqData)) {
+      for (const d of fs.readdirSync(cirqData, { withFileTypes: true }).slice(0, 8)) {
+        if (!d.isDirectory()) continue;
+        const pDir = path.join(cirqData, d.name);
+        for (const f of fs.readdirSync(pDir)) {
+          if (f.endsWith('.eprj3')) {
+            results.push({ name: `${d.name}/${f}`, path: path.join(pDir, f), tag: 'EasyCirq 工程' });
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore permission or missing sibling errors
+  }
+  return results.slice(0, 16);
+}
+
+// ---------------------------------------------------------------------------
+// 3. JLC AI Simulation Copilot System Prompt & Smart Failover Streamer
+// ---------------------------------------------------------------------------
+function compactContextForPrompt(ctx) {
+  if (!ctx) return '当前暂无工程上下文';
+  const compact = {
+    project: `${ctx.projectName || ''} (${ctx.subtitle || ''})`,
+    pcb: ctx.pcbSummary,
+    spiceNetlist: ctx.spiceNetlist,
+    dcNodes: ctx.dcOperatingPoint?.nodes,
+    totalPowerW: ctx.dcOperatingPoint?.totalPowerW,
+    maxJunctionC: ctx.pcbThermal?.maxJunctionC,
+    hotspots: (ctx.pcbThermal?.topHotspots || []).slice(0, 3).map((h) => `${h.des}:${h.tJunctionC}C(${h.powerW}W)`),
+    maxDropMv: ctx.pcbPdn?.maxDropMv,
+    si: ctx.signalIntegrity
+      ? {
+          zActual: ctx.signalIntegrity.zActualOhm,
+          zTarget: ctx.signalIntegrity.zTargetOhm,
+          recWidthMm: ctx.signalIntegrity.recommendedWidthMm,
+          eyeHeightPct: ctx.signalIntegrity.eyeHeightPct,
+        }
+      : null,
+    siConfig: ctx.siConfig,
+  };
+  return JSON.stringify(compact, null, 2);
+}
+
+function buildCopilotSystemPrompt(context) {
+  const ctxSummary = compactContextForPrompt(context);
+
+  return `你是 EasySim 智仿 — 嘉立创 (JLC / EasyEDA Pro) 电路板与原理图仿真工作台的首席硬件专家。
+请直接给出简明扼要的工程诊断（控制在 220 字以内，思考务必极速简短，不要冗长铺垫），引用下方实测节点电压、功耗、结温、压降或阻抗数据，并给出立创商城真实 C 编号选型参考（如同步降压 TPS54302 C209803、低压差稳压 ME6211C33M5G C82942、AMS1117-3.3 C6186、OPA333 C80402、USBLC6-2SC6 C7519）。
+禁止输出间隔号字符（不要使用 middle dot 符号，请用连字符 - 或破折号 —）。
+
+当用户要求排雷、优化发热/纹波/过冲/阻抗或生成新电路时，必须在末尾输出一个合法 JSON 代码块 \`\`\`easysim-action ... \`\`\` 供工作台一键写入重算。编写 \`spiceNetlist\` 时必须严格遵循以下 EasySim 内置宏引脚顺序（不可颠倒引脚）：
+- 同步降压: \`X_U1 <vin> <sw> 0 <fb> <vin> BUCK_CTRL VREF=0.80 FREQ=400k DUTY=0.28\`（外配 \`L1 <sw> <vout> 4.7u\` 及反馈分压 \`R1 <vout> <fb>\`、\`R2 <fb> 0\` 使 \`Vout = 0.8*(1+R1/R2)\`）
+- 线性稳压: \`X_U1 <vin> 0 <vout> LDO VREG=3.30 VDO=1.10\`
+- 运算放大器: \`X_U1 <inp> <inn> <vcc> <vee> <out> OPAMP GAIN=100k GBW=1Meg\`
+- 555定时器: \`X_U1 0 <trig> <out> <rst> <ctrl> <thres> <disch> <vcc> NE555\`
+
+\`\`\`easysim-action
+{
+  "title": "例如：将供电切换为 5V VBUS 并增加 2oz 厚铜散热",
+  "summary": "预计 U1 稳态结温从 172.9°C 降至 46°C，彻底消除热关断风险",
+  "spiceNetlist": "修改后的完整 SPICE 网表（包含所有元件行与 .TRAN / .AC 指令；若不改网表则省略此键）",
+  "siConfig": { "stackupId": "JLC04161H-3313", "mode": "DIFF_MICROSTRIP", "traceWidthMm": 0.145, "traceGapMm": 0.15, "traceLenMm": 45, "dataRateMbps": 480, "cParasiticPf": 0.5, "targetZOhm": 90 },
+  "pcbEnv": { "ambientC": 25, "convectionH": 15, "copperOz": 2.0 }
+}
+\`\`\`
+（仅填写需要变更的键 \`spiceNetlist\` / \`siConfig\` / \`pcbEnv\`。）
+
+【当前工程实测遥测】：
+${ctxSummary}`;
+}
+
+function buildCandidateModels(requestedModel) {
+  const reliablePool = ['minimax-m3.1-flash', 'deepseek-v4.1-flash', 'claude-sonnet-5-5', 'claude-opus-5-5'];
+  if (!requestedModel || requestedModel === 'auto') {
+    if (gatewayState.lastVerifiedModel) {
+      return [gatewayState.lastVerifiedModel, ...reliablePool.filter((m) => m !== gatewayState.lastVerifiedModel)];
+    }
+    return ['minimax-m3.1-flash', 'deepseek-v4.1-flash', 'claude-sonnet-5-5'];
+  }
+  return [requestedModel, ...reliablePool.filter((m) => m !== requestedModel)];
+}
+
+async function streamGatewayCompletion({ messages, requestedModel, allowFallback = true, res }) {
+  if (!gatewayState.key) {
+    res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ error: '未检测到环境变量 JLC-API-KEY，请检查系统环境变量或在右上角网关设置中填入。' }));
+    return;
+  }
+
+  const candidates = allowFallback ? buildCandidateModels(requestedModel) : [requestedModel];
+  let lastErrText = '';
+
+  for (let i = 0; i < candidates.length; i++) {
+    const modelName = candidates[i];
+    const ac = new AbortController();
+    // 18s initial TTFB / connection timeout; cleared as soon as HTTP 200 stream opens!
+    let watchdog = setTimeout(() => ac.abort(new Error('Upstream connect timeout')), 18000);
+    const resetChunkWatchdog = () => {
+      clearTimeout(watchdog);
+      watchdog = setTimeout(() => ac.abort(new Error('Stream idle timeout')), 35000);
+    };
+
+    try {
+      const upstream = await fetch(gatewayState.endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${gatewayState.key}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: modelName,
+          stream: true,
+          temperature: 0.2,
+          messages,
+        }),
+        signal: ac.signal,
+      });
+
+      if (!upstream.ok || !upstream.body) {
+        clearTimeout(watchdog);
+        const errBody = await upstream.text();
+        lastErrText = `[${modelName} HTTP ${upstream.status}] ${errBody.slice(0, 180)}`;
+        continue;
+      }
+
+      resetChunkWatchdog();
+      gatewayState.lastVerifiedModel = modelName;
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'Access-Control-Allow-Origin': '*',
+      });
+
+      res.write(
+        `data: ${JSON.stringify({
+          type: 'meta',
+          modelUsed: modelName,
+          requestedModel: requestedModel || 'auto',
+          fallback: i > 0 ? lastErrText : null,
+        })}\n\n`
+      );
+
+      const reader = upstream.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        resetChunkWatchdog();
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+
+        for (const rawLine of lines) {
+          const ln = rawLine.trim();
+          if (!ln.startsWith('data:')) continue;
+          const payloadStr = ln.slice(5).trim();
+          if (payloadStr === '[DONE]') {
+            continue;
+          }
+          try {
+            const parsed = JSON.parse(payloadStr);
+            const delta = parsed?.choices?.[0]?.delta || {};
+            if (delta.reasoning_content) {
+              res.write(`data: ${JSON.stringify({ type: 'reasoning', text: delta.reasoning_content })}\n\n`);
+            }
+            if (delta.content) {
+              res.write(`data: ${JSON.stringify({ type: 'delta', text: delta.content })}\n\n`);
+            }
+          } catch {
+            // Ignore partial keepalive frames
+          }
+        }
+      }
+
+      clearTimeout(watchdog);
+      res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
+      res.end();
+      return;
+    } catch (err) {
+      clearTimeout(watchdog);
+      lastErrText = `[${modelName}] ${err.message}`;
+      if (res.headersSent) {
+        res.write(`data: ${JSON.stringify({ type: 'delta', text: `\n\n[流中断: ${err.message}]` })}\n\n`);
+        res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
+        res.end();
+        return;
+      }
+    }
+  }
+
+  if (!res.headersSent) {
+    res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ error: `网关调用失败: ${lastErrText}` }));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 4. HTTP Request Helpers & Routes
+// ---------------------------------------------------------------------------
+function sendJson(res, code, obj) {
+  res.writeHead(code, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Filename',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  });
+  res.end(JSON.stringify(obj));
+}
+
+function readBodyBuffer(req, maxBytes = 60 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > maxBytes) {
+        reject(new Error('Payload exceeds 60MB limit'));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function readJsonBody(req) {
+  const buf = await readBodyBuffer(req);
+  if (!buf.length) return {};
+  return JSON.parse(buf.toString('utf8'));
+}
+
+const MIME_MAP = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.json': 'application/json; charset=utf-8',
+};
+
+const server = http.createServer(async (req, res) => {
+  if (req.method === 'OPTIONS') {
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  const urlObj = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
+  const pathname = urlObj.pathname;
+
+  try {
+    if (pathname === '/api/health' && req.method === 'GET') {
+      const doc = await physics.call({ action: 'doctor' });
+      sendJson(res, 200, {
+        ok: true,
+        engine: doc,
+        gateway: {
+          configured: Boolean(gatewayState.key),
+          keyLength: gatewayState.key.length,
+          keyPreview: gatewayState.key ? `${gatewayState.key.slice(0, 6)}...${gatewayState.key.slice(-4)}` : '未配置',
+          source: gatewayState.source,
+          endpoint: gatewayState.endpoint,
+          models: gatewayState.models,
+          lastVerifiedModel: gatewayState.lastVerifiedModel || null,
+        },
+      });
+      return;
+    }
+
+    if (pathname === '/api/gateway/config' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (typeof body.endpoint === 'string' && body.endpoint.trim()) {
+        gatewayState.endpoint = body.endpoint.trim();
+      }
+      if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
+        gatewayState.key = body.apiKey.trim();
+        gatewayState.source = 'UI Session Override';
+      }
+      await refreshGatewayModels();
+      sendJson(res, 200, {
+        ok: true,
+        configured: Boolean(gatewayState.key),
+        source: gatewayState.source,
+        endpoint: gatewayState.endpoint,
+        models: gatewayState.models,
+      });
+      return;
+    }
+
+    if (pathname === '/api/projects' && req.method === 'GET') {
+      const list = Array.from(projectStore.values()).map((p) => ({
+        id: p.id,
+        name: p.name,
+        subtitle: p.subtitle,
+        category: p.category,
+        sourceType: p.sourceType,
+        bomCount: p.bom?.length || 0,
+        layerCount: p.pcb?.layerCount || 2,
+      }));
+      sendJson(res, 200, { projects: list, localCandidates: discoverLocalJlcFiles() });
+      return;
+    }
+
+    if (pathname.startsWith('/api/projects/') && req.method === 'GET') {
+      const pid = decodeURIComponent(pathname.slice('/api/projects/'.length));
+      const proj = projectStore.get(pid);
+      if (!proj) {
+        sendJson(res, 404, { error: `Project not found: ${pid}` });
+        return;
+      }
+      sendJson(res, 200, { project: proj });
+      return;
+    }
+
+    if (pathname === '/api/import/path' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!body.path) {
+        sendJson(res, 400, { error: 'Missing path parameter' });
+        return;
+      }
+      const { project } = await physics.call({ action: 'ingest', path: body.path });
+      projectStore.set(project.id, project);
+      sendJson(res, 200, { project });
+      return;
+    }
+
+    if (pathname === '/api/import/upload' && req.method === 'POST') {
+      const rawName = decodeURIComponent(req.headers['x-filename'] || 'uploaded.epro2');
+      const safeName = path.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const savePath = path.join(UPLOADS_DIR, `${Date.now()}_${safeName}`);
+      const buf = await readBodyBuffer(req);
+      fs.writeFileSync(savePath, buf);
+      const { project } = await physics.call({ action: 'ingest', path: savePath });
+      projectStore.set(project.id, project);
+      sendJson(res, 200, { project });
+      return;
+    }
+
+    if (pathname === '/api/simulate/full' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      if (!proj) {
+        sendJson(res, 400, { error: 'Project payload or valid projectId required' });
+        return;
+      }
+      const result = await physics.call({
+        action: 'full_run',
+        project: proj,
+        netlist: body.netlist || proj.spiceNetlist,
+        analyses: body.analyses || ['OP', 'TRAN', 'AC'],
+        probeSignal: body.probeSignal,
+        stepConfig: body.stepConfig,
+        mcRuns: body.mcRuns || 0,
+        ambientC: body.ambientC ?? 25.0,
+        convectionH: body.convectionH ?? 12.5,
+        copperOz: body.copperOz ?? 1.0,
+        siConfig: body.siConfig || proj.siConfig,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/simulate/spice' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = await physics.call({
+        action: 'spice',
+        netlist: body.netlist,
+        analyses: body.analyses || ['OP', 'TRAN', 'AC'],
+        probeSignal: body.probeSignal,
+        stepConfig: body.stepConfig,
+        mcRuns: body.mcRuns || 0,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/simulate/pcb' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = await physics.call({
+        action: 'pcb',
+        pcb: body.pcb,
+        componentPowerW: body.componentPowerW,
+        componentCurrentA: body.componentCurrentA,
+        ambientC: body.ambientC ?? 25.0,
+        convectionH: body.convectionH ?? 12.5,
+        copperOz: body.copperOz ?? 1.0,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/simulate/si' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = await physics.call({ action: 'si', ...body });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/ai/chat' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const sysMsg = { role: 'system', content: buildCopilotSystemPrompt(body.context) };
+      const history = Array.isArray(body.messages) ? body.messages.slice(-10) : [];
+      await streamGatewayCompletion({
+        messages: [sysMsg, ...history],
+        requestedModel: body.model || 'auto',
+        allowFallback: body.allowFallback !== false,
+        res,
+      });
+      return;
+    }
+
+    // Serve built static frontend in production mode
+    if (IS_PROD && fs.existsSync(DIST_DIR)) {
+      const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+      let filePath = path.join(DIST_DIR, rel);
+      if (!filePath.startsWith(DIST_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        filePath = path.join(DIST_DIR, 'index.html');
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, { 'Content-Type': MIME_MAP[ext] || 'application/octet-stream' });
+      fs.createReadStream(filePath).pipe(res);
+      return;
+    }
+
+    sendJson(res, 404, { error: `Route not found: ${pathname}` });
+  } catch (err) {
+    console.error('[EasySim API Error]', err);
+    if (!res.headersSent) {
+      sendJson(res, 500, { error: err.message || 'Internal Server Error' });
+    }
+  }
+});
+
+(async () => {
+  await bootstrapProjects();
+  refreshGatewayModels();
+  server.listen(PORT, '127.0.0.1', () => {
+    console.log(
+      `[EasySim] Backend ready at http://127.0.0.1:${PORT} | Gateway: ${gatewayState.endpoint} | Key: ${
+        gatewayState.key ? `Loaded (${gatewayState.source})` : 'MISSING'
+      }`
+    );
+  });
+})();
