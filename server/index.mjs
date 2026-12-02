@@ -288,6 +288,22 @@ function compactContextForPrompt(ctx) {
 
 function buildCopilotSystemPrompt(context) {
   const ctxSummary = compactContextForPrompt(context);
+  const findings = Array.isArray(context?.consistencyFindings) ? context.consistencyFindings : [];
+  const conf = context?.confidence || null;
+
+  let consistencySection = '';
+  if (findings.length > 0) {
+    const rows = findings.map((f) => `- [${f.severity}] ${f.message} (${f.evidence || ''})`).join('\n');
+    consistencySection = `\n\n【自动检测到的仿真自洽性问题（请优先正面回应并说明可信度限制）】：\n${rows}\n在给出任何设计结论前，必须先逐条回应上述自洽性告警，明确指出其影响，不要忽略矛盾数据。`;
+  }
+
+  let confidenceSection = '';
+  if (conf) {
+    const itemRows = (conf.items || [])
+      .map((it) => `- ${it.domain}: 等级 ${it.level} | 误差范围 ${it.errorBand}${it.estimatedInputs?.length ? ` | 估算输入: ${it.estimatedInputs.join(', ')}` : ''}`)
+      .join('\n');
+    confidenceSection = `\n\n【仿真可信度评级】：总评 ${conf.overallLevel} (${conf.score}/100)\n${itemRows}\n请务必引用上述误差范围，严禁将查表估算值当成芯片实测值或 3D 精确求解结果。`;
+  }
 
   return `你是 EasySim 智仿 — 嘉立创 (JLC / EasyEDA Pro) 电路板与原理图仿真工作台的首席硬件专家。
 请直接给出简明扼要的工程诊断（控制在 220 字以内，思考务必极速简短，不要冗长铺垫），引用下方实测节点电压、功耗、结温、压降或阻抗数据，并给出立创商城真实 C 编号选型参考（如同步降压 TPS54302 C209803、低压差稳压 ME6211C33M5G C82942、AMS1117-3.3 C6186、OPA333 C80402、USBLC6-2SC6 C7519）。
@@ -308,7 +324,7 @@ function buildCopilotSystemPrompt(context) {
   "pcbEnv": { "ambientC": 25, "convectionH": 15, "copperOz": 2.0 }
 }
 \`\`\`
-（仅填写需要变更的键 \`spiceNetlist\` / \`siConfig\` / \`pcbEnv\`。）
+（仅填写需要变更的键 \`spiceNetlist\` / \`siConfig\` / \`pcbEnv\`。）${confidenceSection}${consistencySection}
 
 【当前工程实测遥测】：
 ${ctxSummary}`;
@@ -1419,6 +1435,12 @@ const server = http.createServer(async (req, res) => {
         antipadMm: body.antipadMm ?? 0.65,
         viaLenMm: body.viaLenMm ?? 1.6,
       });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/benchmark/run' && req.method === 'GET') {
+      const result = await physics.call({ action: 'benchmark_suite' });
       sendJson(res, 200, result);
       return;
     }

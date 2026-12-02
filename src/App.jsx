@@ -104,6 +104,7 @@ export default function App() {
   const [ibisResult, setIbisResult] = useState(null);
   const [powerSequencing, setPowerSequencing] = useState(null);
   const [pdnCavity, setPdnCavity] = useState(null);
+  const [benchmarkResult, setBenchmarkResult] = useState(null);
   const [vaultModels, setVaultModels] = useState([]);
   const [bridgeStatus, setBridgeStatus] = useState(null);
   const [bridgeToast, setBridgeToast] = useState('');
@@ -1244,6 +1245,21 @@ export default function App() {
     }
   };
 
+  const handleRunBenchmark = async () => {
+    setErrorBanner('');
+    setSimRunning(true);
+    try {
+      const resp = await fetch('/api/benchmark/run');
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Benchmark run failed');
+      setBenchmarkResult(data);
+    } catch (err) {
+      setErrorBanner(`基准对标运行失败: ${err.message}`);
+    } finally {
+      setSimRunning(false);
+    }
+  };
+
   const handleReplaceBomPart = async (alt) => {
     if (!activeProject || !alt?.des) return;
     pushUndoSnapshot(activeProject, netlist, pcbEnv, siConfig);
@@ -1589,6 +1605,19 @@ export default function App() {
       signalIntegrity: simData?.si?.results || null,
       siConfig,
       dfmChecks: simData?.dfmChecks || [],
+      confidence: simData?.confidence
+        ? {
+            overallLevel: simData.confidence.overallLevel,
+            score: simData.confidence.score,
+            items: (simData.confidence.items || []).map(({ domain, level, errorBand, estimatedInputs }) => ({
+              domain,
+              level,
+              errorBand,
+              estimatedInputs,
+            })),
+          }
+        : null,
+      consistencyFindings: (simData?.consistency?.findings || []).slice(0, 8),
     };
   }, [activeProject, netlist, pcbEnv, siConfig, simData]);
 
@@ -2219,6 +2248,10 @@ export default function App() {
                 powerTree={simData?.powerTree || null}
                 powerSequencing={powerSequencing}
                 onRunPowerSequencing={handleRunPowerSequencing}
+                confidence={simData?.confidence || null}
+                consistency={simData?.consistency || null}
+                benchmarkResult={benchmarkResult}
+                onRunBenchmark={handleRunBenchmark}
                 simRunning={simRunning}
                 onReplaceBomPart={handleReplaceBomPart}
                 onResetBaseline={() =>
@@ -2336,6 +2369,35 @@ export default function App() {
             <span className="es-kpi-label">SPICE 耗时:</span>
             <span className="es-kpi-val">{simData?.spice?.elapsedMs ? `${simData.spice.elapsedMs} ms` : '--'}</span>
           </div>
+          {simData?.confidence && (
+            <div
+              className="es-status-cell"
+              title={(simData.confidence.items || [])
+                .map((it) => `${it.domain}: ${it.level} (${it.errorBand})`)
+                .join('\n')}
+            >
+              <span className="es-kpi-label">仿真可信度:</span>
+              <span
+                className="es-kpi-val"
+                style={{
+                  color:
+                    simData.confidence.overallLevel === 'HIGH'
+                      ? 'var(--pass)'
+                      : simData.confidence.overallLevel === 'MEDIUM'
+                        ? 'var(--warn)'
+                        : 'var(--crit)',
+                }}
+              >
+                {`${
+                  simData.confidence.overallLevel === 'HIGH'
+                    ? '高'
+                    : simData.confidence.overallLevel === 'MEDIUM'
+                      ? '中'
+                      : '低'
+                } (${simData.confidence.score})`}
+              </span>
+            </div>
+          )}
         </div>
       </footer>
 

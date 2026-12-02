@@ -138,14 +138,30 @@ def solve_pcb_thermal_and_pdn(
         fh = max(1.0, float(fp.get("h", 1.8)))
 
         # Match SPICE power by exact designator or X_<des>
-        p_w = float(comp_power_w.get(des, comp_power_w.get(f"X{des}", comp_power_w.get(f"X_{des}", 0.0))))
-        if p_w <= 0.0 and des.startswith("U"):
+        p_spice = float(comp_power_w.get(des, comp_power_w.get(f"X{des}", comp_power_w.get(f"X_{des}", 0.0))))
+        if p_spice > 0.0:
+            p_w = p_spice
+            power_source = "spice"
+        elif des.startswith("U"):
             from engine.power_tree import estimate_ic_workload_power_w
 
             ic_est = estimate_ic_workload_power_w(des, val, pkg)
-            p_w = float(fp.get("powerW", ic_est if ic_est > 0.0 else 0.045))
-        elif p_w <= 0.0:
-            p_w = float(fp.get("powerW", 0.0))
+            if fp.get("powerW") is not None and float(fp.get("powerW", 0.0)) > 0.0:
+                p_w = float(fp["powerW"])
+                power_source = "footprintAttr"
+            elif ic_est > 0.0:
+                p_w = ic_est
+                power_source = "workloadEstimate"
+            else:
+                p_w = 0.045
+                power_source = "default"
+        else:
+            if fp.get("powerW") is not None and float(fp.get("powerW", 0.0)) > 0.0:
+                p_w = float(fp["powerW"])
+                power_source = "footprintAttr"
+            else:
+                p_w = 0.0
+                power_source = "default"
 
         ix0 = max(0, min(nx - 1, int(((cx - fw * 0.5) / w_mm) * nx)))
         ix1 = max(ix0, min(nx - 1, int(((cx + fw * 0.5) / w_mm) * nx)))
@@ -165,6 +181,7 @@ def solve_pcb_thermal_and_pdn(
                 "fw": fw,
                 "fh": fh,
                 "powerW": round(p_w, 5),
+                "powerSource": power_source,
                 "ix0": ix0,
                 "ix1": ix1,
                 "iy0": iy0,
@@ -239,6 +256,7 @@ def solve_pcb_thermal_and_pdn(
                 "xMm": item["xMm"],
                 "yMm": item["yMm"],
                 "powerW": item["powerW"],
+                "powerSource": item["powerSource"],
                 "nearbyVias": nearby_vias,
                 "tBoardC": round(t_board_local, 2),
                 "tJunctionC": round(t_junc, 2),

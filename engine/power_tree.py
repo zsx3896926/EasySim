@@ -93,14 +93,40 @@ _NOISE_PREFIXES = (
 )
 
 
+_SUPPLY_KEYWORDS = (
+    "VIN",
+    "VBUS",
+    "VBAT",
+    "VCC",
+    "VDD",
+    "VOUT",
+    "VTT",
+    "VREF",
+    "VPP",
+    "MGTAV",
+    "AVDD",
+    "DVDD",
+    "PWR",
+)
+_SIGNAL_NAME_RE = re.compile(r"(?:^|_)(?:CA|CK|CKE|DQ|DQS|DM|BA|ADDR|ADR|CMD|ODT|CS|WE|RAS|CAS|A)\d*(?:_[A-Z0-9]+)?$", re.I)
+_SIGNAL_MARKERS = ("_DQ", "_CA", "_CLK", "_DATA", "_ADDR")
+
+
+def _infer_explicit_rail_voltage(net_name: str, val_hint: str = "") -> float | None:
+    for pat, volts in VOLT_RAIL_HINTS:
+        if pat.search(net_name) or (val_hint and pat.search(val_hint)):
+            return volts
+    return None
+
+
 def _infer_rail_voltage(net_name: str, val_hint: str = "", op_nodes: dict[str, float] | None = None) -> float | None:
     if op_nodes:
         for k, v in op_nodes.items():
             if k.upper() == net_name.upper():
                 return round(float(v), 3)
-    for pat, volts in VOLT_RAIL_HINTS:
-        if pat.search(net_name) or (val_hint and pat.search(val_hint)):
-            return volts
+    explicit_v = _infer_explicit_rail_voltage(net_name, val_hint)
+    if explicit_v is not None:
+        return explicit_v
     nu = net_name.upper()
     if "VIN" in nu or "VBUS" in nu:
         return 12.0 if "12" in val_hint or "12" in nu else 5.0
@@ -109,13 +135,37 @@ def _infer_rail_voltage(net_name: str, val_hint: str = "", op_nodes: dict[str, f
     return None
 
 
+def _resolve_rail_voltage(
+    net_name: str,
+    val_hint: str = "",
+    op_nodes: dict[str, float] | None = None,
+) -> tuple[float | None, str]:
+    explicit_v = _infer_explicit_rail_voltage(net_name, val_hint)
+    name_v = explicit_v if explicit_v is not None else _infer_rail_voltage(net_name, val_hint, None)
+    if op_nodes:
+        for k, v in op_nodes.items():
+            if k.upper() == net_name.upper():
+                op_v = round(float(v), 3)
+                if op_v <= 0.3:
+                    if name_v is not None:
+                        return name_v, "name"
+                    return op_v, "op"
+                if explicit_v is not None and explicit_v > 0.3 and abs(op_v - explicit_v) / explicit_v > 0.30:
+                    return explicit_v, "name"
+                return op_v, "op"
+    return name_v, "name"
+
+
 def _is_power_net(net: str) -> bool:
     u = net.upper().strip()
     if u in GND_SET or re.match(r"^N\d+$", u):
         return False
     if u.startswith(_NOISE_PREFIXES) or u.endswith(("_EN", "_PG", "_FB", "_SW", "_CLK", "_TX", "_RX")):
         return False
-    if any(k in u for k in ("VIN", "VBUS", "VBAT", "VCC", "VDD", "VOUT", "VTT", "VREF", "MGTAV", "AVDD", "DVDD", "PWR", "SYS_5", "SYS_3")):
+    has_supply_kw = any(k in u for k in _SUPPLY_KEYWORDS)
+    if not has_supply_kw and (_SIGNAL_NAME_RE.search(u) or any(m in u for m in _SIGNAL_MARKERS)):
+        return False
+    if has_supply_kw or any(k in u for k in ("SYS_5", "SYS_3")):
         return True
     return any(pat.search(u) for pat, _ in VOLT_RAIL_HINTS)
 
@@ -390,8 +440,10 @@ def extract_power_tree(
     edges: list[dict[str, Any]] = []
     audits: list[dict[str, Any]] = []
     for reg in regulators.values():
-        vin_v = _infer_rail_voltage(reg["inNet"], reg["mpn"], net_v_map) or 12.0
-        vout_v = _infer_rail_voltage(reg["outNet"], reg["mpn"], net_v_map) or 3.3
+        vin_v_raw, vin_src = _resolve_rail_voltage(reg["inNet"], reg["mpn"], net_v_map)
+        vout_v_raw, vout_src = _resolve_rail_voltage(reg["outNet"], reg["mpn"], net_v_map)
+        vin_v = vin_v_raw or 12.0
+        vout_v = vout_v_raw or 3.3
         out_n = reg["outNet"]
         caps_cnt = rail_caps.get(out_n, 0)
         est_pw = round(max(0.35, rail_load_w.get(out_n, vout_v * 0.65)), 2)
@@ -418,6 +470,8 @@ def extract_power_tree(
             "bridgeDes": reg.get("bridgeDes", []),
             "fromV": vin_v,
             "toV": vout_v,
+            "fromVSource": vin_src,
+            "toVSource": vout_src,
             "estLoadA": est_ia,
             "estPowerW": est_pw,
             "outCapCount": caps_cnt,
@@ -446,10 +500,11 @@ def extract_power_tree(
         if not _is_power_net(rn):
             continue
         stg = rail_stage.get(rn, 1 if rn not in root_nets else 0)
-        v_est = _infer_rail_voltage(rn, "", net_v_map)
+        v_est, v_src = _resolve_rail_voltage(rn, "", net_v_map)
         rails_out.append({
             "name": rn,
             "voltageV": v_est,
+            "voltageSource": v_src,
             "stage": stg,
             "delayMs": round(stg * 3.0, 1),
             "rampMs": 1.4 if stg <= 1 else 0.9,
@@ -578,33 +633,90 @@ def extract_regulator_subcircuit(
 def simulate_power_sequencing(power_tree: dict[str, Any] | None) -> dict[str, Any]:
     """
     Mixed-Signal Multi-Rail Power-On Sequencing Transient Simulation using native ngspice-44.2.
-    Models staged digital EN enable pulses, Power-Good (PG) thresholds (90% Vnom), and analog
-    RC soft-start ramps over a unified 0..18ms time axis.
+    Selects confirmed regulator outputs and root supplies from power_tree edges,
+    filters signal nets and non-positive targets, and verifies monotonic parent->child startup order.
     """
     pt = power_tree or {}
-    by_stg: dict[int, list[dict[str, Any]]] = defaultdict(list)
-    for r in pt.get("rails") or []:
-        if r.get("voltageV"):
-            by_stg[int(r.get("stage", 0))].append(r)
-    rails: list[dict[str, Any]] = []
-    for stg in sorted(by_stg.keys()):
-        cand = sorted(
-            by_stg[stg],
-            key=lambda rr: (
-                0 if any(k in rr["name"].upper() for k in ("VIN", "SYS", "SOC", "FPGA", "DDR", "MCU", "VOUT", "MGT", "VTT")) else 1,
-                -(rr.get("voltageV") or 0.0),
-                rr["name"],
-            ),
-        )
-        rails.extend(cand[:2])
-    rails = rails[:6]
+    edges = pt.get("edges") or []
+    rail_meta_map = {str(r.get("name")): r for r in (pt.get("rails") or []) if r.get("name")}
+
+    candidates: dict[str, dict[str, Any]] = {}
+    if edges:
+        to_names = {str(e.get("toRail") or "").strip() for e in edges if e.get("toRail")}
+        # Root supplies first
+        for e in edges:
+            fr = str(e.get("fromRail") or "").strip()
+            if not fr or fr in to_names or fr in candidates or not _is_power_net(fr):
+                continue
+            rm = rail_meta_map.get(fr, {})
+            fv = e.get("fromV")
+            if fv is None or float(fv) <= 0.3:
+                fv = _infer_rail_voltage(fr, "", None)
+            if fv is None or float(fv) <= 0.3:
+                continue
+            stg = int(rm.get("stage", 0))
+            candidates[fr] = {
+                "name": fr,
+                "voltageV": float(fv),
+                "stage": stg,
+                "delayMs": round(stg * 3.0, 1),
+                "rampMs": float(rm.get("rampMs", 1.4 if stg <= 1 else 0.9)),
+                "parentRail": None,
+            }
+        # Confirmed regulator outputs
+        for e in edges:
+            tr = str(e.get("toRail") or "").strip()
+            if not tr or tr in candidates or not _is_power_net(tr):
+                continue
+            rm = rail_meta_map.get(tr, {})
+            tv = e.get("toV")
+            if tv is None or float(tv) <= 0.3:
+                tv = _infer_rail_voltage(tr, str(e.get("mpn") or ""), None)
+            if tv is None or float(tv) <= 0.3:
+                continue
+            stg = int(rm.get("stage", 1))
+            fr = str(e.get("fromRail") or "").strip() or None
+            candidates[tr] = {
+                "name": tr,
+                "voltageV": float(tv),
+                "stage": stg,
+                "delayMs": round(stg * 3.0, 1),
+                "rampMs": float(rm.get("rampMs", 1.4 if stg <= 1 else 0.9)),
+                "parentRail": fr,
+            }
+        rails = sorted(
+            candidates.values(),
+            key=lambda rr: (0 if rr["parentRail"] is None else 1, rr["stage"], rr["name"]),
+        )[:12]
+    else:
+        filtered: list[dict[str, Any]] = []
+        seen_r: set[str] = set()
+        for r in pt.get("rails") or []:
+            rn = str(r.get("name") or "").strip()
+            vv = r.get("voltageV")
+            if not rn or rn in seen_r or not _is_power_net(rn) or vv is None or float(vv) <= 0.3:
+                continue
+            seen_r.add(rn)
+            stg = int(r.get("stage", 0))
+            filtered.append({
+                "name": rn,
+                "voltageV": float(vv),
+                "stage": stg,
+                "delayMs": round(stg * 3.0, 1),
+                "rampMs": float(r.get("rampMs", 1.4 if stg <= 1 else 0.9)),
+                "parentRail": None,
+            })
+        filtered.sort(key=lambda rr: (rr["stage"], -(rr["voltageV"] or 0.0), rr["name"]))
+        rails = filtered[:12]
+
     if not rails:
         rails = [
-            {"name": "VIN_12V", "voltageV": 12.0, "stage": 0, "delayMs": 0.0, "rampMs": 1.0},
-            {"name": "VCC_5V0", "voltageV": 5.0, "stage": 1, "delayMs": 3.0, "rampMs": 1.2},
-            {"name": "VDD_3V3", "voltageV": 3.3, "stage": 2, "delayMs": 6.0, "rampMs": 0.9},
+            {"name": "VIN_12V", "voltageV": 12.0, "stage": 0, "delayMs": 0.0, "rampMs": 1.0, "parentRail": None},
+            {"name": "VCC_5V0", "voltageV": 5.0, "stage": 1, "delayMs": 3.0, "rampMs": 1.2, "parentRail": "VIN_12V"},
+            {"name": "VDD_3V3", "voltageV": 3.3, "stage": 2, "delayMs": 6.0, "rampMs": 0.9, "parentRail": "VCC_5V0"},
         ]
 
+    max_t_ms = max(16, int(max(r["delayMs"] + max(0.4, r.get("rampMs", 1.2)) * 3.0 for r in rails) + 4))
     lines = ["* EasySim Mixed-Signal Multi-Rail Power Sequencing (ngspice-44.2)"]
     rail_meta: list[dict[str, Any]] = []
     for idx, r in enumerate(rails):
@@ -617,7 +729,7 @@ def simulate_power_sequencing(power_tree: dict[str, Any] | None) -> dict[str, An
         en_node = f"_en_{idx}"
         pg_node = f"PG_{idx}"
         # Digital enable pulse turning on at stage delay
-        lines.append(f"V_EN_{idx} {en_node} 0 DC 3.3 PULSE(0 3.3 {td_ms:.2f}m 20u 20u 30m 60m)")
+        lines.append(f"V_EN_{idx} {en_node} 0 DC 3.3 PULSE(0 3.3 {td_ms:.2f}m 20u 20u 40m 80m)")
         # Analog soft-start regulated power stage gated by EN_x
         lines.append(f"B_DRV_{idx} _drv_{idx} 0 V = {vn:g} * 0.5 * (1 + tanh(12 * (V({en_node}) - 1.5)))")
         lines.append(f"R_SS_{idx} _drv_{idx} {rname} 1k")
@@ -626,9 +738,17 @@ def simulate_power_sequencing(power_tree: dict[str, Any] | None) -> dict[str, An
         # Digital Power-Good comparator asserting 3.3V once rail reaches 90% nominal
         lines.append(f"B_PG_{idx} {pg_node} 0 V = 3.3 * 0.5 * (1 + tanh(30 * (V({rname}) - {0.9 * vn:.4f})))")
         lines.append(f"R_PG_{idx} {pg_node} 0 10k")
-        rail_meta.append({"name": str(r["name"]), "spiceNode": rname, "pgNode": pg_node, "stage": stg, "targetV": vn, "delayMs": td_ms})
+        rail_meta.append({
+            "name": str(r["name"]),
+            "spiceNode": rname,
+            "pgNode": pg_node,
+            "stage": stg,
+            "targetV": round(vn, 3),
+            "delayMs": td_ms,
+            "parentRail": r.get("parentRail"),
+        })
 
-    lines.append(".TRAN 50u 16m")
+    lines.append(f".TRAN 50u {max_t_ms}m")
     deck = "\n".join(lines) + "\n"
 
     ngs = run_ngspice_batch(deck, analyses=["OP", "TRAN"])
@@ -658,20 +778,48 @@ def simulate_power_sequencing(power_tree: dict[str, Any] | None) -> dict[str, An
             "delayMs": rm["delayMs"],
             "t90Ms": round(t90, 2),
             "pgAsserted": pg_ok,
+            "parentRail": rm["parentRail"],
             "curveV": [round(float(x), 3) for x in v_arr],
         })
         pg_out.append({"name": f"PG({rm['name']})", "curveV": [round(float(x), 2) for x in pg_arr]})
 
-    all_pg = all(r["pgAsserted"] for r in rails_out)
-    status = "PASS" if all_pg else "WARN"
+    checks: list[dict[str, Any]] = []
+    bad_targets = [f"{r['name']}={r['targetV']}V" for r in rails_out if r["targetV"] <= 0.3]
+    checks.append({
+        "id": "SEQ-POSITIVE-TARGETS",
+        "status": "FAIL" if bad_targets else "PASS",
+        "detail": (f"存在异常低/负目标电压轨: {', '.join(bad_targets)}" if bad_targets else f"全部 {len(rails_out)} 路电源轨标称电压均为有效正压 (>0.3V)"),
+    })
+    low_pg = [r["name"] for r in rails_out if not r["pgAsserted"]]
+    checks.append({
+        "id": "SEQ-PG-ASSERTED",
+        "status": "FAIL" if low_pg else "PASS",
+        "detail": (f"未达成 PG>=2.5V 锁存: {', '.join(low_pg)}" if low_pg else "全部电源轨在仿真窗口内达到 90% 门槛且 PG 信号拉高"),
+    })
+    by_name = {r["name"]: r for r in rails_out}
+    order_errs: list[str] = []
+    for r in rails_out:
+        pr = r.get("parentRail")
+        if pr and pr in by_name:
+            if r["t90Ms"] < by_name[pr]["t90Ms"] - 0.05:
+                order_errs.append(f"{pr}({by_name[pr]['t90Ms']}ms)->{r['name']}({r['t90Ms']}ms)")
+    checks.append({
+        "id": "SEQ-PARENT-ORDER",
+        "status": "FAIL" if order_errs else "PASS",
+        "detail": (f"上下级先后顺序倒挂: {', '.join(order_errs)}" if order_errs else "所有父子级稳压轨满足先父后子单调上电顺序"),
+    })
+
+    all_pass = all(c["status"] == "PASS" for c in checks)
+    status = "PASS" if all_pass else "FAIL"
     return {
         "solverBackend": backend,
         "timeMs": time_ms,
         "rails": rails_out,
         "pgSignals": pg_out,
+        "checks": checks,
         "status": status,
         "summary": (
-            f"{backend} 数模混合上电时序完成: {len(rails_out)} 路电源轨全部"
-            + ("按级单调爬坡且 PG 信号锁定 (PASS)" if all_pg else "完成仿真（存在未达 90% 门槛电源轨）")
+            f"{backend} 数模混合上电时序完成: {len(rails_out)} 路电源轨"
+            + ("全部按级单调爬坡且 PG 信号锁定 (PASS)" if all_pass else "存在时序/门槛核查异常 (FAIL)")
         ),
     }

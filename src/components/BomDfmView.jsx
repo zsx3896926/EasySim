@@ -17,6 +17,10 @@ export default function BomDfmView({
   powerTree = null,
   powerSequencing = null,
   onRunPowerSequencing = null,
+  confidence = null,
+  consistency = null,
+  benchmarkResult = null,
+  onRunBenchmark = null,
   simRunning = false,
   onResetBaseline = null,
   onReplaceBomPart = null,
@@ -257,6 +261,154 @@ export default function BomDfmView({
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto' }}>
+        {(confidence || consistency || onRunBenchmark) && (
+          <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', background: 'var(--bg-surface)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+              <div className="es-section-head" style={{ marginBottom: 0 }}>
+                仿真可信度与自洽性检查
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {onRunBenchmark && (
+                  <button
+                    type="button"
+                    className="es-chip"
+                    disabled={simRunning}
+                    onClick={onRunBenchmark}
+                  >
+                    运行基准对标
+                  </button>
+                )}
+                {confidence && (
+                  <span
+                    className={`es-badge ${confidence.overallLevel === 'HIGH' ? 'PASS' : confidence.overallLevel === 'MEDIUM' ? 'WARN' : 'CRITICAL'}`}
+                  >
+                    {confidence.overallLevel} ({confidence.score}/100)
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {confidence?.items?.length > 0 && (
+              <table className="es-table" style={{ fontSize: 10.5, marginBottom: 6 }}>
+                <thead>
+                  <tr>
+                    <th>领域</th>
+                    <th>等级</th>
+                    <th>误差范围</th>
+                    <th>估算输入</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {confidence.items.map((it) => (
+                    <tr key={`conf-${it.domain}`}>
+                      <td style={{ fontWeight: 600 }}>{it.label || it.domain}</td>
+                      <td>
+                        <span className={`es-badge ${it.level === 'HIGH' ? 'PASS' : it.level === 'MEDIUM' ? 'WARN' : 'CRITICAL'}`}>
+                          {it.level} ({it.score})
+                        </span>
+                      </td>
+                      <td className="mono" style={{ color: 'var(--text-secondary)' }}>{it.errorBand}</td>
+                      <td style={{ color: 'var(--text-muted)' }}>
+                        {it.estimatedInputs?.length ? it.estimatedInputs.join('; ') : (it.note || '无')}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+
+            {consistency?.findings && (
+              <div style={{ marginTop: 4 }}>
+                {consistency.findings.length === 0 ? (
+                  <div className="mono" style={{ fontSize: 10.5, color: 'var(--pass)' }}>
+                    自洽性检查: 未检出物理矛盾或高风险冲突
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {consistency.findings.map((f, idx) => (
+                      <div
+                        key={`${f.id}-${idx}`}
+                        style={{
+                          padding: '4px 8px',
+                          borderRadius: 3,
+                          border: '1px solid var(--border)',
+                          background: 'var(--bg-subtle)',
+                          fontSize: 10.5,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span className={`es-badge ${f.severity === 'CRITICAL' ? 'CRITICAL' : f.severity === 'WARN' ? 'WARN' : 'PASS'}`}>
+                            {f.severity}
+                          </span>
+                          <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{f.message}</span>
+                        </div>
+                        {f.evidence && (
+                          <div className="mono" style={{ fontSize: 10, color: 'var(--text-secondary)', marginTop: 2 }}>
+                            依据: {f.evidence}
+                          </div>
+                        )}
+                        {f.suggestion && (
+                          <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 1 }}>
+                            建议: {f.suggestion}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {benchmarkResult?.cases?.length > 0 && (
+              <div style={{ marginTop: 8, padding: 8, border: '1px solid var(--border)', borderRadius: 4, background: 'var(--bg-subtle)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                  <span className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+                    {benchmarkResult.summary}
+                  </span>
+                  <span className={`es-badge ${benchmarkResult.failCount === 0 ? 'PASS' : 'WARN'}`}>
+                    {benchmarkResult.passCount}/{benchmarkResult.passCount + benchmarkResult.failCount} PASS
+                  </span>
+                </div>
+                <table className="es-table" style={{ fontSize: 10, marginBottom: 4 }}>
+                  <thead>
+                    <tr>
+                      <th>用例</th>
+                      <th>参考来源</th>
+                      <th className="num">参考值</th>
+                      <th className="num">仿真值</th>
+                      <th className="num">误差%</th>
+                      <th className="num">容差%</th>
+                      <th>结果</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {benchmarkResult.cases.map((bc) => (
+                      <tr key={`bench-${bc.id}`}>
+                        <td className="mono" style={{ fontWeight: 600 }}>{bc.id}</td>
+                        <td className="mono">{bc.referenceSource}</td>
+                        <td className="mono num">{bc.skipped ? '--' : `${bc.reference} ${bc.unit}`}</td>
+                        <td className="mono num">{bc.skipped ? '--' : `${bc.simulated} ${bc.unit}`}</td>
+                        <td className="mono num">{bc.skipped ? '--' : `${bc.errorPct}%`}</td>
+                        <td className="mono num">{`${bc.tolerancePct}%`}</td>
+                        <td>
+                          <span className={`es-badge ${bc.skipped ? 'WARN' : bc.pass ? 'PASS' : 'CRITICAL'}`}>
+                            {bc.skipped ? 'SKIP' : bc.pass ? 'PASS' : 'FAIL'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {benchmarkResult.referenceNote && (
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                    说明: {benchmarkResult.referenceNote}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {powerTree?.stages?.length > 0 && (
           <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', background: 'var(--bg-subtle)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 5 }}>
@@ -367,6 +519,15 @@ export default function BomDfmView({
                       </span>
                     ))}
                   </div>
+                  {powerSequencing.checks?.length > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 6, borderTop: '1px solid var(--border)', paddingTop: 5 }}>
+                      {powerSequencing.checks.map((chk) => (
+                        <div key={chk.id} className="mono" style={{ fontSize: 10, color: chk.status === 'PASS' ? 'var(--pass)' : 'var(--crit)' }}>
+                          [{chk.status}] {chk.id}: {chk.detail}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })()}

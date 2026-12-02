@@ -29,6 +29,9 @@ import numpy as np
 import scipy
 
 from engine.autonomous_agent import run_zero_violation_agent
+from engine.benchmark import run_benchmark_suite
+from engine.confidence import assess_confidence
+from engine.consistency_checker import check_sequencing_result, run_consistency_checks
 from engine.datasheet_parser import parse_datasheet_pdf_or_text
 from engine.domain_slicer import slice_project_domains
 from engine.dvt_runner import run_dvt_suite
@@ -179,7 +182,14 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
         amb_c = float(req.get("ambientC", 25.0))
         conv_h = float(req.get("convectionH", 12.5))
         cu_oz = float(req.get("copperOz", 1.0))
-        vendor_lib = req.get("vendorLib")
+        vault_lib = get_merged_vendor_spice_lib()
+        req_vendor = str(req.get("vendorLib") or "")
+        vendor_lib = "\n".join(s for s in (vault_lib, req_vendor) if s.strip()) or None
+        vault_model_count = sum(
+            1
+            for m in list_vault_models()
+            if not str(m.get("id", "")).startswith("seed-") and str(m.get("spiceText") or "").strip()
+        )
 
         spice_res = run_spice_bundle(
             netlist,
@@ -279,7 +289,13 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             "bomCost": estimate_bom_cost_cny(project.get("bom") or []),
             "bomAlternatives": find_lcsc_alternatives(project.get("bom") or []),
             "ecoDiff": compute_eco_diff(project, netlist, pcb_env, si_cfg),
+            "modelSources": {
+                "vaultModelCount": vault_model_count,
+                "requestVendorLib": bool(req_vendor.strip()),
+            },
         }
+        out_full["confidence"] = assess_confidence(out_full, netlist_text=netlist)
+        out_full["consistency"] = run_consistency_checks(out_full, project)
         if not project.get("sheets") or not netlist_matches_sheets(netlist, project.get("sheets", [])):
             out_full["synthesizedSheet"] = synthesize_schematic_from_spice(netlist, project.get("name", "SPICE"))
         return out_full
@@ -580,7 +596,17 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
         project = req.get("project") or {}
         netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
         pt = req.get("powerTree") or extract_power_tree(project, netlist)
-        return simulate_power_sequencing(pt)
+        seq_res = simulate_power_sequencing(pt)
+        seq_res["confidence"] = {
+            "level": "LOW",
+            "errorBand": "时序 +-40%",
+            "note": "理想化 RC 软启动 + 比较器 PG 模型，非原厂启动时序模型",
+        }
+        seq_res["consistency"] = check_sequencing_result(seq_res)
+        return seq_res
+
+    if action == "benchmark_suite":
+        return run_benchmark_suite()
 
     if action == "pdn_cavity":
         project = req.get("project") or {}

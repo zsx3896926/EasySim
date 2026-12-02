@@ -16,7 +16,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from engine.autonomous_agent import run_zero_violation_agent
+from engine.benchmark import run_benchmark_suite
 from engine.cli import dispatch_rpc, run_doctor
+from engine.consistency_checker import check_sequencing_result
 from engine.datasheet_parser import parse_datasheet_pdf_or_text
 from engine.domain_slicer import slice_project_domains
 from engine.dvt_runner import run_dvt_suite
@@ -35,7 +37,7 @@ from engine.optimizer import compute_instant_optimizations, run_pareto_optimizat
 from engine.pcb_crosstalk import analyze_pcb_crosstalk
 from engine.pcb_physics import solve_pcb_thermal_and_pdn, solve_pcb_transient_thermal
 from engine.pdn_cavity import solve_pdn_cavity_resonance
-from engine.power_tree import estimate_ic_workload_power_w, extract_power_tree, extract_regulator_subcircuit, simulate_power_sequencing
+from engine.power_tree import _is_power_net, estimate_ic_workload_power_w, extract_power_tree, extract_regulator_subcircuit, simulate_power_sequencing
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
 from engine.schematic_synth import synthesize_schematic_from_spice
 from engine.sim_calibrator import calibrate_from_measured_csv, calibrate_thermal_from_ir
@@ -1137,6 +1139,101 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
         self.assertIn("TEST_VAULT_DIODE", get_merged_vendor_spice_lib())
         after_del = dispatch_rpc({"action": "vault_delete", "id": mid})
         self.assertFalse(any(m["id"] == mid for m in after_del["models"]))
+
+    def test_65_power_net_filter_rejects_signal_nets(self):
+        """Verifies _is_power_net rejects DDR address/data signals while keeping CLK-named supplies."""
+        self.assertFalse(_is_power_net("LPDDR4_CA0_A"))
+        self.assertFalse(_is_power_net("DDR3_DQ7"))
+        self.assertTrue(_is_power_net("VCC_3V3_CLK_FPGA"))
+        self.assertTrue(_is_power_net("EMMC_VDDI"))
+        self.assertTrue(_is_power_net("VDD_1V35_DDR3L"))
+
+    def test_66_quadvision_sequencing_selects_real_positive_rails(self):
+        """Verifies QuadVision sequencing selects real regulator rails with positive voltages and monotonicity checks."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        pt = dispatch_rpc({"action": "power_tree", "project": qproj})
+        seq = simulate_power_sequencing(pt)
+        rail_names = [r["name"] for r in seq["rails"]]
+        self.assertTrue(all(r["targetV"] > 0.3 for r in seq["rails"]))
+        self.assertFalse(any("CA0" in n for n in rail_names))
+        self.assertIn("VDD_1V35_DDR3L", rail_names)
+        self.assertIn("checks", seq)
+        self.assertGreaterEqual(len(seq["checks"]), 3)
+        all_ok = all(c["status"] == "PASS" for c in seq["checks"])
+        self.assertEqual(seq["status"] == "PASS", all_ok)
+
+    def test_67_quadvision_u4_hotspot_schema_and_source(self):
+        """Locks U4 tJunctionC > 55 and powerSource == workloadEstimate on QuadVision 12L."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        sp_op = run_spice_bundle(qproj["spiceNetlist"], analyses=["OP"])["op"]
+        phys = solve_pcb_thermal_and_pdn(qproj["pcb"], sp_op["componentPowerW"], sp_op["componentCurrentA"])
+        u4 = next((h for h in phys["thermal"]["hotspots"] if h.get("des") == "U4"), None)
+        self.assertIsNotNone(u4)
+        self.assertGreater(u4["tJunctionC"], 55.0)
+        self.assertEqual(u4["powerSource"], "workloadEstimate")
+
+    def test_68_benchmark_suite_runs_and_checks_math_cases(self):
+        """Verifies benchmark suite produces >=8 quantified error cases and passes exact analytical refs."""
+        bench = run_benchmark_suite()
+        cases = bench["cases"]
+        self.assertGreaterEqual(len(cases), 8)
+        allowed_src = {"analytical", "ngspice", "measured"}
+        for c in cases:
+            self.assertIn(c["referenceSource"], allowed_src)
+            if not c.get("skipped"):
+                self.assertIsInstance(c["errorPct"], (int, float))
+        by_id = {c["id"]: c for c in cases}
+        self.assertTrue(by_id["rc_fc"]["pass"])
+        self.assertTrue(by_id["cavity_tm10"]["pass"])
+
+    def test_69_full_run_attaches_confidence_consistency_and_model_sources(self):
+        """Verifies full_run returns structured confidence, consistency findings, and modelSources."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        full = dispatch_rpc({"action": "full_run", "project": buck})
+        conf = full["confidence"]
+        self.assertIn(conf["overallLevel"], {"HIGH", "MEDIUM", "LOW"})
+        self.assertTrue(0 <= conf["score"] <= 100)
+        self.assertGreaterEqual(len(conf["items"]), 4)
+        cons = full["consistency"]
+        self.assertIsInstance(cons["findings"], list)
+        self.assertIn("worstSeverity", cons)
+        self.assertIn("modelSources", full)
+
+    def test_70_consistency_checker_catches_fake_sequencing_pass(self):
+        """Verifies check_sequencing_result flags CRITICAL when status=PASS has negative/invalid rail."""
+        findings = check_sequencing_result({
+            "status": "PASS",
+            "rails": [{"name": "X", "targetV": -0.1, "pgAsserted": True}],
+            "checks": [],
+        })
+        self.assertTrue(any(f["severity"] == "CRITICAL" for f in findings))
+
+    def test_71_vault_model_flows_into_full_run(self):
+        """Verifies saved non-seed Model Vault SPICE blocks flow automatically into full_run."""
+        saved = dispatch_rpc({
+            "action": "vault_save",
+            "model": {
+                "mpn": "TEST_VAULT_D2",
+                "kind": "SPICE_MODEL",
+                "filename": "test_vault_d2.lib",
+                "summary": "Integration test diode model",
+                "spiceText": ".MODEL TEST_VAULT_D2 D(IS=1e-11)",
+            },
+        })
+        mid = saved["saved"]["id"]
+        try:
+            projs = {p["id"]: p for p in get_builtin_projects()}
+            full = dispatch_rpc({"action": "full_run", "project": projs["jlc-buck-5v3a"]})
+            self.assertGreaterEqual(full["modelSources"]["vaultModelCount"], 1)
+        finally:
+            dispatch_rpc({"action": "vault_delete", "id": mid})
 
 
 if __name__ == "__main__":
