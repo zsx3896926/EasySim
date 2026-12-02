@@ -131,7 +131,7 @@ def get_builtin_projects() -> list[dict[str, Any]]:
         _part("L1", "4.7uH/4.5A", "SWPA6045S4R7NT", "IND-6045", "C69492", 360, 151, 76, 28, [{"num": "1", "name": "1", "x": 360, "y": 165, "net": "SW"}, {"num": "2", "name": "2", "x": 436, "y": 165, "net": "VOUT"}], kind="L"),
         _part("R1", "100k 1%", "0603WAF1003T5E", "0603", "C25803", 462, 182, 24, 48, [{"num": "1", "name": "1", "x": 474, "y": 182, "net": "VOUT"}, {"num": "2", "name": "2", "x": 474, "y": 230, "net": "FB"}], kind="RV"),
         _part("R2", "19.1k 1%", "0603WAF1912T5E", "0603", "C22859", 462, 244, 24, 48, [{"num": "1", "name": "1", "x": 474, "y": 244, "net": "FB"}, {"num": "2", "name": "2", "x": 474, "y": 292, "net": "0"}], kind="RV"),
-        _part("C2", "44uF MLCC", "GRM21BR61A226ME44L", "0805", "C377773", 522, 185, 28, 52, [{"num": "1", "name": "1", "x": 536, "y": 185, "net": "VOUT"}, {"num": "2", "name": "2", "x": 536, "y": 237, "net": "0"}], kind="CV"),
+        _part("C2", "44uF", "GRM21BR61A226ME44L", "0805", "C377773", 522, 185, 28, 52, [{"num": "1", "name": "1", "x": 536, "y": 185, "net": "VOUT"}, {"num": "2", "name": "2", "x": 536, "y": 237, "net": "0"}], kind="CV"),
         _part("RLOAD", "2.5Ω (2A)", "Electronic-Load", "TO-252", "C71928", 588, 185, 24, 52, [{"num": "1", "name": "1", "x": 600, "y": 185, "net": "VOUT"}, {"num": "2", "name": "2", "x": 600, "y": 237, "net": "0"}], kind="RV"),
     ]
     buck_wires = [

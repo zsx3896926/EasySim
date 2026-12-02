@@ -1,14 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CaretDown,
-  Check,
+  ArrowsOutSimple,
+  ChartLine,
   Circuitry,
+  Code,
   Cpu,
+  Eye,
   Fire,
+  Lightning,
+  MagnifyingGlassMinus,
+  MagnifyingGlassPlus,
   Moon,
   Play,
   Robot,
   ShieldCheck,
+  SidebarSimple,
+  Sliders,
   Stack,
   Sun,
   UploadSimple,
@@ -18,7 +25,8 @@ import OscilloscopePanel from './components/OscilloscopePanel.jsx';
 import PcbPhysicsView from './components/PcbPhysicsView.jsx';
 import StackupSiView from './components/StackupSiView.jsx';
 import BomDfmView from './components/BomDfmView.jsx';
-import AiCopilotPanel from './components/AiCopilotPanel.jsx';
+import ProjectTree from './components/ProjectTree.jsx';
+import InspectorPanel from './components/InspectorPanel.jsx';
 import { GatewayModal, ImportModal } from './components/ImportModal.jsx';
 
 export default function App() {
@@ -26,8 +34,22 @@ export default function App() {
   const [projects, setProjects] = useState([]);
   const [localCandidates, setLocalCandidates] = useState([]);
   const [activeProject, setActiveProject] = useState(null);
-  const [projMenuOpen, setProjMenuOpen] = useState(false);
-  const projMenuRef = useRef(null);
+
+  const [openMenu, setOpenMenu] = useState(null);
+  const menuRef = useRef(null);
+
+  const [showTree, setShowTree] = useState(true);
+  const [showInspector, setShowInspector] = useState(true);
+  const [inspectorTab, setInspectorTab] = useState('props'); // 'props' (default) | 'ai'
+  const [showScope, setShowScope] = useState(true);
+
+  const [workspaceTab, setWorkspaceTab] = useState('SCH_SPICE'); // SCH_SPICE | PCB_PHYS | JLC_SI | BOM_DFM
+  const [schMode, setSchMode] = useState('schematic'); // 'schematic' | 'netlist'
+  const [activeSheetIdx, setActiveSheetIdx] = useState(0);
+  const [showOpBadges, setShowOpBadges] = useState(true);
+  const [schZoom, setSchZoom] = useState(1.0);
+  const [selectedPart, setSelectedPart] = useState(null);
+  const [pcbFieldMode, setPcbFieldMode] = useState('THERMAL'); // 'THERMAL' | 'PDN'
 
   const [netlist, setNetlist] = useState('');
   const [activeProbes, setActiveProbes] = useState([]);
@@ -43,8 +65,7 @@ export default function App() {
     targetZOhm: 90.0,
   });
 
-  const [workspaceTab, setWorkspaceTab] = useState('SCH_SPICE'); // SCH_SPICE | PCB_PHYS | JLC_SI | BOM_DFM
-  const [schSplitPct, setSchSplitPct] = useState(54);
+  const [schSplitPct, setSchSplitPct] = useState(56);
   const stageRef = useRef(null);
   const splitDragRef = useRef(false);
 
@@ -55,36 +76,9 @@ export default function App() {
 
   const [gatewayInfo, setGatewayInfo] = useState(null);
   const [selectedModel, setSelectedModel] = useState('auto');
-  const [showCopilot, setShowCopilot] = useState(true);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [gatewayModalOpen, setGatewayModalOpen] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
-
-  useEffect(() => {
-    const onDocClick = (e) => {
-      if (projMenuRef.current && !projMenuRef.current.contains(e.target)) {
-        setProjMenuOpen(false);
-      }
-    };
-    const onMouseMove = (e) => {
-      if (!splitDragRef.current || !stageRef.current) return;
-      const rect = stageRef.current.getBoundingClientRect();
-      if (rect.height <= 0) return;
-      const pct = ((e.clientY - rect.top) / rect.height) * 100;
-      setSchSplitPct(Math.min(72, Math.max(30, Number(pct.toFixed(1)))));
-    };
-    const onMouseUp = () => {
-      splitDragRef.current = false;
-    };
-    document.addEventListener('mousedown', onDocClick);
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-    return () => {
-      document.removeEventListener('mousedown', onDocClick);
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-    };
-  }, []);
 
   const runFullSimulation = useCallback(
     async (proj, netlistOverride, envOverride, siOverride, keepBaseline = false) => {
@@ -129,26 +123,71 @@ export default function App() {
     [pcbEnv, siConfig, simData]
   );
 
+  useEffect(() => {
+    const onDocClick = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) {
+        setOpenMenu(null);
+      }
+    };
+    const onMouseMove = (e) => {
+      if (!splitDragRef.current || !stageRef.current) return;
+      const rect = stageRef.current.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const pct = ((e.clientY - rect.top) / rect.height) * 100;
+      setSchSplitPct(Math.min(72, Math.max(30, Number(pct.toFixed(1)))));
+    };
+    const onMouseUp = () => {
+      splitDragRef.current = false;
+    };
+    const onKeyDown = (e) => {
+      if (e.key === 'F5') {
+        e.preventDefault();
+        if (activeProject && !simRunning) {
+          runFullSimulation(activeProject, netlist, pcbEnv, siConfig, true);
+        }
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [activeProject, netlist, pcbEnv, runFullSimulation, siConfig, simRunning]);
+
+  const applyLoadedProject = useCallback(
+    async (proj) => {
+      setActiveProject(proj);
+      setActiveSheetIdx(0);
+      setSelectedPart(null);
+      setSchZoom(1.0);
+      setNetlist(proj.spiceNetlist || '');
+      setActiveProbes(proj.defaultProbes || []);
+      setBaselineSpice(null);
+      const nextSi = proj.siConfig || siConfig;
+      setSiConfig(nextSi);
+      await runFullSimulation(proj, proj.spiceNetlist, pcbEnv, nextSi, false);
+    },
+    [pcbEnv, runFullSimulation, siConfig]
+  );
+
   const selectProjectById = useCallback(
     async (projectId) => {
-      setProjMenuOpen(false);
+      setOpenMenu(null);
       try {
         const resp = await fetch(`/api/projects/${encodeURIComponent(projectId)}`);
         const data = await resp.json();
         if (!resp.ok || !data.project) throw new Error(data.error || 'Failed to load project');
-        const proj = data.project;
-        setActiveProject(proj);
-        setNetlist(proj.spiceNetlist || '');
-        setActiveProbes(proj.defaultProbes || []);
-        setBaselineSpice(null);
-        const nextSi = proj.siConfig || siConfig;
-        setSiConfig(nextSi);
-        await runFullSimulation(proj, proj.spiceNetlist, pcbEnv, nextSi, false);
+        await applyLoadedProject(data.project);
       } catch (err) {
         setErrorBanner(err.message);
       }
     },
-    [pcbEnv, runFullSimulation, siConfig]
+    [applyLoadedProject]
   );
 
   useEffect(() => {
@@ -284,16 +323,11 @@ export default function App() {
       });
       const data = await resp.json();
       if (!resp.ok || !data.project) throw new Error(data.error || 'Import failed');
-      const proj = data.project;
       const listRes = await fetch('/api/projects');
       const listJson = await listRes.json();
       setProjects(listJson.projects || []);
-      setActiveProject(proj);
-      setNetlist(proj.spiceNetlist || '');
-      setActiveProbes(proj.defaultProbes || []);
-      setSiConfig(proj.siConfig || siConfig);
       setImportModalOpen(false);
-      await runFullSimulation(proj, proj.spiceNetlist, pcbEnv, proj.siConfig || siConfig, false);
+      await applyLoadedProject(data.project);
     } catch (err) {
       setErrorBanner(`工程导入失败: ${err.message}`);
     } finally {
@@ -312,16 +346,11 @@ export default function App() {
       });
       const data = await resp.json();
       if (!resp.ok || !data.project) throw new Error(data.error || 'Path import failed');
-      const proj = data.project;
       const listRes = await fetch('/api/projects');
       const listJson = await listRes.json();
       setProjects(listJson.projects || []);
-      setActiveProject(proj);
-      setNetlist(proj.spiceNetlist || '');
-      setActiveProbes(proj.defaultProbes || []);
-      setSiConfig(proj.siConfig || siConfig);
       setImportModalOpen(false);
-      await runFullSimulation(proj, proj.spiceNetlist, pcbEnv, proj.siConfig || siConfig, false);
+      await applyLoadedProject(data.project);
     } catch (err) {
       setErrorBanner(`路径导入失败: ${err.message}`);
     } finally {
@@ -392,6 +421,9 @@ export default function App() {
     return activeProject;
   }, [activeProject, simData?.synthesizedSheet]);
 
+  const sheets = schematicProject?.sheets || [];
+  const safeSheetIdx = Math.min(activeSheetIdx, Math.max(0, sheets.length - 1));
+
   const verifyPayload = useMemo(() => {
     if (!activeProject) return null;
     return {
@@ -412,82 +444,173 @@ export default function App() {
 
   return (
     <div className="es-shell" data-theme={theme}>
-      {/* Top Studio Command Bar */}
-      <header className="es-topbar">
-        <div className="es-topbar-left">
-          <div className="es-brand">
-            <div className="es-logo-mark">
-              <Cpu size={13} weight="bold" />
-            </div>
-            <span className="es-brand-title">EasySim</span>
+      {/* Row 1: Native Desktop Menu Bar (28px) */}
+      <header className="es-menubar" ref={menuRef}>
+        <div className="es-menubar-left">
+          <div className="es-app-id">
+            <Cpu size={13} weight="bold" color="var(--accent)" />
+            <span>EasySim</span>
           </div>
 
-          <div className="es-vsep" />
-
-          {/* Custom Single-Line Project Switcher */}
-          <div className="es-proj-wrap" ref={projMenuRef}>
+          <div className="es-menu-wrap">
             <button
               type="button"
-              className="es-proj-trigger"
-              onClick={() => setProjMenuOpen((v) => !v)}
-              title={activeProject?.name || '切换工程'}
+              className={`es-menu-btn ${openMenu === 'file' ? 'open' : ''}`}
+              onClick={() => setOpenMenu((m) => (m === 'file' ? null : 'file'))}
             >
-              <span className="es-proj-name">{activeProject?.name || '加载工程中...'}</span>
-              {activeProject && (
-                <span className="es-proj-meta">
-                  {activeProject.pcb?.layerCount || activeProject.layerCount || 2}L/{activeProject.bom?.length || activeProject.bomCount || 0}件
-                </span>
-              )}
-              <CaretDown size={12} style={{ flexShrink: 0, color: 'var(--text-muted)' }} />
+              文件(F)
             </button>
-
-            {projMenuOpen && (
-              <div className="es-proj-menu">
-                {projects.map((p) => {
-                  const isAct = p.id === activeProject?.id;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className={`es-proj-item ${isAct ? 'active' : ''}`}
-                      onClick={() => selectProjectById(p.id)}
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 12, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {p.name}
-                        </div>
-                        <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                          {p.layerCount} 层板 | {p.bomCount} 件 BOM
-                        </div>
-                      </div>
-                      {isAct && <Check size={14} color="var(--accent)" weight="bold" />}
-                    </button>
-                  );
-                })}
+            {openMenu === 'file' && (
+              <div className="es-menu-pop">
+                <button
+                  type="button"
+                  className="es-menu-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    setImportModalOpen(true);
+                  }}
+                >
+                  <span>导入嘉立创工程 (.epro2)...</span>
+                </button>
+                <div className="es-menu-sep" />
+                {projects.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="es-menu-item"
+                    onClick={() => selectProjectById(p.id)}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {p.name}
+                    </span>
+                    <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 10 }}>{p.layerCount}L</span>
+                  </button>
+                ))}
               </div>
             )}
           </div>
 
-          <button type="button" className="es-btn" onClick={() => setImportModalOpen(true)}>
-            <UploadSimple size={13} weight="bold" /> 导入工程
+          <div className="es-menu-wrap">
+            <button
+              type="button"
+              className={`es-menu-btn ${openMenu === 'view' ? 'open' : ''}`}
+              onClick={() => setOpenMenu((m) => (m === 'view' ? null : 'view'))}
+            >
+              视图(V)
+            </button>
+            {openMenu === 'view' && (
+              <div className="es-menu-pop">
+                <button
+                  type="button"
+                  className="es-menu-item"
+                  onClick={() => {
+                    setShowTree((v) => !v);
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span>{showTree ? '隐藏工程浏览器' : '显示工程浏览器'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="es-menu-item"
+                  onClick={() => {
+                    setShowScope((v) => !v);
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span>{showScope ? '隐藏示波器波形台' : '显示示波器波形台'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="es-menu-item"
+                  onClick={() => {
+                    setShowInspector((v) => !v);
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span>{showInspector ? '隐藏右侧属性面板' : '显示右侧属性面板'}</span>
+                </button>
+                <div className="es-menu-sep" />
+                <button
+                  type="button"
+                  className="es-menu-item"
+                  onClick={() => {
+                    setTheme((t) => (t === 'light' ? 'dark' : 'light'));
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span>切换{theme === 'light' ? '深色仪器' : '浅色图纸'}主题</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="es-menu-wrap">
+            <button
+              type="button"
+              className={`es-menu-btn ${openMenu === 'sim' ? 'open' : ''}`}
+              onClick={() => setOpenMenu((m) => (m === 'sim' ? null : 'sim'))}
+            >
+              仿真(S)
+            </button>
+            {openMenu === 'sim' && (
+              <div className="es-menu-pop">
+                <button
+                  type="button"
+                  className="es-menu-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    runFullSimulation(activeProject, netlist, pcbEnv, siConfig, true);
+                  }}
+                >
+                  <span>全量多物理场联仿</span>
+                  <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 10 }}>F5</span>
+                </button>
+                <button
+                  type="button"
+                  className="es-menu-item"
+                  onClick={() => {
+                    setShowOpBadges((v) => !v);
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span>{showOpBadges ? '隐藏 .OP 节点电位' : '显示 .OP 节点电位'}</span>
+                </button>
+                <div className="es-menu-sep" />
+                <button
+                  type="button"
+                  className="es-menu-item"
+                  onClick={() => {
+                    setShowInspector(true);
+                    setInspectorTab('ai');
+                    setOpenMenu(null);
+                  }}
+                >
+                  <span>打开 AI 诊断与 ECO 预演</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="es-menu-btn"
+            onClick={() => setGatewayModalOpen(true)}
+          >
+            网关(G)
           </button>
         </div>
 
-        <div className="es-actions">
-          <button
-            type="button"
-            className="es-btn es-btn-primary"
-            disabled={simRunning || !activeProject}
-            onClick={() => runFullSimulation(activeProject, netlist, pcbEnv, siConfig, true)}
-          >
-            <Play size={11} weight="fill" /> {simRunning ? '求解中...' : '全量联仿'}
-          </button>
+        <div className="es-menubar-center mono">
+          {activeProject ? `${activeProject.name} - P${safeSheetIdx + 1}/${Math.max(1, sheets.length)}` : 'EasySim 智仿'}
+        </div>
 
+        <div className="es-menubar-right">
           <button
             type="button"
-            className="es-gateway-pill"
+            className="es-gateway-mini"
             onClick={() => setGatewayModalOpen(true)}
-            title="查看或配置 JLC-API-KEY 与 claude.jlcops.com 中转设置"
+            title="点击查看或配置 JLC-API-KEY 与 claude.jlcops.com 中转设置"
           >
             <span className={`es-dot ${gatewayInfo?.configured ? '' : 'off'}`} />
             <span className="mono">claude.jlcops.com</span>
@@ -495,76 +618,248 @@ export default function App() {
 
           <button
             type="button"
-            className="es-btn es-icon-btn"
+            className="es-icon-flat"
             onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-            title={theme === 'light' ? '切换深色仪器视图' : '切换浅色精密图纸视图'}
+            title={theme === 'light' ? '切换深色仪器视图' : '切换浅色图纸视图'}
             aria-label="切换浅色与深色主题"
           >
-            {theme === 'light' ? <Moon size={14} /> : <Sun size={14} />}
-          </button>
-
-          <button
-            type="button"
-            className={`es-btn ${showCopilot ? 'active' : ''}`}
-            onClick={() => setShowCopilot((v) => !v)}
-            title="展开或收起右侧 AI 副驾"
-          >
-            <Robot size={13} weight={showCopilot ? 'fill' : 'regular'} /> AI 助手
+            {theme === 'light' ? <Moon size={13} /> : <Sun size={13} />}
           </button>
         </div>
       </header>
 
-      {/* Main Docked Body: Left CAD Rail + Center Stage + Right AI Copilot */}
-      <div className={`es-body ${showCopilot ? '' : 'copilot-collapsed'}`}>
-        <aside className="es-rail">
-          <button
-            type="button"
-            className={`es-rail-btn ${workspaceTab === 'SCH_SPICE' ? 'active' : ''}`}
-            onClick={() => setWorkspaceTab('SCH_SPICE')}
-            title="原理图仿真 (Schematic + SPICE)"
-            aria-label="原理图仿真"
-          >
-            <Circuitry size={17} weight={workspaceTab === 'SCH_SPICE' ? 'fill' : 'regular'} />
-            <span>原理图</span>
+      {/* Row 2: CAD Icon Toolbar (34px) */}
+      <div className="es-toolbar">
+        <div className="es-toolbar-group">
+          <button type="button" className="es-tbtn es-tbtn-outline" onClick={() => setImportModalOpen(true)}>
+            <UploadSimple size={13} weight="bold" /> 导入工程
           </button>
-          <button
-            type="button"
-            className={`es-rail-btn ${workspaceTab === 'PCB_PHYS' ? 'active' : ''}`}
-            onClick={() => setWorkspaceTab('PCB_PHYS')}
-            title="PCB 热与压降 (Thermal & PDN)"
-            aria-label="PCB 热与压降"
-          >
-            <Fire size={17} weight={workspaceTab === 'PCB_PHYS' ? 'fill' : 'regular'} />
-            <span>PCB</span>
-          </button>
-          <button
-            type="button"
-            className={`es-rail-btn ${workspaceTab === 'JLC_SI' ? 'active' : ''}`}
-            onClick={() => setWorkspaceTab('JLC_SI')}
-            title="层叠与眼图 (JLC Stackup & Eye)"
-            aria-label="层叠与眼图"
-          >
-            <Stack size={17} weight={workspaceTab === 'JLC_SI' ? 'fill' : 'regular'} />
-            <span>阻抗</span>
-          </button>
-          <button
-            type="button"
-            className={`es-rail-btn ${workspaceTab === 'BOM_DFM' ? 'active' : ''}`}
-            onClick={() => setWorkspaceTab('BOM_DFM')}
-            title="BOM 与签核 (LCSC BOM & DFM)"
-            aria-label="BOM 与签核"
-          >
-            <ShieldCheck size={17} weight={workspaceTab === 'BOM_DFM' ? 'fill' : 'regular'} />
-            <span>BOM</span>
-          </button>
-        </aside>
 
-        <main className="es-stage" ref={stageRef}>
+          <button
+            type="button"
+            className="es-tbtn es-tbtn-primary"
+            disabled={simRunning || !activeProject}
+            onClick={() => runFullSimulation(activeProject, netlist, pcbEnv, siConfig, true)}
+            title="运行 SPICE + PCB 热场 + 层叠阻抗全量联仿 (F5)"
+          >
+            <Play size={11} weight="fill" /> {simRunning ? '求解中...' : '全量联仿'}
+          </button>
+
+          <div className="es-tsep" />
+
           {workspaceTab === 'SCH_SPICE' && (
-            <div
-              className="es-sch-split"
-              style={{ gridTemplateRows: `${schSplitPct}% 5px minmax(180px, 1fr)` }}
+            <>
+              <button
+                type="button"
+                className={`es-tbtn ${schMode === 'schematic' ? 'active' : ''}`}
+                onClick={() => setSchMode('schematic')}
+              >
+                <Eye size={13} /> 原理图
+              </button>
+              <button
+                type="button"
+                className={`es-tbtn ${schMode === 'netlist' ? 'active' : ''}`}
+                onClick={() => setSchMode('netlist')}
+              >
+                <Code size={13} /> SPICE 网表
+              </button>
+              {schMode === 'schematic' && (
+                <>
+                  <div className="es-tsep" />
+                  <button
+                    type="button"
+                    className={`es-tbtn ${showOpBadges ? 'active' : ''}`}
+                    onClick={() => setShowOpBadges((v) => !v)}
+                  >
+                    <Lightning size={13} /> .OP 电位
+                  </button>
+                  <button type="button" className="es-tbtn" onClick={() => setSchZoom((z) => Math.min(3.5, z * 1.2))} title="放大原理图">
+                    <MagnifyingGlassPlus size={13} />
+                  </button>
+                  <button type="button" className="es-tbtn" onClick={() => setSchZoom((z) => Math.max(0.45, z / 1.2))} title="缩小原理图">
+                    <MagnifyingGlassMinus size={13} />
+                  </button>
+                  <button type="button" className="es-tbtn" onClick={() => setSchZoom(1.0)} title="复位缩放">
+                    <ArrowsOutSimple size={13} />
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className="es-toolbar-group">
+          <button
+            type="button"
+            className={`es-tbtn ${showTree ? 'active' : ''}`}
+            onClick={() => setShowTree((v) => !v)}
+            title="显示/隐藏左侧工程浏览器"
+          >
+            <SidebarSimple size={13} /> 工程树
+          </button>
+          {workspaceTab === 'SCH_SPICE' && (
+            <button
+              type="button"
+              className={`es-tbtn ${showScope ? 'active' : ''}`}
+              onClick={() => setShowScope((v) => !v)}
+              title="显示/隐藏下方波形分析台"
             >
+              <ChartLine size={13} /> 波形台
+            </button>
+          )}
+          <button
+            type="button"
+            className={`es-tbtn ${showInspector && inspectorTab === 'props' ? 'active' : ''}`}
+            onClick={() => {
+              if (showInspector && inspectorTab === 'props') {
+                setShowInspector(false);
+              } else {
+                setShowInspector(true);
+                setInspectorTab('props');
+              }
+            }}
+            title="属性与参数检视"
+          >
+            <Sliders size={13} /> 属性面板
+          </button>
+          <button
+            type="button"
+            className={`es-tbtn ${showInspector && inspectorTab === 'ai' ? 'active' : ''}`}
+            onClick={() => {
+              setShowInspector(true);
+              setInspectorTab('ai');
+            }}
+            title="切换至 AI 诊断与 ECO 预演标签页"
+          >
+            <Robot size={13} /> AI 诊断
+          </button>
+        </div>
+      </div>
+
+      {/* Row 3: Classic 3-Pane CAD Workspace (Left ProjectTree + Center Doc Stage + Single Right Inspector) */}
+      <div
+        className="es-workspace-3pane"
+        style={{
+          '--left-w': showTree ? '204px' : '0px',
+          '--right-w': showInspector ? '296px' : '0px',
+        }}
+      >
+        {showTree ? (
+          <ProjectTree
+            projects={projects}
+            activeProject={activeProject}
+            sheets={sheets}
+            activeSheetIdx={safeSheetIdx}
+            schMode={schMode}
+            workspaceTab={workspaceTab}
+            pcbFieldMode={pcbFieldMode}
+            onSelectProject={selectProjectById}
+            onOpenSheet={(idx) => {
+              setWorkspaceTab('SCH_SPICE');
+              setSchMode('schematic');
+              setActiveSheetIdx(idx);
+            }}
+            onOpenNetlist={() => {
+              setWorkspaceTab('SCH_SPICE');
+              setSchMode('netlist');
+            }}
+            onOpenPcbField={(fm) => {
+              setWorkspaceTab('PCB_PHYS');
+              setPcbFieldMode(fm);
+            }}
+            onOpenSi={() => setWorkspaceTab('JLC_SI')}
+            onOpenBom={() => setWorkspaceTab('BOM_DFM')}
+            onOpenImport={() => setImportModalOpen(true)}
+            onCloseTree={() => setShowTree(false)}
+          />
+        ) : (
+          <div />
+        )}
+
+        {/* Center Document Area */}
+        <main className="es-center" ref={stageRef}>
+          <div className="es-docbar">
+            <div className="es-doctabs">
+              <button
+                type="button"
+                className={`es-doctab ${workspaceTab === 'SCH_SPICE' ? 'active' : ''}`}
+                onClick={() => setWorkspaceTab('SCH_SPICE')}
+              >
+                <Circuitry size={13} /> 原理图仿真
+              </button>
+              <button
+                type="button"
+                className={`es-doctab ${workspaceTab === 'PCB_PHYS' ? 'active' : ''}`}
+                onClick={() => setWorkspaceTab('PCB_PHYS')}
+              >
+                <Fire size={13} /> PCB 热与压降
+              </button>
+              <button
+                type="button"
+                className={`es-doctab ${workspaceTab === 'JLC_SI' ? 'active' : ''}`}
+                onClick={() => setWorkspaceTab('JLC_SI')}
+              >
+                <Stack size={13} /> 层叠与眼图
+              </button>
+              <button
+                type="button"
+                className={`es-doctab ${workspaceTab === 'BOM_DFM' ? 'active' : ''}`}
+                onClick={() => setWorkspaceTab('BOM_DFM')}
+              >
+                <ShieldCheck size={13} /> BOM 与签核
+              </button>
+            </div>
+
+            <div className="es-doc-meta mono">
+              {activeProject && (
+                <span>
+                  {activeProject.pcb?.wMm || '--'}x{activeProject.pcb?.hMm || '--'}mm | {activeProject.pcb?.layerCount || 2}L
+                </span>
+              )}
+            </div>
+          </div>
+
+          {workspaceTab === 'SCH_SPICE' && (
+            showScope ? (
+              <div
+                className="es-sch-split"
+                style={{ gridTemplateRows: `${schSplitPct}% 5px minmax(170px, 1fr)` }}
+              >
+                <SchematicCanvas
+                  project={schematicProject}
+                  netlist={netlist}
+                  onNetlistChange={setNetlist}
+                  onRunSim={() => runFullSimulation(activeProject, netlist, pcbEnv, siConfig, true)}
+                  opResult={op}
+                  activeProbes={activeProbes}
+                  onToggleProbe={handleToggleProbe}
+                  sheetIdx={safeSheetIdx}
+                  onSheetIdxChange={setActiveSheetIdx}
+                  mode={schMode}
+                  showOpBadges={showOpBadges}
+                  zoom={schZoom}
+                  onZoomChange={setSchZoom}
+                  selectedPartDes={selectedPart?.des || null}
+                  onSelectPart={setSelectedPart}
+                />
+                <div
+                  className="es-split-handle"
+                  onMouseDown={() => {
+                    splitDragRef.current = true;
+                  }}
+                  title="拖拽调整原理图与波形屏高度"
+                />
+                <OscilloscopePanel
+                  spiceResult={simData?.spice}
+                  baselineSpice={baselineSpice}
+                  onClearBaseline={() => setBaselineSpice(null)}
+                  activeProbes={activeProbes}
+                  onRunSweep={handleRunSweep}
+                  onRunMonteCarlo={handleRunMonteCarlo}
+                  simRunning={simRunning}
+                />
+              </div>
+            ) : (
               <SchematicCanvas
                 project={schematicProject}
                 netlist={netlist}
@@ -573,29 +868,23 @@ export default function App() {
                 opResult={op}
                 activeProbes={activeProbes}
                 onToggleProbe={handleToggleProbe}
-                simRunning={simRunning}
+                sheetIdx={safeSheetIdx}
+                onSheetIdxChange={setActiveSheetIdx}
+                mode={schMode}
+                showOpBadges={showOpBadges}
+                zoom={schZoom}
+                onZoomChange={setSchZoom}
+                selectedPartDes={selectedPart?.des || null}
+                onSelectPart={setSelectedPart}
               />
-              <div
-                className="es-split-handle"
-                onMouseDown={() => {
-                  splitDragRef.current = true;
-                }}
-                title="拖拽调整原理图与示波器高度比例"
-              />
-              <OscilloscopePanel
-                spiceResult={simData?.spice}
-                baselineSpice={baselineSpice}
-                onClearBaseline={() => setBaselineSpice(null)}
-                activeProbes={activeProbes}
-                onRunSweep={handleRunSweep}
-                onRunMonteCarlo={handleRunMonteCarlo}
-                simRunning={simRunning}
-              />
-            </div>
+            )
           )}
 
           {workspaceTab === 'PCB_PHYS' && (
             <PcbPhysicsView
+              renderMode="canvas"
+              fieldMode={pcbFieldMode}
+              onFieldModeChange={setPcbFieldMode}
               project={activeProject}
               pcbPhysics={simData?.pcbPhysics}
               pcbEnv={pcbEnv}
@@ -607,6 +896,7 @@ export default function App() {
 
           {workspaceTab === 'JLC_SI' && (
             <StackupSiView
+              renderMode="canvas"
               siResult={simData?.si}
               siConfig={siConfig}
               onSiConfigChange={setSiConfig}
@@ -617,6 +907,7 @@ export default function App() {
 
           {workspaceTab === 'BOM_DFM' && (
             <BomDfmView
+              renderMode="canvas"
               project={activeProject}
               spiceOp={op}
               pcbPhysics={simData?.pcbPhysics}
@@ -626,8 +917,31 @@ export default function App() {
           )}
         </main>
 
-        {showCopilot && (
-          <AiCopilotPanel
+        {/* Single Unified Right Inspector */}
+        {showInspector ? (
+          <InspectorPanel
+            workspaceTab={workspaceTab}
+            inspectorTab={inspectorTab}
+            onInspectorTabChange={setInspectorTab}
+            onCloseInspector={() => setShowInspector(false)}
+            project={activeProject}
+            netlist={netlist}
+            onNetlistChange={setNetlist}
+            onRunSim={() => runFullSimulation(activeProject, netlist, pcbEnv, siConfig, true)}
+            selectedPart={selectedPart}
+            opResult={op}
+            activeProbes={activeProbes}
+            onToggleProbe={handleToggleProbe}
+            pcbPhysics={simData?.pcbPhysics}
+            pcbEnv={pcbEnv}
+            onPcbEnvChange={setPcbEnv}
+            onReSolvePcb={handleReSolvePcb}
+            siResult={simData?.si}
+            siConfig={siConfig}
+            onSiConfigChange={setSiConfig}
+            onReSolveSi={handleReSolveSi}
+            dfmChecks={simData?.dfmChecks}
+            simRunning={simRunning}
             gatewayInfo={gatewayInfo}
             selectedModel={selectedModel}
             onSelectModel={setSelectedModel}
@@ -635,10 +949,12 @@ export default function App() {
             verifyPayload={verifyPayload}
             onApplyAiAction={handleApplyAiAction}
           />
+        ) : (
+          <div />
         )}
       </div>
 
-      {/* Docked Bottom CAD Status Bar */}
+      {/* Row 4: Docked Bottom CAD Status Bar (24px) */}
       <footer className="es-statusbar">
         <div className="es-status-left">
           <span className="es-kpi-label">当前工程:</span>

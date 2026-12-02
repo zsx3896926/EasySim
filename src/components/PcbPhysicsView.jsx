@@ -59,8 +59,14 @@ export default function PcbPhysicsView({
   onPcbEnvChange,
   onReSolvePcb,
   simRunning,
+  renderMode = 'full', // 'canvas' | 'inspector' | 'full'
+  fieldMode: fieldModeProp,
+  onFieldModeChange,
 }) {
-  const [fieldMode, setFieldMode] = useState('THERMAL'); // THERMAL | PDN
+  const [localFieldMode, setLocalFieldMode] = useState('THERMAL');
+  const fieldMode = fieldModeProp || localFieldMode;
+  const setFieldMode = onFieldModeChange || setLocalFieldMode;
+
   const [showTracks, setShowTracks] = useState(true);
   const [hoverProbe, setHoverProbe] = useState(null);
   const canvasRef = useRef(null);
@@ -73,6 +79,7 @@ export default function PcbPhysicsView({
   const hMm = pcb.hMm || 35;
 
   useEffect(() => {
+    if (renderMode === 'inspector') return;
     const cvs = canvasRef.current;
     if (!cvs) return;
     const grid = fieldMode === 'THERMAL' ? thermal?.fieldC : pdn?.fieldDropMv;
@@ -105,7 +112,7 @@ export default function PcbPhysicsView({
       }
     }
     ctx.putImageData(img, 0, 0);
-  }, [fieldMode, thermal, pdn, wMm, hMm]);
+  }, [renderMode, fieldMode, thermal, pdn, wMm, hMm]);
 
   const handleBoardMouseMove = (e) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -120,303 +127,318 @@ export default function PcbPhysicsView({
     setHoverProbe({ xMm, yMm, tempC, dropMv });
   };
 
-  return (
-    <div className="es-workspace-grid">
-      {/* Left Interactive Multi-Physics PCB Field Viewer (Dark Optical Viewport) */}
-      <div className="es-panel">
-        <div className="es-panel-header">
-          <div className="es-panel-title">
-            <Fire size={14} color="var(--crit)" weight="fill" style={{ flexShrink: 0 }} />
-            <span>PCB 物理场 ({wMm} x {hMm} mm, {pcb.layerCount || 2}L)</span>
-          </div>
-          <div className="es-toolbar-inline">
-            <button
-              type="button"
-              className={`es-chip ${fieldMode === 'THERMAL' ? 'active' : ''}`}
-              onClick={() => setFieldMode('THERMAL')}
-            >
-              <Fire size={12} /> 稳态温度场 T(x,y)
-            </button>
-            <button
-              type="button"
-              className={`es-chip ${fieldMode === 'PDN' ? 'active' : ''}`}
-              onClick={() => setFieldMode('PDN')}
-            >
-              <Lightning size={12} /> 电源直流压降 ΔV(x,y)
-            </button>
-            <button
-              type="button"
-              className={`es-chip ${showTracks ? 'active' : ''}`}
-              onClick={() => setShowTracks((v) => !v)}
-            >
-              <Stack size={12} /> 铜皮走线叠加
-            </button>
-          </div>
+  const canvasPane = (
+    <div className="es-panel" style={{ flex: 1, minHeight: 0 }}>
+      <div className="es-panel-header">
+        <div className="es-panel-title">
+          <Fire size={13} color="var(--crit)" weight="fill" style={{ flexShrink: 0 }} />
+          <span>PCB 物理场 ({wMm} x {hMm} mm, {pcb.layerCount || 2}L)</span>
         </div>
+        <div className="es-toolbar-inline">
+          <button
+            type="button"
+            className={`es-chip ${fieldMode === 'THERMAL' ? 'active' : ''}`}
+            onClick={() => setFieldMode('THERMAL')}
+          >
+            <Fire size={12} /> 稳态温度场 T(x,y)
+          </button>
+          <button
+            type="button"
+            className={`es-chip ${fieldMode === 'PDN' ? 'active' : ''}`}
+            onClick={() => setFieldMode('PDN')}
+          >
+            <Lightning size={12} /> 电源直流压降 ΔV(x,y)
+          </button>
+          <button
+            type="button"
+            className={`es-chip ${showTracks ? 'active' : ''}`}
+            onClick={() => setShowTracks((v) => !v)}
+          >
+            <Stack size={12} /> 铜皮走线叠加
+          </button>
+        </div>
+      </div>
 
+      <div
+        style={{
+          flex: 1,
+          position: 'relative',
+          overflow: 'hidden',
+          backgroundColor: '#101318',
+          backgroundImage: 'radial-gradient(#232934 1px, transparent 1px)',
+          backgroundSize: '16px 16px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 24,
+          userSelect: 'none',
+        }}
+      >
         <div
           style={{
-            flex: 1,
             position: 'relative',
+            width: 'min(92%, 640px)',
+            maxHeight: '84%',
+            aspectRatio: `${wMm} / ${hMm}`,
+            borderRadius: 2,
+            border: '1.5px solid #ca9a2e',
+            boxShadow: '0 10px 28px rgba(0, 0, 0, 0.55)',
             overflow: 'hidden',
-            backgroundColor: '#101318',
-            backgroundImage: 'radial-gradient(#232934 1px, transparent 1px)',
-            backgroundSize: '16px 16px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 24,
-            userSelect: 'none',
+            cursor: 'crosshair',
           }}
+          onMouseMove={handleBoardMouseMove}
+          onMouseLeave={() => setHoverProbe(null)}
         >
-          <div
-            style={{
-              position: 'relative',
-              width: 'min(92%, 600px)',
-              maxHeight: '82%',
-              aspectRatio: `${wMm} / ${hMm}`,
-              borderRadius: 2,
-              border: '1.5px solid #ca9a2e',
-              boxShadow: '0 10px 28px rgba(0, 0, 0, 0.55)',
-              overflow: 'hidden',
-              cursor: 'crosshair',
-            }}
-            onMouseMove={handleBoardMouseMove}
-            onMouseLeave={() => setHoverProbe(null)}
+          <canvas
+            ref={canvasRef}
+            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' }}
+          />
+          <svg
+            width="100%"
+            height="100%"
+            viewBox={`0 0 ${wMm} ${hMm}`}
+            style={{ position: 'absolute', inset: 0 }}
           >
-            <canvas
-              ref={canvasRef}
-              style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' }}
-            />
-            <svg
-              width="100%"
-              height="100%"
-              viewBox={`0 0 ${wMm} ${hMm}`}
-              style={{ position: 'absolute', inset: 0 }}
-            >
-              {showTracks &&
-                (pcb.tracks || []).map((tr, idx) => {
-                  const pts = tr.pts || [];
-                  const polyPts = [];
-                  for (let k = 0; k < pts.length - 1; k += 2) {
-                    polyPts.push(`${pts[k]},${pts[k + 1]}`);
-                  }
-                  const col = tr.lyr === 2 ? 'rgba(56, 189, 248, 0.72)' : 'rgba(234, 179, 8, 0.80)';
-                  return (
-                    <polyline
-                      key={idx}
-                      points={polyPts.join(' ')}
-                      fill="none"
-                      stroke={col}
-                      strokeWidth={Math.max(0.28, tr.w || 0.3)}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  );
-                })}
-
-              {(pcb.vias || []).map((v, idx) => (
-                <g key={idx}>
-                  <circle cx={v[0]} cy={v[1]} r={Math.max(0.35, (v[3] || 0.6) * 0.5)} fill="#eab308" stroke="#0b0c0f" strokeWidth="0.08" />
-                  <circle cx={v[0]} cy={v[1]} r={Math.max(0.16, (v[2] || 0.3) * 0.5)} fill="#0b0c0f" />
-                </g>
-              ))}
-
-              {(pcb.footprints || []).map((fp, fpIdx) => {
-                const hs = (thermal?.hotspots || []).find((h) => h.des === fp.des);
-                const isCrit = hs?.status === 'CRITICAL';
+            {showTracks &&
+              (pcb.tracks || []).map((tr, idx) => {
+                const pts = tr.pts || [];
+                const polyPts = [];
+                for (let k = 0; k < pts.length - 1; k += 2) {
+                  polyPts.push(`${pts[k]},${pts[k + 1]}`);
+                }
+                const col = tr.lyr === 2 ? 'rgba(56, 189, 248, 0.72)' : 'rgba(234, 179, 8, 0.80)';
                 return (
-                  <g key={`${fp.des}-${fpIdx}`} transform={`translate(${fp.x}, ${fp.y})`}>
-                    <rect
-                      x={-fp.w * 0.5}
-                      y={-fp.h * 0.5}
-                      width={fp.w}
-                      height={fp.h}
-                      rx="0.2"
-                      fill="rgba(16, 18, 21, 0.62)"
-                      stroke={isCrit ? '#ef4444' : '#cbd5e1'}
-                      strokeWidth={isCrit ? 0.32 : 0.16}
-                    />
-                    <text
-                      x="0"
-                      y="0.45"
-                      textAnchor="middle"
-                      fill="#f3f4f6"
-                      fontSize={Math.min(1.65, Math.max(0.95, fp.w * 0.28))}
-                      fontFamily="Consolas"
-                      fontWeight="bold"
-                    >
-                      {fp.des}
-                    </text>
-                  </g>
+                  <polyline
+                    key={idx}
+                    points={polyPts.join(' ')}
+                    fill="none"
+                    stroke={col}
+                    strokeWidth={Math.max(0.28, tr.w || 0.3)}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
                 );
               })}
-            </svg>
-          </div>
 
-          {hoverProbe && (
-            <div
-              className="mono"
-              style={{
-                position: 'absolute',
-                bottom: 12,
-                left: 14,
-                padding: '4px 8px',
-                borderRadius: 3,
-                background: 'var(--scope-hud-bg)',
-                border: '1px solid var(--scope-hud-border)',
-                fontSize: 11,
-                color: 'var(--scope-hud-fg)',
-              }}
-            >
-              坐标=({hoverProbe.xMm.toFixed(1)}, {hoverProbe.yMm.toFixed(1)})mm | 板温={hoverProbe.tempC.toFixed(2)}°C | 压降={hoverProbe.dropMv.toFixed(2)}mV
-            </div>
-          )}
+            {(pcb.vias || []).map((v, idx) => (
+              <g key={idx}>
+                <circle cx={v[0]} cy={v[1]} r={Math.max(0.35, (v[3] || 0.6) * 0.5)} fill="#eab308" stroke="#0b0c0f" strokeWidth="0.08" />
+                <circle cx={v[0]} cy={v[1]} r={Math.max(0.16, (v[2] || 0.3) * 0.5)} fill="#0b0c0f" />
+              </g>
+            ))}
 
+            {(pcb.footprints || []).map((fp, fpIdx) => {
+              const hs = (thermal?.hotspots || []).find((h) => h.des === fp.des);
+              const isCrit = hs?.status === 'CRITICAL';
+              return (
+                <g key={`${fp.des}-${fpIdx}`} transform={`translate(${fp.x}, ${fp.y})`}>
+                  <rect
+                    x={-fp.w * 0.5}
+                    y={-fp.h * 0.5}
+                    width={fp.w}
+                    height={fp.h}
+                    rx="0.2"
+                    fill="rgba(16, 18, 21, 0.62)"
+                    stroke={isCrit ? '#ef4444' : '#cbd5e1'}
+                    strokeWidth={isCrit ? 0.32 : 0.16}
+                  />
+                  <text
+                    x="0"
+                    y="0.45"
+                    textAnchor="middle"
+                    fill="#f3f4f6"
+                    fontSize={Math.min(1.65, Math.max(0.95, fp.w * 0.28))}
+                    fontFamily="Consolas"
+                    fontWeight="bold"
+                  >
+                    {fp.des}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+
+        {hoverProbe && (
           <div
             className="mono"
             style={{
               position: 'absolute',
               bottom: 12,
-              right: 14,
-              padding: '4px 9px',
+              left: 14,
+              padding: '4px 8px',
               borderRadius: 3,
-              background: 'var(--scope-hud-bg)',
-              border: '1px solid var(--scope-hud-border)',
-              fontSize: 10.5,
-              color: 'var(--scope-hud-fg)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
+              background: 'rgba(16, 20, 27, 0.94)',
+              border: '1px solid #2e3542',
+              fontSize: 11,
+              color: '#e5e7eb',
             }}
           >
-            <span>
-              {fieldMode === 'THERMAL'
-                ? `${thermal?.minBoardC?.toFixed(1) ?? 25}°C`
-                : '0.0 mV'}
-            </span>
-            <div
-              style={{
-                width: 96,
-                height: 7,
-                borderRadius: 1,
-                background:
-                  fieldMode === 'THERMAL'
-                    ? 'linear-gradient(90deg, #12183a 0%, #8a237e 38%, #ee5b2b 72%, #fcf49c 100%)'
-                    : 'linear-gradient(90deg, #0b335c 0%, #1ab7d5 45%, #f59e0b 78%, #ef4444 100%)',
-              }}
-            />
-            <span>
-              {fieldMode === 'THERMAL'
-                ? `${thermal?.maxBoardC?.toFixed(1) ?? 40}°C (Tj_max=${thermal?.maxJunctionC?.toFixed(1)}°C)`
-                : `${pdn?.maxDropMv?.toFixed(1) ?? 10} mV`}
-            </span>
+            坐标=({hoverProbe.xMm.toFixed(1)}, {hoverProbe.yMm.toFixed(1)})mm | 板温={hoverProbe.tempC.toFixed(2)}°C | 压降={hoverProbe.dropMv.toFixed(2)}mV
           </div>
+        )}
+
+        <div
+          className="mono"
+          style={{
+            position: 'absolute',
+            bottom: 12,
+            right: 14,
+            padding: '4px 9px',
+            borderRadius: 3,
+            background: 'rgba(16, 20, 27, 0.94)',
+            border: '1px solid #2e3542',
+            fontSize: 10.5,
+            color: '#e5e7eb',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
+          <span>
+            {fieldMode === 'THERMAL'
+              ? `${thermal?.minBoardC?.toFixed(1) ?? 25}°C`
+              : '0.0 mV'}
+          </span>
+          <div
+            style={{
+              width: 96,
+              height: 7,
+              borderRadius: 1,
+              background:
+                fieldMode === 'THERMAL'
+                  ? 'linear-gradient(90deg, #12183a 0%, #8a237e 38%, #ee5b2b 72%, #fcf49c 100%)'
+                  : 'linear-gradient(90deg, #0b335c 0%, #1ab7d5 45%, #f59e0b 78%, #ef4444 100%)',
+            }}
+          />
+          <span>
+            {fieldMode === 'THERMAL'
+              ? `${thermal?.maxBoardC?.toFixed(1) ?? 40}°C (Tj_max=${thermal?.maxJunctionC?.toFixed(1)}°C)`
+              : `${pdn?.maxDropMv?.toFixed(1) ?? 10} mV`}
+          </span>
         </div>
       </div>
+    </div>
+  );
 
-      {/* Right Physics Boundary Conditions & Hotspot / PDN Ranking */}
-      <div className="es-scroll-pane">
-        <div className="es-section-head">边界条件与嘉立创铜厚设置</div>
-        <div className="es-prop-group" style={{ marginBottom: 12 }}>
-          <div className="es-param-row">
-            <span>环境温度 Ta (°C)</span>
-            <input
-              type="number"
-              className="es-input"
-              style={{ width: 84, textAlign: 'right' }}
-              value={pcbEnv.ambientC}
-              onChange={(e) => onPcbEnvChange({ ...pcbEnv, ambientC: Number(e.target.value) })}
-            />
-          </div>
-          <div className="es-param-row">
-            <span>对流换热系数 h (W/m²K)</span>
-            <select
-              className="es-select"
-              style={{ width: 128, height: 24, padding: '0 6px', fontSize: 11 }}
-              value={pcbEnv.convectionH}
-              onChange={(e) => onPcbEnvChange({ ...pcbEnv, convectionH: Number(e.target.value) })}
-            >
-              <option value={7.5}>密闭外壳 (7.5)</option>
-              <option value={12.5}>自然对流 (12.5)</option>
-              <option value={28.0}>风扇微风 (28.0)</option>
-              <option value={55.0}>强风冷 (55.0)</option>
-            </select>
-          </div>
-          <div className="es-param-row">
-            <span>外层完成铜厚 (oz)</span>
-            <select
-              className="es-select"
-              style={{ width: 128, height: 24, padding: '0 6px', fontSize: 11 }}
-              value={pcbEnv.copperOz}
-              onChange={(e) => onPcbEnvChange({ ...pcbEnv, copperOz: Number(e.target.value) })}
-            >
-              <option value={1.0}>1 oz (35um 标准)</option>
-              <option value={2.0}>2 oz (70um 厚铜)</option>
-            </select>
-          </div>
-          <button
-            type="button"
-            className="es-btn es-btn-primary"
-            style={{ width: '100%', justifyContent: 'center', marginTop: 6 }}
-            disabled={simRunning}
-            onClick={onReSolvePcb}
-          >
-            <Play size={11} weight="fill" /> 重算热场与直流压降
-          </button>
-        </div>
+  const inspectorPane = (
+    <div>
+      <div className="es-section-head">边界条件与嘉立创铜厚</div>
+      <table className="es-prop-table">
+        <tbody>
+          <tr>
+            <td className="es-prop-key">环境温度 Ta (°C)</td>
+            <td className="es-prop-val">
+              <input
+                type="number"
+                className="es-prop-input"
+                value={pcbEnv.ambientC}
+                onChange={(e) => onPcbEnvChange({ ...pcbEnv, ambientC: Number(e.target.value) })}
+              />
+            </td>
+          </tr>
+          <tr>
+            <td className="es-prop-key">对流系数 h (W/m²K)</td>
+            <td className="es-prop-val">
+              <select
+                className="es-select"
+                style={{ width: '100%', height: 22, fontSize: 11, border: 'none' }}
+                value={pcbEnv.convectionH}
+                onChange={(e) => onPcbEnvChange({ ...pcbEnv, convectionH: Number(e.target.value) })}
+              >
+                <option value={7.5}>密闭外壳 (7.5)</option>
+                <option value={12.5}>自然对流 (12.5)</option>
+                <option value={28.0}>风扇微风 (28.0)</option>
+                <option value={55.0}>强风冷 (55.0)</option>
+              </select>
+            </td>
+          </tr>
+          <tr>
+            <td className="es-prop-key">外层完成铜厚</td>
+            <td className="es-prop-val">
+              <select
+                className="es-select"
+                style={{ width: '100%', height: 22, fontSize: 11, border: 'none' }}
+                value={pcbEnv.copperOz}
+                onChange={(e) => onPcbEnvChange({ ...pcbEnv, copperOz: Number(e.target.value) })}
+              >
+                <option value={1.0}>1 oz (35um)</option>
+                <option value={2.0}>2 oz (70um)</option>
+              </select>
+            </td>
+          </tr>
+        </tbody>
+      </table>
 
-        <div className="es-section-head">器件稳态结温排行 (耦合 SPICE 功耗)</div>
-        <table className="es-table" style={{ marginBottom: 14 }}>
-          <thead>
-            <tr>
-              <th>位号</th>
-              <th className="num">功耗</th>
-              <th className="num">板温</th>
-              <th className="num">结温 Tj</th>
-              <th>状态</th>
+      <button
+        type="button"
+        className="es-tbtn es-tbtn-primary"
+        style={{ width: '100%', justifyContent: 'center', marginBottom: 14 }}
+        disabled={simRunning}
+        onClick={onReSolvePcb}
+      >
+        <Play size={11} weight="fill" /> 重算热场与直流压降
+      </button>
+
+      <div className="es-section-head">器件稳态结温排行</div>
+      <table className="es-table" style={{ marginBottom: 14 }}>
+        <thead>
+          <tr>
+            <th>位号</th>
+            <th className="num">功耗</th>
+            <th className="num">结温 Tj</th>
+            <th>状态</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(thermal?.hotspots || []).slice(0, 8).map((h, idx) => (
+            <tr key={`${h.des}-${idx}`}>
+              <td className="mono" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
+                {h.des}
+              </td>
+              <td className="mono num">{(h.powerW * 1000).toFixed(0)}mW</td>
+              <td className="mono num" style={{ fontWeight: 700, color: h.status === 'CRITICAL' ? 'var(--crit)' : 'var(--text-primary)' }}>
+                {h.tJunctionC.toFixed(1)}°C
+              </td>
+              <td>
+                <span className={`es-badge ${h.status}`}>{h.status}</span>
+              </td>
             </tr>
-          </thead>
-          <tbody>
-            {(thermal?.hotspots || []).slice(0, 8).map((h, idx) => (
-              <tr key={`${h.des}-${idx}`}>
-                <td className="mono" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
-                  {h.des}
-                </td>
-                <td className="mono num">{(h.powerW * 1000).toFixed(0)}mW</td>
-                <td className="mono num">{h.tBoardC.toFixed(1)}°C</td>
-                <td className="mono num" style={{ fontWeight: 700, color: h.status === 'CRITICAL' ? 'var(--crit)' : 'var(--text-primary)' }}>
-                  {h.tJunctionC.toFixed(1)}°C
-                </td>
-                <td>
-                  <span className={`es-badge ${h.status}`}>{h.status}</span>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+          ))}
+        </tbody>
+      </table>
 
-        <div className="es-section-head">关键走线直流压降与 IPC-2152 温升</div>
-        <table className="es-table">
-          <thead>
-            <tr>
-              <th>网络</th>
-              <th className="num">线宽</th>
-              <th className="num">压降</th>
-              <th className="num">电流密度</th>
+      <div className="es-section-head">关键走线直流压降与温升</div>
+      <table className="es-table">
+        <thead>
+          <tr>
+            <th>网络</th>
+            <th className="num">线宽</th>
+            <th className="num">压降</th>
+            <th className="num">电流密度</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(pdn?.tracks || []).slice(0, 8).map((tr, i) => (
+            <tr key={`${tr.net}-${i}`}>
+              <td className="mono" style={{ color: 'var(--warn)', fontWeight: 600 }}>{tr.net}</td>
+              <td className="mono num">{tr.widthMm}mm</td>
+              <td className="mono num">{tr.irDropMv}mV</td>
+              <td className="mono num">{tr.currentDensityAMm2}</td>
             </tr>
-          </thead>
-          <tbody>
-            {(pdn?.tracks || []).slice(0, 8).map((tr, i) => (
-              <tr key={`${tr.net}-${i}`}>
-                <td className="mono" style={{ color: 'var(--warn)', fontWeight: 600 }}>{tr.net}</td>
-                <td className="mono num">{tr.widthMm}mm</td>
-                <td className="mono num">{tr.irDropMv}mV</td>
-                <td className="mono num">{tr.currentDensityAMm2} A/mm²</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+
+  if (renderMode === 'canvas') return canvasPane;
+  if (renderMode === 'inspector') return inspectorPane;
+  return (
+    <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 320px', minHeight: 0, overflow: 'hidden' }}>
+      {canvasPane}
+      <div className="es-insp-scroll" style={{ borderLeft: '1px solid var(--border)' }}>
+        {inspectorPane}
       </div>
     </div>
   );

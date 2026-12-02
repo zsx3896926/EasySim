@@ -10,8 +10,8 @@ import {
 } from '@phosphor-icons/react';
 import { useElementSize } from '../hooks/useElementSize.js';
 
-const SCOPE_COLORS = ['#fbbf24', '#38bdf8', '#34d399', '#fb7185'];
-const SWEEP_COLORS = ['#fbbf24', '#38bdf8', '#34d399', '#c084fc', '#fb7185', '#e2e8f0'];
+const SCOPE_COLORS = ['var(--ch1)', 'var(--ch2)', 'var(--ch3)', 'var(--ch4)'];
+const SWEEP_COLORS = ['var(--ch1)', 'var(--ch2)', 'var(--ch3)', '#7c3aed', 'var(--ch4)', 'var(--text-secondary)'];
 
 function fmtTime(sec) {
   const a = Math.abs(sec);
@@ -46,7 +46,7 @@ export default function OscilloscopePanel({
   const [hoverFrac, setHoverFrac] = useState(null);
   const plotRef = useRef(null);
   const svgRef = useRef(null);
-  const { width: W, height: H } = useElementSize(plotRef, { width: 820, height: 240 });
+  const { width: W, height: H } = useElementSize(plotRef, { width: 820, height: 220 });
 
   const [stepTarget, setStepTarget] = useState('RLOAD');
   const [stepStart, setStepStart] = useState('1.5');
@@ -71,7 +71,7 @@ export default function OscilloscopePanel({
     return matched.length > 0 ? matched.slice(0, 3) : avail.slice(0, 2);
   }, [ac, activeProbes]);
 
-  const PAD = { l: 54, r: 18, t: 16, b: 26 };
+  const PAD = { l: 54, r: 18, t: 16, b: 25 };
   const pw = Math.max(80, W - PAD.l - PAD.r);
   const ph = Math.max(60, H - PAD.t - PAD.b);
 
@@ -219,11 +219,11 @@ export default function OscilloscopePanel({
     <div className="es-panel">
       <div className="es-panel-header">
         <div className="es-panel-title">
-          <WaveSine size={14} color="var(--ch1)" weight="bold" style={{ flexShrink: 0 }} />
-          <span>数字示波器与频域分析仪</span>
-          <div className="es-toolbar-inline" style={{ marginLeft: 6 }}>
+          <WaveSine size={13} color="var(--accent)" weight="bold" style={{ flexShrink: 0 }} />
+          <span>波形分析</span>
+          <div className="es-toolbar-inline" style={{ marginLeft: 4 }}>
             <button type="button" className={`es-chip ${mode === 'TRAN' ? 'active' : ''}`} onClick={() => setMode('TRAN')}>
-              <ChartLine size={11} /> 瞬态时域 (.TRAN)
+              <ChartLine size={11} /> 瞬态 (.TRAN)
             </button>
             <button type="button" className={`es-chip ${mode === 'AC' ? 'active' : ''}`} onClick={() => setMode('AC')}>
               <WaveSine size={11} /> 波特图 (.AC)
@@ -232,10 +232,10 @@ export default function OscilloscopePanel({
               <ChartBar size={11} /> FFT 频谱
             </button>
             <button type="button" className={`es-chip ${mode === 'STEP' ? 'active' : ''}`} onClick={() => setMode('STEP')}>
-              <SlidersHorizontal size={11} /> 参数扫描 (.STEP)
+              <SlidersHorizontal size={11} /> 参数扫描
             </button>
             <button type="button" className={`es-chip ${mode === 'MC' ? 'active' : ''}`} onClick={() => setMode('MC')}>
-              <ChartBar size={11} /> 蒙特卡洛 (.MC)
+              <ChartBar size={11} /> 蒙特卡洛
             </button>
           </div>
         </div>
@@ -252,7 +252,7 @@ export default function OscilloscopePanel({
         </div>
       </div>
 
-      {/* Mode-Specific Control & Readout Bar */}
+      {/* Mode Readout Bar */}
       {mode === 'TRAN' && tranRender && (
         <div
           style={{
@@ -275,16 +275,7 @@ export default function OscilloscopePanel({
               const uSub = isCur ? 'mA' : 'mV';
               const dotCol = SCOPE_COLORS[i % SCOPE_COLORS.length];
               return (
-                <span
-                  key={sig}
-                  className="mono"
-                  style={{
-                    color: 'var(--text-primary)',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 5,
-                  }}
-                >
+                <span key={sig} className="mono" style={{ color: 'var(--text-primary)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                   <span style={{ width: 7, height: 7, borderRadius: '50%', background: dotCol, display: 'inline-block' }} />
                   <strong>CH{i + 1} {sig}</strong>
                   <span>Avg={m.avgSteady?.toFixed(3)}{uMain}</span>
@@ -378,8 +369,7 @@ export default function OscilloscopePanel({
           </select>
           <button
             type="button"
-            className="es-btn es-btn-primary"
-            style={{ height: 24, padding: '0 9px', fontSize: 11 }}
+            className="es-tbtn es-tbtn-primary"
             disabled={simRunning}
             onClick={() =>
               onRunSweep({
@@ -417,8 +407,7 @@ export default function OscilloscopePanel({
             </select>
             <button
               type="button"
-              className="es-btn es-btn-primary"
-              style={{ height: 24, padding: '0 9px', fontSize: 11 }}
+              className="es-tbtn es-tbtn-primary"
               disabled={simRunning}
               onClick={() => onRunMonteCarlo(mcCount)}
             >
@@ -433,7 +422,7 @@ export default function OscilloscopePanel({
         </div>
       )}
 
-      {/* 1:1 Native Screen Pixel Optical Oscilloscope Screen */}
+      {/* Cohesive 1:1 Pixel Plot Viewport */}
       <div
         ref={plotRef}
         style={{ flex: 1, minHeight: 0, background: 'var(--scope-bg)', position: 'relative', overflow: 'hidden' }}
@@ -452,7 +441,6 @@ export default function OscilloscopePanel({
             viewBox={`0 0 ${W} ${H}`}
             style={{ display: 'block', width: '100%', height: '100%' }}
           >
-            {/* 10x4 Instrument Graticule */}
             {[0, 0.25, 0.5, 0.75, 1].map((f, idx) => {
               const y = PAD.t + f * ph;
               const val = tranRender.yMax - f * (tranRender.yMax - tranRender.yMin);
@@ -478,40 +466,37 @@ export default function OscilloscopePanel({
               );
             })}
 
-            {/* Ghost Baseline & Live Phosphor Waveforms */}
             {tranRender.paths.map((p) => (
               <g key={p.sig}>
                 {p.ghostD && (
                   <path d={p.ghostD} fill="none" stroke={p.color} strokeWidth="1.3" strokeDasharray="4 4" opacity="0.40" />
                 )}
-                <path d={p.d} fill="none" stroke={p.color} strokeWidth="1.9" />
+                <path d={p.d} fill="none" stroke={p.color} strokeWidth="1.85" />
               </g>
             ))}
 
-            {/* Draggable Cursor A & B (1:1 Native Aspect Ratio) */}
             <g style={{ cursor: 'ew-resize' }} onMouseDown={() => setDraggingCursor('A')}>
-              <line x1={tranRender.cursorAx} y1={PAD.t} x2={tranRender.cursorAx} y2={H - PAD.b} stroke="#38bdf8" strokeWidth="1.1" strokeDasharray="4 3" />
-              <rect x={tranRender.cursorAx - 8} y={PAD.t} width="16" height="14" rx="2" fill="#0369a1" />
+              <line x1={tranRender.cursorAx} y1={PAD.t} x2={tranRender.cursorAx} y2={H - PAD.b} stroke="var(--scope-cursor-a)" strokeWidth="1.1" strokeDasharray="4 3" />
+              <rect x={tranRender.cursorAx - 8} y={PAD.t} width="16" height="14" rx="2" fill="var(--scope-cursor-a)" />
               <text x={tranRender.cursorAx} y={PAD.t + 10.5} textAnchor="middle" fill="#fff" fontSize="9.5" fontFamily="Consolas" fontWeight="bold">
                 A
               </text>
             </g>
             <g style={{ cursor: 'ew-resize' }} onMouseDown={() => setDraggingCursor('B')}>
-              <line x1={tranRender.cursorBx} y1={PAD.t} x2={tranRender.cursorBx} y2={H - PAD.b} stroke="#f59e0b" strokeWidth="1.1" strokeDasharray="4 3" />
-              <rect x={tranRender.cursorBx - 8} y={PAD.t} width="16" height="14" rx="2" fill="#b45309" />
+              <line x1={tranRender.cursorBx} y1={PAD.t} x2={tranRender.cursorBx} y2={H - PAD.b} stroke="var(--scope-cursor-b)" strokeWidth="1.1" strokeDasharray="4 3" />
+              <rect x={tranRender.cursorBx - 8} y={PAD.t} width="16" height="14" rx="2" fill="var(--scope-cursor-b)" />
               <text x={tranRender.cursorBx} y={PAD.t + 10.5} textAnchor="middle" fill="#fff" fontSize="9.5" fontFamily="Consolas" fontWeight="bold">
                 B
               </text>
             </g>
 
-            {/* Hover Crosshair */}
             {hoverFrac !== null && (
               <line
                 x1={PAD.l + hoverFrac * pw}
                 y1={PAD.t}
                 x2={PAD.l + hoverFrac * pw}
                 y2={H - PAD.b}
-                stroke="rgba(156, 163, 175, 0.45)"
+                stroke="var(--scope-crosshair)"
                 strokeWidth="1"
               />
             )}
@@ -540,9 +525,9 @@ export default function OscilloscopePanel({
               const idx = Math.min(tran.timeS.length - 1, Math.max(0, Math.round(hoverFrac * (tran.timeS.length - 1))));
               return (
                 <>
-                  <span style={{ color: '#9ca3af' }}>t={fmtTime(tran.timeS[idx])}</span>
+                  <span style={{ color: 'var(--text-muted)' }}>t={fmtTime(tran.timeS[idx])}</span>
                   {probesToPlot.map((sig, i) => (
-                    <span key={sig} style={{ color: SCOPE_COLORS[i % SCOPE_COLORS.length] }}>
+                    <span key={sig} style={{ color: SCOPE_COLORS[i % SCOPE_COLORS.length], fontWeight: 600 }}>
                       {sig}={(tran.traces[sig]?.[idx] ?? 0).toFixed(3)}
                     </span>
                   ))}
@@ -603,7 +588,7 @@ export default function OscilloscopePanel({
                 y1={PAD.t}
                 x2={PAD.l + hoverFrac * pw}
                 y2={H - PAD.b}
-                stroke="rgba(156, 163, 175, 0.45)"
+                stroke="var(--scope-crosshair)"
                 strokeWidth="1"
               />
             )}
@@ -632,9 +617,9 @@ export default function OscilloscopePanel({
               const idx = Math.min(ac.freqHz.length - 1, Math.max(0, Math.round(hoverFrac * (ac.freqHz.length - 1))));
               return (
                 <>
-                  <span style={{ color: '#9ca3af' }}>f={fmtFreq(ac.freqHz[idx])}</span>
+                  <span style={{ color: 'var(--text-muted)' }}>f={fmtFreq(ac.freqHz[idx])}</span>
                   {acProbes.map((sig, i) => (
-                    <span key={sig} style={{ color: SCOPE_COLORS[i % SCOPE_COLORS.length] }}>
+                    <span key={sig} style={{ color: SCOPE_COLORS[i % SCOPE_COLORS.length], fontWeight: 600 }}>
                       {sig}={(ac.magDb[sig]?.[idx] ?? 0).toFixed(1)}dB
                     </span>
                   ))}
@@ -746,13 +731,13 @@ function MonteCarloSvg({ mc, W, H, PAD, pw, ph }) {
       {[0, 0.25, 0.5, 0.75, 1].map((f, idx) => (
         <line key={`mc-g-${idx}`} x1={PAD.l} y1={PAD.t + f * ph} x2={PAD.l + leftW} y2={PAD.t + f * ph} stroke="var(--scope-grid)" />
       ))}
-      <polygon points={envPoly} fill="rgba(56, 189, 248, 0.16)" stroke="rgba(56, 189, 248, 0.4)" strokeWidth="1" />
-      <path d={meanPath} fill="none" stroke="#38bdf8" strokeWidth="1.9" />
-      <text x={PAD.l + 10} y={PAD.t + 14} fill="#38bdf8" fontSize="10.5" fontFamily="Consolas" fontWeight="bold">
+      <polygon points={envPoly} fill="rgba(2, 132, 199, 0.14)" stroke="var(--ch2)" strokeWidth="0.9" />
+      <path d={meanPath} fill="none" stroke="var(--ch2)" strokeWidth="1.9" />
+      <text x={PAD.l + 10} y={PAD.t + 14} fill="var(--ch2)" fontSize="10.5" fontFamily="Consolas" fontWeight="bold">
         {mc.signal} ({mc.runs} Runs 包络带 + 均值)
       </text>
 
-      <text x={histX0} y={PAD.t + 14} fill="#fbbf24" fontSize="10.5" fontFamily="Consolas" fontWeight="bold">
+      <text x={histX0} y={PAD.t + 14} fill="var(--ch1)" fontSize="10.5" fontFamily="Consolas" fontWeight="bold">
         良率分布直方图 ({mc.kpiName})
       </text>
       {bins.map((b, idx) => {
@@ -762,7 +747,7 @@ function MonteCarloSvg({ mc, W, H, PAD, pw, ph }) {
         const by = PAD.t + ph - bh;
         return (
           <g key={idx}>
-            <rect x={bx} y={by} width={Math.max(4, bw)} height={bh} rx="1" fill="rgba(251, 191, 36, 0.65)" stroke="#fbbf24" strokeWidth="0.8" />
+            <rect x={bx} y={by} width={Math.max(4, bw)} height={bh} rx="1" fill="rgba(217, 119, 6, 0.45)" stroke="var(--ch1)" strokeWidth="0.8" />
           </g>
         );
       })}
