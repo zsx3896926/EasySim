@@ -109,6 +109,78 @@ JLC_STACKUPS: dict[str, dict[str, Any]] = {
             {"role": "BOT_CU", "name": "L6 Bottom Signal (1oz)", "thicknessMm": 0.035},
         ],
     },
+    "JLC08161H-3313": {
+        "id": "JLC08161H-3313",
+        "name": "嘉立创八层板 JLC08161H-3313 (盘中孔高速控制阻抗)",
+        "layers": 8,
+        "totalThicknessMm": 1.60,
+        "prepregCode": "3313*1 (0.095mm)",
+        "er": 4.10,
+        "lossTangent": 0.014,
+        "hDielectricMm": 0.095,
+        "copperThicknessMm": 0.035,
+        "minTraceMm": 0.089,
+        "minSpaceMm": 0.089,
+        "minViaDrillMm": 0.15,
+        "minViaDiamMm": 0.35,
+        "stack": [
+            {"role": "TOP_CU", "name": "L1 Top Signal (1oz)", "thicknessMm": 0.035},
+            {"role": "PREPREG", "name": "PP 3313 (εr=4.1)", "thicknessMm": 0.095},
+            {"role": "INNER_CU", "name": "L2 GND Plane (0.5oz)", "thicknessMm": 0.0175},
+            {"role": "CORE", "name": "Core L2-L3", "thicknessMm": 0.360},
+            {"role": "INNER_CU", "name": "L3 Signal (0.5oz)", "thicknessMm": 0.0175},
+            {"role": "PREPREG", "name": "PP 2116*2", "thicknessMm": 0.210},
+            {"role": "INNER_CU", "name": "L4 PWR Plane (0.5oz)", "thicknessMm": 0.0175},
+            {"role": "CORE", "name": "Core L4-L5", "thicknessMm": 0.360},
+            {"role": "INNER_CU", "name": "L5 GND Plane (0.5oz)", "thicknessMm": 0.0175},
+            {"role": "PREPREG", "name": "PP 2116", "thicknessMm": 0.115},
+            {"role": "INNER_CU", "name": "L6 Signal (0.5oz)", "thicknessMm": 0.0175},
+            {"role": "CORE", "name": "Core L6-L7", "thicknessMm": 0.210},
+            {"role": "INNER_CU", "name": "L7 GND Plane (0.5oz)", "thicknessMm": 0.0175},
+            {"role": "PREPREG", "name": "PP 3313 (εr=4.1)", "thicknessMm": 0.095},
+            {"role": "BOT_CU", "name": "L8 Bottom Signal (1oz)", "thicknessMm": 0.035},
+        ],
+    },
+    "JLC12161H-3313": {
+        "id": "JLC12161H-3313",
+        "name": "嘉立创十二层板 JLC12161H-3313 (BGA 高密度 PCIe/MIPI 叠层)",
+        "layers": 12,
+        "totalThicknessMm": 1.60,
+        "prepregCode": "3313*1 (0.085mm)",
+        "er": 4.05,
+        "lossTangent": 0.013,
+        "hDielectricMm": 0.085,
+        "copperThicknessMm": 0.035,
+        "minTraceMm": 0.075,
+        "minSpaceMm": 0.075,
+        "minViaDrillMm": 0.15,
+        "minViaDiamMm": 0.30,
+        "stack": [
+            {"role": "TOP_CU", "name": "L1 Top High-Speed (1oz)", "thicknessMm": 0.035},
+            {"role": "PREPREG", "name": "PP 3313 (εr=4.05)", "thicknessMm": 0.085},
+            {"role": "INNER_CU", "name": "L2 GND1 Solid Plane", "thicknessMm": 0.0175},
+            {"role": "CORE", "name": "Core L2-L3", "thicknessMm": 0.120},
+            {"role": "INNER_CU", "name": "L3 High-Speed Sig1", "thicknessMm": 0.0175},
+            {"role": "PREPREG", "name": "PP 1080*2", "thicknessMm": 0.145},
+            {"role": "INNER_CU", "name": "L4 High-Speed Sig2", "thicknessMm": 0.0175},
+            {"role": "CORE", "name": "Core L4-L5", "thicknessMm": 0.130},
+            {"role": "INNER_CU", "name": "L5 GND2 Plane", "thicknessMm": 0.0175},
+            {"role": "PREPREG", "name": "PP 2116", "thicknessMm": 0.120},
+            {"role": "INNER_CU", "name": "L6 PWR1 Core Plane", "thicknessMm": 0.035},
+            {"role": "CORE", "name": "Center Core", "thicknessMm": 0.195},
+            {"role": "INNER_CU", "name": "L7 PWR2 Plane", "thicknessMm": 0.035},
+            {"role": "PREPREG", "name": "PP 2116", "thicknessMm": 0.120},
+            {"role": "INNER_CU", "name": "L8 GND3 Plane", "thicknessMm": 0.0175},
+            {"role": "CORE", "name": "Core L8-L9", "thicknessMm": 0.130},
+            {"role": "INNER_CU", "name": "L9 High-Speed Sig3", "thicknessMm": 0.0175},
+            {"role": "PREPREG", "name": "PP 1080*2", "thicknessMm": 0.145},
+            {"role": "INNER_CU", "name": "L10 High-Speed Sig4", "thicknessMm": 0.0175},
+            {"role": "CORE", "name": "Core L10-L11", "thicknessMm": 0.120},
+            {"role": "INNER_CU", "name": "L11 GND4 Solid Plane", "thicknessMm": 0.0175},
+            {"role": "PREPREG", "name": "PP 3313 (εr=4.05)", "thicknessMm": 0.085},
+            {"role": "BOT_CU", "name": "L12 Bottom High-Speed (1oz)", "thicknessMm": 0.035},
+        ],
+    },
 }
 
 
@@ -136,6 +208,8 @@ def solve_jlc_signal_integrity(
     data_rate_mbps: float = 480.0,
     c_parasitic_pf: float = 0.85,
     target_z_ohm: float = 90.0,
+    via_transitions: int = 0,
+    stub_mm: float = 0.0,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     st = JLC_STACKUPS.get(stackup_id, JLC_STACKUPS["JLC04161H-7628"])
@@ -264,6 +338,30 @@ def solve_jlc_signal_integrity(
     eye_width_ps = max(0.15 * ui_ps, ui_ps * (1.0 - jitter_Ratio))
     mismatch_pct = abs(z_actual - z_ref) / z_ref * 100.0
 
+    # 3. Frequency-Domain S-Parameters (0.1 -> 10.0 GHz): S21 insertion loss + S11 return loss + via stub resonance
+    f_ghz_axis = [round(float(x), 3) for x in np.linspace(0.1, 10.0, 32)]
+    s21_db: list[float] = []
+    s11_db: list[float] = []
+    stub_res_ghz = (c0_m_s / (4.0 * stub_mm * 1e-3 * math.sqrt(er_eff))) / 1e9 if stub_mm > 0.05 else 0.0
+    len_cm = trace_len_mm / 10.0
+    for fg in f_ghz_axis:
+        ad = 0.91 * fg * math.sqrt(er_eff) * tan_d
+        ac = (0.072 * math.sqrt(fg)) / (max(0.06, trace_w_mm) * z0_se / 50.0)
+        il_db = (ad + ac) * len_cm
+        # Shunt capacitive reactance + transmission line mismatch reflection
+        xc = 1.0 / max(1e-6, math.tau * fg * 1e9 * max(1e-15, c_f))
+        refl_mag = min(0.95, math.hypot(abs(gamma), z_ref / max(5.0, 2.0 * xc + z_ref) * 0.35))
+        if via_transitions > 0:
+            il_db += via_transitions * (0.12 + 0.08 * fg)
+        if stub_res_ghz > 0.1:
+            # Quarter-wave via stub notch around f_stub
+            detune = abs(fg - stub_res_ghz) / max(0.25, stub_res_ghz * 0.16)
+            notch_db = 9.5 * math.exp(-(detune**2))
+            il_db += notch_db
+            refl_mag = min(0.96, refl_mag + 0.35 * math.exp(-(detune**2)))
+        s21_db.append(round(-min(42.0, il_db), 2))
+        s11_db.append(round(20.0 * math.log10(max(1e-3, refl_mag)), 2))
+
     return {
         "stackup": st,
         "availableStackups": [
@@ -276,6 +374,14 @@ def solve_jlc_signal_integrity(
         "traceLenMm": round(trace_len_mm, 2),
         "dataRateMbps": round(data_rate_mbps, 1),
         "cParasiticPf": round(c_parasitic_pf, 3),
+        "viaTransitions": int(via_transitions),
+        "stubMm": round(float(stub_mm), 2),
+        "sParams": {
+            "freqGhz": f_ghz_axis,
+            "s21Db": s21_db,
+            "s11Db": s11_db,
+            "stubResonanceGhz": round(stub_res_ghz, 2),
+        },
         "results": {
             "z0SingleOhm": round(z0_se, 2),
             "zDiffOhm": round(z_diff, 2),

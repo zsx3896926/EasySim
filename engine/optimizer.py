@@ -10,6 +10,7 @@ import re
 from typing import Any
 
 from engine.jlc_si import run_jlc_dfm_audit, solve_jlc_signal_integrity
+from engine.lcsc_models import detect_swap_cost_from_netlist
 from engine.pcb_physics import solve_pcb_thermal_and_pdn
 from engine.schematic_synth import netlist_matches_sheets, synthesize_schematic_from_spice
 from engine.spice_solver import parse_eng, parse_spice_netlist, run_spice_bundle
@@ -257,3 +258,182 @@ def compute_instant_optimizations(
             cards.append({"action": cand_action, "verification": v_res})
 
     return cards[:3]
+
+
+def _pareto_dominates(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Returns True if candidate `a` dominates `b` across (maxTjC, rippleMv, bomCostCny, -basicRatioPct)."""
+    ka = (a["maxTjC"], a["rippleMv"], a["bomCostCny"], -a["basicRatioPct"])
+    kb = (b["maxTjC"], b["rippleMv"], b["bomCostCny"], -b["basicRatioPct"])
+    return all(x <= y + 1e-6 for x, y in zip(ka, kb)) and any(x < y - 1e-4 for x, y in zip(ka, kb))
+
+
+def _set_spice_param_line(netlist_text: str, prefix: str, new_val: str) -> str:
+    out = []
+    replaced = False
+    for ln in netlist_text.splitlines():
+        s = ln.strip()
+        if not replaced and s.upper().startswith(prefix.upper() + " ") and len(s.split()) >= 4:
+            toks = s.split()
+            toks[3] = new_val
+            out.append(" ".join(toks))
+            replaced = True
+        else:
+            out.append(ln)
+    return "\n".join(out)
+
+
+def run_pareto_optimization(
+    project: dict[str, Any],
+    base_netlist: str,
+    base_env: dict[str, Any],
+    base_si: dict[str, Any],
+    baseline_sim: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """
+    Autonomous multi-round design-space exploration agent:
+    Generates diverse regulator/BOM/copper/cap/width experiments, runs real coupled SPICE + PCB + SI
+    for every candidate, prices the BOM against LCSC C-numbers, and extracts the non-dominated Pareto frontier.
+    """
+    import time as _time
+
+    t0 = _time.perf_counter()
+    bom = project.get("bom") or []
+    up_net = base_netlist.upper()
+    candidates: list[dict[str, Any]] = []
+
+    si_now = (baseline_sim or {}).get("si", {}).get("results") or solve_jlc_signal_integrity(
+        stackup_id=str(base_si.get("stackupId", "JLC04161H-7628")),
+        mode=str(base_si.get("mode", "DIFF_MICROSTRIP")),
+        trace_w_mm=float(base_si.get("traceWidthMm", 0.22)),
+        trace_gap_mm=float(base_si.get("traceGapMm", 0.15)),
+        trace_len_mm=float(base_si.get("traceLenMm", 40.0)),
+        data_rate_mbps=float(base_si.get("dataRateMbps", 480.0)),
+        c_parasitic_pf=float(base_si.get("cParasiticPf", 0.85)),
+        target_z_ohm=float(base_si.get("targetZOhm", 90.0)),
+    ).get("results", {})
+    rec_w = float(si_now.get("recommendedWidthMm", base_si.get("traceWidthMm", 0.22)))
+    si_patch = {"traceWidthMm": rec_w} if float(si_now.get("mismatchPct", 0.0)) > 6.0 else {}
+
+    if "LDO" in up_net or "AMS1117" in up_net:
+        # Experiment space for thermal/power conversion upgrades
+        specs = [
+            ("TPS54302 (C209803) 400kHz + 47uF + 2oz", 400e3, 0.085, 0.045, "47u", "0.008", 2.0),
+            ("RY9121 (C5122557 基础库) 500kHz + 22uF + 1oz", 500e3, 0.14, 0.08, "22u", "0.015", 1.0),
+            ("MP2359 (C354534) 1.4MHz + 100uF 低纹波", 1.4e6, 0.24, 0.14, "100u", "0.005", 1.0),
+            ("RY9121 (C5122557) + 47uF + 2oz 均衡降本", 500e3, 0.14, 0.08, "47u", "0.008", 2.0),
+            ("TPS54302 (C209803) + 100uF 极致低温", 400e3, 0.085, 0.045, "100u", "0.005", 2.0),
+        ]
+        for label, freq, rhs, rls, cout, esr, oz in specs:
+            net_c = f"""* EasySim Pareto Experiment - {label}
+V_IN VIN 0 DC 12.0 AC 1 PULSE(0 12.0 5u 35u 35u 10m 20m) RSER=0.05
+D1 VIN VIN_PROT SS34
+C1 VIN_PROT 0 10u ESR=0.02 TOL=0.10
+X_U1 VIN_PROT SW 0 FB VIN_PROT BUCK_CTRL VREF=0.80 FREQ={freq:g} DUTY=0.285 TSS=120u RON_HS={rhs} RON_LS={rls}
+L1 SW VDD_3V3 4.7u DCR=0.032 TOL=0.15
+R_FB1 VDD_3V3 FB 31.25k TOL=0.01
+R_FB2 FB 0 10k TOL=0.01
+C2 VDD_3V3 0 {cout} ESR={esr} TOL=0.10
+R_U2 VDD_3V3 0 11.5 TOL=0.02
+.TRAN 2u 1.2m
+.AC DEC 24 100 2Meg
+"""
+            candidates.append(
+                {
+                    "title": label,
+                    "action": {
+                        "title": label,
+                        "summary": f"通过多轮实测验证：{label}",
+                        "spiceNetlist": net_c,
+                        "pcbEnv": {"copperOz": oz},
+                        **({"siConfig": si_patch} if si_patch else {}),
+                    },
+                }
+            )
+    else:
+        # Experiment space for passive C/L tuning + copper oz + stackup trace width
+        c_opts = [("22u", 1.0), ("47u", 1.0), ("100u", 1.0), ("47u", 2.0), ("100u", 2.0)]
+        for cval, oz in c_opts:
+            net_c = _set_spice_param_line(base_netlist, "C2", cval)
+            if net_c == base_netlist:
+                net_c = _set_spice_param_line(base_netlist, "C1", cval)
+            lbl = f"输出电容 C={cval} + {oz:g}oz 铜厚" + (f" + {rec_w}mm阻抗线" if si_patch else "")
+            candidates.append(
+                {
+                    "title": lbl,
+                    "action": {
+                        "title": lbl,
+                        "summary": f"参数实验方案：{lbl}",
+                        "spiceNetlist": net_c,
+                        "pcbEnv": {"copperOz": oz},
+                        **({"siConfig": si_patch} if si_patch else {}),
+                    },
+                }
+            )
+
+    evaluated: list[dict[str, Any]] = []
+    for cand in candidates:
+        act = cand["action"]
+        ver = verify_ai_action(project, act, base_netlist, base_env, base_si, baseline_sim)
+        if not ver.get("valid"):
+            continue
+        prev = run_coupled_preview(project, act.get("spiceNetlist") or base_netlist, {**base_env, **(act.get("pcbEnv") or {})}, {**base_si, **(act.get("siConfig") or {})})
+        op = prev["spice"].get("op", {})
+        tran_metrics = prev["spice"].get("tran", {}).get("metrics", {})
+        rail_n, rail_v = _extract_primary_rail(op.get("nodes", {}))
+        m_rail = tran_metrics.get(f"V({rail_n})", {})
+        ripple_mv = round(float(m_rail.get("vppRipple", 0.0)) * 1000.0, 2)
+        max_tj = float(prev["pcbPhysics"]["thermal"]["maxJunctionC"])
+        max_drop = float(prev["pcbPhysics"]["pdn"]["maxDropMv"])
+        z_act = float(prev["si"]["results"]["zActualOhm"])
+        cand_net = act.get("spiceNetlist") or base_netlist
+        cand_env = {**base_env, **(act.get("pcbEnv") or {})}
+        bom_info = detect_swap_cost_from_netlist(cand_net, bom)
+        cu_oz = float(cand_env.get("copperOz", 1.0))
+        extra_bom = (0.35 if cu_oz >= 1.8 else 0.0) + (0.22 if "100U" in cand_net.upper() else (0.10 if "47U" in cand_net.upper() else 0.0))
+        bom_info["totalCostCny"] = round(bom_info["totalCostCny"] + extra_bom, 2)
+
+        evaluated.append(
+            {
+                "title": cand["title"],
+                "railName": rail_n,
+                "railVoltageV": round(rail_v, 3),
+                "maxTjC": round(max_tj, 1),
+                "rippleMv": ripple_mv,
+                "maxDropMv": round(max_drop, 1),
+                "zActualOhm": round(z_act, 1),
+                "bomCostCny": bom_info["totalCostCny"],
+                "basicRatioPct": bom_info["basicRatioPct"],
+                "action": act,
+                "verification": ver,
+            }
+        )
+
+    # Extract non-dominated Pareto frontier
+    frontier = [
+        c for idx, c in enumerate(evaluated)
+        if not any(_pareto_dominates(other, c) for j, other in enumerate(evaluated) if j != idx)
+    ]
+    if not frontier:
+        frontier = evaluated[:4]
+
+    # Tag roles (lowest temp, balanced, lowest cost)
+    if frontier:
+        low_tj = min(frontier, key=lambda x: x["maxTjC"])
+        low_cost = min(frontier, key=lambda x: x["bomCostCny"])
+        low_rip = min(frontier, key=lambda x: x["rippleMv"])
+        for c in frontier:
+            if c is low_cost:
+                c["strategyTag"] = "极限降本/基础库"
+            elif c is low_tj and c["rippleMv"] <= low_rip["rippleMv"] + 1.0:
+                c["strategyTag"] = "极致低温可靠"
+            elif c is low_rip:
+                c["strategyTag"] = "低纹波优选"
+            else:
+                c["strategyTag"] = "均衡主力推荐"
+
+    return {
+        "evaluatedCount": len(candidates),
+        "validCount": len(evaluated),
+        "frontier": frontier[:5],
+        "elapsedMs": round((_time.perf_counter() - t0) * 1000.0, 2),
+    }

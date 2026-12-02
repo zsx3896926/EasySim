@@ -527,6 +527,7 @@ def _build_pcb_from_recs(
     pad_nets: dict[tuple[str, str], str] = {}
     tracks: list[dict[str, Any]] = []
     vias: list[list[float]] = []
+    pours: list[dict[str, Any]] = []
 
     for h, b in pcb_recs:
         tp = h.get("type")
@@ -553,6 +554,38 @@ def _build_pcb_from_recs(
                         "pts": [to_mm_x(b["startX"]), to_mm_y(b["startY"]), to_mm_x(b["endX"]), to_mm_y(b["endY"])],
                     }
                 )
+        elif tp in ("POUR", "COPPER_AREA", "FILL", "POLY"):
+            lid = int(b.get("layerId") or 0)
+            if lid in ({1, 2} | set(range(15, 47))):
+                p_arr = b.get("path") or b.get("polygon") or []
+                pxs_m, pys_m = [], []
+                if p_arr and p_arr[0] == "R" and len(p_arr) >= 5:
+                    rx, ry_top, rw, rh = float(p_arr[1]), float(p_arr[2]), float(p_arr[3]), float(p_arr[4])
+                    pxs_m = [rx, rx + rw]
+                    pys_m = [ry_top - rh, ry_top]
+                else:
+                    j = 0
+                    while j < len(p_arr) - 1:
+                        if isinstance(p_arr[j], (int, float)) and isinstance(p_arr[j + 1], (int, float)):
+                            pxs_m.append(float(p_arr[j]))
+                            pys_m.append(float(p_arr[j + 1]))
+                            j += 2
+                        else:
+                            j += 1
+                if pxs_m and pys_m:
+                    px0, px1 = to_mm_x(min(pxs_m)), to_mm_x(max(pxs_m))
+                    py0, py1 = to_mm_y(max(pys_m)), to_mm_y(min(pys_m))
+                    if (px1 - px0) >= 2.0 and (py1 - py0) >= 2.0:
+                        pours.append(
+                            {
+                                "lyr": lid,
+                                "net": str(b.get("net") or "GND"),
+                                "x0": round(min(px0, px1), 2),
+                                "y0": round(min(py0, py1), 2),
+                                "x1": round(max(px0, px1), 2),
+                                "y1": round(max(py0, py1), 2),
+                            }
+                        )
         elif tp == "VIA" and "centerX" in b and "centerY" in b:
             vias.append(
                 [
@@ -624,6 +657,7 @@ def _build_pcb_from_recs(
 
     track_stride = max(1, len(tracks) // 2400) if len(tracks) > 2400 else 1
     via_stride = max(1, len(vias) // 1600) if len(vias) > 1600 else 1
+    pours.sort(key=lambda pr: (pr["x1"] - pr["x0"]) * (pr["y1"] - pr["y0"]), reverse=True)
     return {
         "wMm": w_mm,
         "hMm": h_mm,
@@ -632,6 +666,7 @@ def _build_pcb_from_recs(
         "footprints": footprints,
         "tracks": tracks[::track_stride][:2400],
         "vias": vias[::via_stride][:1600],
+        "pours": pours[:120],
         "compPadNets": dict(comp_pad_nets),
     }
 
@@ -844,15 +879,15 @@ def ingest_jlceda_path(target_path: Path) -> dict[str, Any]:
             tmp_dir = Path(tmp)
             with zipfile.ZipFile(p, "r") as zf:
                 zf.extractall(tmp_dir)
-            proj = _ingest_extracted_dir(tmp_dir, default_name=p.stem)
+            proj = _ingest_extracted_dir(tmp_dir, default_name=p.stem, source_path=str(p))
             proj["sourceFile"] = p.name
             return proj
 
     if p.is_file() and p.suffix.lower() == ".eprj3":
-        return _ingest_extracted_dir(p.parent, default_name=p.stem)
+        return _ingest_extracted_dir(p.parent, default_name=p.stem, source_path=str(p))
 
     if p.is_dir():
-        return _ingest_extracted_dir(p, default_name=p.name)
+        return _ingest_extracted_dir(p, default_name=p.name, source_path=str(p))
 
     if p.is_file() and p.suffix.lower() == ".esch2":
         sh = parse_esch2_file(p, 1)
@@ -913,7 +948,7 @@ def ingest_jlceda_path(target_path: Path) -> dict[str, Any]:
     raise ValueError(f"Unsupported file type: {p.suffix}")
 
 
-def _ingest_extracted_dir(root_dir: Path, default_name: str) -> dict[str, Any]:
+def _ingest_extracted_dir(root_dir: Path, default_name: str, source_path: str | None = None) -> dict[str, Any]:
     eprj_files = sorted(root_dir.rglob("*.eprj3"))
     proj2_files = sorted(root_dir.rglob("project2.json"))
     epru_files = sorted(root_dir.rglob("*.epru"))
@@ -963,13 +998,23 @@ def _ingest_extracted_dir(root_dir: Path, default_name: str) -> dict[str, Any]:
     else:
         spice_txt = synthesize_spice_from_project(sheets, pcb.get("compPadNets", {}), title=proj_name)
 
-    stack_id = "JLC06161H-3313" if pcb["layerCount"] >= 6 else ("JLC04161H-7628" if pcb["layerCount"] >= 4 else "JLC-2L-160")
+    if pcb["layerCount"] >= 10:
+        stack_id = "JLC12161H-3313"
+    elif pcb["layerCount"] >= 8:
+        stack_id = "JLC08161H-3313"
+    elif pcb["layerCount"] >= 6:
+        stack_id = "JLC06161H-3313"
+    elif pcb["layerCount"] >= 4:
+        stack_id = "JLC04161H-7628"
+    else:
+        stack_id = "JLC-2L-160"
     return {
         "id": f"jlc-{re.sub(r'[^a-zA-Z0-9_-]', '-', proj_name.lower())[:36]}",
         "name": proj_name,
         "subtitle": proj_desc[:90] or f"嘉立创原生工程 ({len(sheets)}页原理图, {pcb['layerCount']}层 PCB {pcb['wMm']}x{pcb['hMm']}mm)",
         "category": "嘉立创原生工程",
         "sourceType": "EPRO2_EPRJ3",
+        "sourcePath": source_path or str(root_dir),
         "sheets": sheets,
         "bom": list(bom_by_des.values()),
         "pcb": pcb,

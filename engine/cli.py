@@ -27,13 +27,16 @@ if str(REPO_ROOT) not in sys.path:
 import numpy as np
 import scipy
 
+from engine.epro2_writer import export_patched_epro2
 from engine.jlc_si import JLC_STACKUPS, run_jlc_dfm_audit, solve_jlc_signal_integrity
 from engine.jlceda_parser import ingest_jlceda_path
-from engine.optimizer import compute_instant_optimizations, verify_ai_action
+from engine.lcsc_models import estimate_bom_cost_cny
+from engine.optimizer import compute_instant_optimizations, run_pareto_optimization, verify_ai_action
 from engine.pcb_physics import solve_pcb_thermal_and_pdn
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
 from engine.schematic_synth import netlist_matches_sheets, synthesize_schematic_from_spice
 from engine.spice_solver import run_spice_bundle
+from engine.subcircuit_extractor import extract_subcircuit_from_selection
 
 
 def get_jlc_api_key_status() -> dict[str, Any]:
@@ -120,6 +123,8 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             data_rate_mbps=float(req.get("dataRateMbps", 480.0)),
             c_parasitic_pf=float(req.get("cParasiticPf", 0.85)),
             target_z_ohm=float(req.get("targetZOhm", 90.0)),
+            via_transitions=int(req.get("viaTransitions", 0)),
+            stub_mm=float(req.get("stubMm", 0.0)),
         )
 
     if action == "full_run":
@@ -154,6 +159,8 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             data_rate_mbps=float(si_cfg.get("dataRateMbps", 480.0)),
             c_parasitic_pf=float(si_cfg.get("cParasiticPf", 0.85)),
             target_z_ohm=float(si_cfg.get("targetZOhm", 90.0)),
+            via_transitions=int(si_cfg.get("viaTransitions", 0)),
+            stub_mm=float(si_cfg.get("stubMm", 0.0)),
         )
         dfm = run_jlc_dfm_audit(project, op_res, pcb_res)
         out_full = {
@@ -161,6 +168,7 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             "pcbPhysics": pcb_res,
             "si": si_res,
             "dfmChecks": dfm,
+            "bomCost": estimate_bom_cost_cny(project.get("bom") or []),
         }
         if not project.get("sheets") or not netlist_matches_sheets(netlist, project.get("sheets", [])):
             out_full["synthesizedSheet"] = synthesize_schematic_from_spice(netlist, project.get("name", "SPICE"))
@@ -177,6 +185,37 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
         base_si = req.get("siConfig") or project.get("siConfig") or {}
         cards = compute_instant_optimizations(project, netlist, base_env, base_si, req.get("currentSim"))
         return {"cards": cards}
+
+    if action == "pareto_optimize":
+        project = req.get("project") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        base_env = {
+            "ambientC": float(req.get("ambientC", 25.0)),
+            "convectionH": float(req.get("convectionH", 12.5)),
+            "copperOz": float(req.get("copperOz", 1.0)),
+        }
+        base_si = req.get("siConfig") or project.get("siConfig") or {}
+        return run_pareto_optimization(project, netlist, base_env, base_si, req.get("currentSim"))
+
+    if action == "extract_subcircuit":
+        project = req.get("project") or {}
+        sheet_idx = int(req.get("sheetIndex", 0))
+        selected_des = req.get("selectedDes") or []
+        ext = extract_subcircuit_from_selection(project, sheet_idx, selected_des)
+        spice_res = run_spice_bundle(ext["netlist"], analyses=["OP", "TRAN", "AC"])
+        return {**ext, "spice": spice_res}
+
+    if action == "export_epro2":
+        project = req.get("project") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        pcb_env = {
+            "ambientC": float(req.get("ambientC", 25.0)),
+            "convectionH": float(req.get("convectionH", 12.5)),
+            "copperOz": float(req.get("copperOz", 1.0)),
+        }
+        si_cfg = req.get("siConfig") or project.get("siConfig") or {}
+        out_p = Path(req["outputPath"]) if req.get("outputPath") else None
+        return export_patched_epro2(project, netlist, pcb_env, si_cfg, output_path=out_p)
 
     if action == "verify_action":
         project = req.get("project") or {}

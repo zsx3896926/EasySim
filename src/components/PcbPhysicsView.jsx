@@ -62,6 +62,8 @@ export default function PcbPhysicsView({
   renderMode = 'full', // 'canvas' | 'inspector' | 'full'
   fieldMode: fieldModeProp,
   onFieldModeChange,
+  selectedPartDes = null,
+  onSelectPartDes,
 }) {
   const [localFieldMode, setLocalFieldMode] = useState('THERMAL');
   const fieldMode = fieldModeProp || localFieldMode;
@@ -71,7 +73,7 @@ export default function PcbPhysicsView({
   const [hoverProbe, setHoverProbe] = useState(null);
   const canvasRef = useRef(null);
 
-  const pcb = project?.pcb || { wMm: 50, hMm: 35, footprints: [], tracks: [], vias: [] };
+  const pcb = project?.pcb || { wMm: 50, hMm: 35, footprints: [], tracks: [], vias: [], pours: [] };
   const thermal = pcbPhysics?.thermal;
   const pdn = pcbPhysics?.pdn;
 
@@ -127,12 +129,21 @@ export default function PcbPhysicsView({
     setHoverProbe({ xMm, yMm, tempC, dropMv });
   };
 
+  const selectedFp = selectedPartDes
+    ? (pcb.footprints || []).find((f) => String(f.des).toUpperCase() === String(selectedPartDes).toUpperCase())
+    : null;
+
   const canvasPane = (
     <div className="es-panel" style={{ flex: 1, minHeight: 0 }}>
       <div className="es-panel-header">
         <div className="es-panel-title">
           <Fire size={13} color="var(--crit)" weight="fill" style={{ flexShrink: 0 }} />
           <span>PCB 物理场 ({wMm} x {hMm} mm, {pcb.layerCount || 2}L)</span>
+          {selectedFp && (
+            <span className="es-badge PASS" style={{ marginLeft: 4 }}>
+              已锁定 {selectedFp.des} ({selectedFp.x}mm, {selectedFp.y}mm)
+            </span>
+          )}
         </div>
         <div className="es-toolbar-inline">
           <button
@@ -199,6 +210,21 @@ export default function PcbPhysicsView({
             viewBox={`0 0 ${wMm} ${hMm}`}
             style={{ position: 'absolute', inset: 0 }}
           >
+            {/* Copper Pours Outline */}
+            {showTracks &&
+              (pcb.pours || []).slice(0, 40).map((pr, idx) => (
+                <rect
+                  key={`pr-${idx}`}
+                  x={pr.x0}
+                  y={pr.y0}
+                  width={Math.max(0.4, pr.x1 - pr.x0)}
+                  height={Math.max(0.4, pr.y1 - pr.y0)}
+                  fill="rgba(234, 179, 8, 0.08)"
+                  stroke="rgba(234, 179, 8, 0.25)"
+                  strokeWidth="0.12"
+                />
+              ))}
+
             {showTracks &&
               (pcb.tracks || []).map((tr, idx) => {
                 const pts = tr.pts || [];
@@ -230,23 +256,33 @@ export default function PcbPhysicsView({
             {(pcb.footprints || []).map((fp, fpIdx) => {
               const hs = (thermal?.hotspots || []).find((h) => h.des === fp.des);
               const isCrit = hs?.status === 'CRITICAL';
+              const isCrossSel =
+                selectedPartDes && String(fp.des).toUpperCase() === String(selectedPartDes).toUpperCase();
               return (
-                <g key={`${fp.des}-${fpIdx}`} transform={`translate(${fp.x}, ${fp.y})`}>
+                <g
+                  key={`${fp.des}-${fpIdx}`}
+                  transform={`translate(${fp.x}, ${fp.y})`}
+                  style={{ cursor: 'pointer' }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (onSelectPartDes) onSelectPartDes(fp.des);
+                  }}
+                >
                   <rect
                     x={-fp.w * 0.5}
                     y={-fp.h * 0.5}
                     width={fp.w}
                     height={fp.h}
                     rx="0.2"
-                    fill="rgba(16, 18, 21, 0.62)"
-                    stroke={isCrit ? '#ef4444' : '#cbd5e1'}
-                    strokeWidth={isCrit ? 0.32 : 0.16}
+                    fill={isCrossSel ? 'rgba(56, 189, 248, 0.25)' : 'rgba(16, 18, 21, 0.62)'}
+                    stroke={isCrossSel ? '#38bdf8' : isCrit ? '#ef4444' : '#cbd5e1'}
+                    strokeWidth={isCrossSel ? 0.55 : isCrit ? 0.32 : 0.16}
                   />
                   <text
                     x="0"
                     y="0.45"
                     textAnchor="middle"
-                    fill="#f3f4f6"
+                    fill={isCrossSel ? '#7dd3fc' : '#f3f4f6'}
                     fontSize={Math.min(1.65, Math.max(0.95, fp.w * 0.28))}
                     fontFamily="Consolas"
                     fontWeight="bold"
@@ -256,6 +292,14 @@ export default function PcbPhysicsView({
                 </g>
               );
             })}
+
+            {/* Cross-Probe Target Crosshair */}
+            {selectedFp && (
+              <g pointerEvents="none">
+                <line x1={selectedFp.x} y1="0" x2={selectedFp.x} y2={hMm} stroke="rgba(56, 189, 248, 0.55)" strokeWidth="0.22" strokeDasharray="1.2 1.2" />
+                <line x1="0" y1={selectedFp.y} x2={wMm} y2={selectedFp.y} stroke="rgba(56, 189, 248, 0.55)" strokeWidth="0.22" strokeDasharray="1.2 1.2" />
+              </g>
+            )}
           </svg>
         </div>
 
@@ -323,7 +367,12 @@ export default function PcbPhysicsView({
 
   const inspectorPane = (
     <div>
-      <div className="es-section-head">边界条件与嘉立创铜厚</div>
+      <div className="es-section-head">
+        <span>边界条件与 2.5D 耦合</span>
+        {pcbPhysics?.copperPourCount > 0 && (
+          <span className="mono">{pcbPhysics.copperPourCount} 铺铜 / {pcbPhysics.viaCount} 过孔</span>
+        )}
+      </div>
       <table className="es-prop-table">
         <tbody>
           <tr>
@@ -380,7 +429,7 @@ export default function PcbPhysicsView({
         <Play size={11} weight="fill" /> 重算热场与直流压降
       </button>
 
-      <div className="es-section-head">器件稳态结温排行</div>
+      <div className="es-section-head">器件稳态结温排行 (点击定位)</div>
       <table className="es-table" style={{ marginBottom: 14 }}>
         <thead>
           <tr>
@@ -391,20 +440,30 @@ export default function PcbPhysicsView({
           </tr>
         </thead>
         <tbody>
-          {(thermal?.hotspots || []).slice(0, 8).map((h, idx) => (
-            <tr key={`${h.des}-${idx}`}>
-              <td className="mono" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
-                {h.des}
-              </td>
-              <td className="mono num">{(h.powerW * 1000).toFixed(0)}mW</td>
-              <td className="mono num" style={{ fontWeight: 700, color: h.status === 'CRITICAL' ? 'var(--crit)' : 'var(--text-primary)' }}>
-                {h.tJunctionC.toFixed(1)}°C
-              </td>
-              <td>
-                <span className={`es-badge ${h.status}`}>{h.status}</span>
-              </td>
-            </tr>
-          ))}
+          {(thermal?.hotspots || []).slice(0, 8).map((h, idx) => {
+            const isSel = selectedPartDes && String(h.des).toUpperCase() === String(selectedPartDes).toUpperCase();
+            return (
+              <tr
+                key={`${h.des}-${idx}`}
+                style={{
+                  cursor: 'pointer',
+                  background: isSel ? 'var(--accent-soft)' : undefined,
+                }}
+                onClick={() => onSelectPartDes && onSelectPartDes(h.des)}
+              >
+                <td className="mono" style={{ fontWeight: 700, color: isSel ? 'var(--accent)' : 'var(--text-primary)' }}>
+                  {h.des}
+                </td>
+                <td className="mono num">{(h.powerW * 1000).toFixed(0)}mW</td>
+                <td className="mono num" style={{ fontWeight: 700, color: h.status === 'CRITICAL' ? 'var(--crit)' : 'var(--text-primary)' }}>
+                  {h.tJunctionC.toFixed(1)}°C
+                </td>
+                <td>
+                  <span className={`es-badge ${h.status}`}>{h.status}</span>
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
 

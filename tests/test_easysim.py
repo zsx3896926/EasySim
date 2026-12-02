@@ -5,6 +5,7 @@ Verifies analytical SPICE accuracy, thermal/PDN conservation, JLC stackup impeda
 """
 from __future__ import annotations
 
+import json
 import math
 import sys
 import unittest
@@ -15,13 +16,16 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from engine.cli import dispatch_rpc, run_doctor
+from engine.epro2_writer import export_patched_epro2
 from engine.jlc_si import solve_jlc_signal_integrity
 from engine.jlceda_parser import ingest_jlceda_path
-from engine.optimizer import compute_instant_optimizations, verify_ai_action
+from engine.lcsc_models import estimate_bom_cost_cny, lookup_lcsc_part
+from engine.optimizer import compute_instant_optimizations, run_pareto_optimization, verify_ai_action
 from engine.pcb_physics import solve_pcb_thermal_and_pdn
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
 from engine.schematic_synth import synthesize_schematic_from_spice
 from engine.spice_solver import run_spice_bundle
+from engine.subcircuit_extractor import extract_subcircuit_from_selection
 
 
 class EasySimEngineTests(unittest.TestCase):
@@ -201,6 +205,158 @@ C1 VOUT 0 100n TOL=0.05
         )
         self.assertTrue(v_good["valid"])
         self.assertLess(v_good["summaryStats"]["afterMaxTjC"], 100.0)
+
+    def test_11_subckt_and_param_expansion(self):
+        """Verifies recursive .SUBCKT/.ENDS expansion and .PARAM expression substitution."""
+        netlist = """* Hierarchical Subcircuit + Parameter Check
+.PARAM RFILT=1k CFILT=100n RATIO=2
+.SUBCKT RC_STAGE IN_NODE OUT_NODE GND_NODE PARAMS: RVAL=1k
+R_INT IN_NODE OUT_NODE {RVAL}
+C_INT OUT_NODE GND_NODE {CFILT}
+.ENDS RC_STAGE
+V1 VIN 0 DC 6.0 AC 1
+X1 VIN MID 0 RC_STAGE RVAL={RFILT * RATIO}
+R_LOAD MID 0 2k
+.TRAN 5u 1m
+.AC DEC 20 10 100k
+"""
+        res = run_spice_bundle(netlist, analyses=["OP", "TRAN", "AC"], probe_signal="V(MID)")
+        self.assertAlmostEqual(res["op"]["nodes"]["MID"], 3.0, places=2)
+        self.assertTrue(len(res["tran"]["timeS"]) > 10)
+        self.assertIn("V(MID)", res["ac"]["metrics"])
+        self.assertEqual(res.get("solverBackend"), "easysim-mna")
+
+    def test_12_select_to_simulate_subcircuit(self):
+        """Verifies box-selected subcircuit extraction produces valid scoped SPICE netlist and probes."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        rpc_res = dispatch_rpc(
+            {
+                "action": "extract_subcircuit",
+                "project": buck,
+                "sheetIndex": 0,
+                "selectedDes": ["U1", "L1", "C2", "R1", "R2"],
+            }
+        )
+        self.assertIn("VOUT", " ".join(rpc_res.get("boundaryNets", [])) + " " + rpc_res["netlist"])
+        self.assertGreaterEqual(rpc_res["selectedCount"], 3)
+        self.assertTrue(rpc_res["subSheet"]["parts"])
+        self.assertTrue(rpc_res["spice"]["op"]["converged"])
+        self.assertGreater(rpc_res["spice"]["op"]["nodes"].get("VOUT", 0.0), 4.2)
+
+    def test_13_pcb_copper_pours_thermal_vias_and_s_params(self):
+        """Verifies 2.5D copper pour + thermal via cooling and 8L/12L S-parameter stub resonance."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        ldo = json.loads(json.dumps(projs["jlc-ldo-3v3-mcu"]))
+        base_spice = run_spice_bundle(ldo["spiceNetlist"], analyses=["OP"])
+        base_phys = solve_pcb_thermal_and_pdn(
+            ldo["pcb"],
+            base_spice["op"]["componentPowerW"],
+            base_spice["op"].get("branchCurrents", {}),
+            ambient_c=25.0,
+            convection_h=12.5,
+            copper_oz=1.0,
+        )
+
+        u1_fp = next(fp for fp in ldo["pcb"]["footprints"] if fp["des"] == "U1")
+        ldo["pcb"]["pours"] = [
+            {"layer": 1, "net": "GND", "x0": 1.0, "y0": 1.0, "x1": 35.0, "y1": 25.0},
+            {"layer": 2, "net": "GND", "x0": 1.0, "y0": 1.0, "x1": 35.0, "y1": 25.0},
+        ]
+        ldo["pcb"]["vias"] = [
+            [u1_fp["x"] + dx, u1_fp["y"] + dy]
+            for dx, dy in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (0.0, 1.2)]
+        ]
+        cooled_phys = solve_pcb_thermal_and_pdn(
+            ldo["pcb"],
+            base_spice["op"]["componentPowerW"],
+            base_spice["op"].get("branchCurrents", {}),
+            ambient_c=25.0,
+            convection_h=12.5,
+            copper_oz=1.0,
+        )
+        self.assertLess(cooled_phys["thermal"]["maxJunctionC"], base_phys["thermal"]["maxJunctionC"])
+        self.assertEqual(cooled_phys["copperPourCount"], 2)
+
+        si_8l = solve_jlc_signal_integrity(stackup_id="JLC08161H-3313", mode="DIFF_MICROSTRIP", trace_len_mm=65.0, via_transitions=2, stub_mm=1.2)
+        si_12l = solve_jlc_signal_integrity(stackup_id="JLC12161H-3313", mode="MICROSTRIP", trace_len_mm=50.0, via_transitions=1, stub_mm=0.8)
+        self.assertEqual(si_8l["stackup"]["layers"], 8)
+        self.assertEqual(si_12l["stackup"]["layers"], 12)
+        self.assertIn("sParams", si_8l)
+        self.assertIsNotNone(si_8l["sParams"]["stubResonanceGhz"])
+        self.assertLess(min(si_8l["sParams"]["s21Db"]), -2.0)
+
+    def test_14_lossless_epro2_eco_writeback(self):
+        """Verifies lossless NDJSON attribute patching in .epro2 ZIP export and ECO manifest creation."""
+        import tempfile
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_epro = Path(tmpdir) / "source_board.epro2"
+            out_epro = Path(tmpdir) / "patched_board.epro2"
+            esch_lines = [
+                '{"type":"COMPONENT","ticket":1,"id":"c1"}||{"x":100,"y":100,"rotation":0}|',
+                '{"type":"ATTR","ticket":2,"id":"a1"}||{"parentId":"c1","key":"Designator","value":"R1"}|',
+                '{"type":"ATTR","ticket":3,"id":"a2"}||{"parentId":"c1","key":"Value","value":"10k"}|',
+                '{"type":"ATTR","ticket":4,"id":"a3"}||{"parentId":"c1","key":"Supplier Part","value":"C25804"}|',
+                '{"type":"COMPONENT","ticket":5,"id":"c2"}||{"x":200,"y":100,"rotation":0}|',
+                '{"type":"ATTR","ticket":6,"id":"a4"}||{"parentId":"c2","key":"Designator","value":"C1"}|',
+                '{"type":"ATTR","ticket":7,"id":"a5"}||{"parentId":"c2","key":"Value","value":"100n"}|',
+            ]
+            with zipfile.ZipFile(src_epro, "w") as zf:
+                zf.writestr("project.json", json.dumps({"title": "PatchDemo", "description": "ECO patch test"}))
+                zf.writestr("SHEET/1.esch2", "\n".join(esch_lines))
+
+            proj = ingest_jlceda_path(src_epro)
+            patched_netlist = "* Patched\nV1 VIN 0 DC 5\nR1 VIN OUT 4.7k\nC1 OUT 0 22u\n.TRAN 10u 1m\n"
+            res = export_patched_epro2(proj, patched_netlist, {"ambientC": 30}, {"stackupId": "JLC04161H-7628"}, output_path=out_epro)
+            self.assertTrue(out_epro.exists())
+            self.assertEqual(res["patchedCount"], 2)
+
+            with zipfile.ZipFile(out_epro, "r") as zout:
+                names = zout.namelist()
+                self.assertIn("EASYSIM_ECO_MANIFEST.json", names)
+                esch_out = zout.read("SHEET/1.esch2").decode("utf-8")
+                self.assertIn('"value":"4.7k"', esch_out)
+                self.assertIn('"value":"22u"', esch_out)
+
+    def test_15_pareto_multi_objective_optimizer(self):
+        """Verifies autonomous Pareto frontier search produces multiple valid thermal/BOM trade-offs."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        ldo = projs["jlc-ldo-3v3-mcu"]
+        pareto = run_pareto_optimization(
+            ldo,
+            ldo["spiceNetlist"],
+            {"ambientC": 25.0, "convectionH": 12.5, "copperOz": 1.0},
+            ldo["siConfig"],
+        )
+        self.assertGreaterEqual(pareto["evaluatedCount"], 5)
+        self.assertGreaterEqual(len(pareto["frontier"]), 2)
+        for cand in pareto["frontier"]:
+            self.assertTrue(cand["verification"]["valid"])
+            self.assertGreater(cand["bomCostCny"], 0.0)
+            self.assertLess(cand["maxTjC"], 115.0)
+
+    def test_16_lcsc_catalog_and_bom_cost(self):
+        """Verifies LCSC C-code library lookup and BOM unit-cost/basic-part statistics."""
+        p_res = lookup_lcsc_part("C25804")
+        self.assertIsNotNone(p_res)
+        self.assertTrue(p_res["basicPart"])
+        p_buck = lookup_lcsc_part("C209803")
+        self.assertIsNotNone(p_buck)
+        self.assertIn("buckParams", p_buck)
+        p_cap = lookup_lcsc_part("C45783")
+        self.assertIsNotNone(p_cap)
+        self.assertIn("esrOhm", p_cap)
+        bom = [
+            {"des": "R1", "value": "10k", "lcsc": "C25804"},
+            {"des": "C1", "value": "22u", "lcsc": "C45783"},
+            {"des": "U1", "value": "TPS54302", "lcsc": "C209803"},
+        ]
+        summary = estimate_bom_cost_cny(bom)
+        self.assertEqual(summary["totalCount"], 3)
+        self.assertGreater(summary["totalCostCny"], 1.0)
+        self.assertGreater(summary["basicRatioPct"], 50.0)
 
 
 if __name__ == "__main__":

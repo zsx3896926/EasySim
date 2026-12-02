@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { ArrowCounterClockwise, Play } from '@phosphor-icons/react';
 
 const CHANNEL_COLORS = ['var(--ch1)', 'var(--ch2)', 'var(--ch3)', 'var(--ch4)'];
 
@@ -22,9 +23,18 @@ export default function SchematicCanvas({
   onZoomChange,
   selectedPartDes = null,
   onSelectPart,
+  boxSelectMode = false,
+  onBoxSelectModeChange,
+  onRunSubcircuit,
+  subcircuitActive = false,
+  onRestoreFullNetlist,
 }) {
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [marquee, setMarquee] = useState(null); // { x0, y0, x1, y1 } in SVG coords
+  const [boxSelectedDes, setBoxSelectedDes] = useState([]);
+  const svgRef = useRef(null);
   const dragRef = useRef(null);
+  const boxDragRef = useRef(null);
   const movedRef = useRef(false);
 
   const sheets = project?.sheets || [];
@@ -103,6 +113,18 @@ export default function SchematicCanvas({
     return out;
   }, [activeSheet, opNodes, showOpBadges]);
 
+  const clientToSvgPoint = (clientX, clientY) => {
+    const svg = svgRef.current;
+    if (!svg || !svg.getScreenCTM) return null;
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return null;
+    const res = pt.matrixTransform(ctm.inverse());
+    return { x: res.x, y: res.y };
+  };
+
   const handleWheel = (e) => {
     e.preventDefault();
     if (!onZoomChange) return;
@@ -113,10 +135,26 @@ export default function SchematicCanvas({
   const handleMouseDown = (e) => {
     if (e.button !== 0) return;
     movedRef.current = false;
+    if (boxSelectMode || e.shiftKey) {
+      const sp = clientToSvgPoint(e.clientX, e.clientY);
+      if (sp) {
+        boxDragRef.current = { x0: sp.x, y0: sp.y };
+        setMarquee({ x0: sp.x, y0: sp.y, x1: sp.x, y1: sp.y });
+      }
+      return;
+    }
     dragRef.current = { startX: e.clientX - pan.x, startY: e.clientY - pan.y };
   };
 
   const handleMouseMove = (e) => {
+    if (boxDragRef.current) {
+      movedRef.current = true;
+      const sp = clientToSvgPoint(e.clientX, e.clientY);
+      if (sp) {
+        setMarquee({ x0: boxDragRef.current.x0, y0: boxDragRef.current.y0, x1: sp.x, y1: sp.y });
+      }
+      return;
+    }
     if (!dragRef.current) return;
     movedRef.current = true;
     setPan({
@@ -126,7 +164,22 @@ export default function SchematicCanvas({
   };
 
   const handleMouseUp = () => {
+    if (boxDragRef.current && marquee && activeSheet) {
+      const rx0 = Math.min(marquee.x0, marquee.x1);
+      const rx1 = Math.max(marquee.x0, marquee.x1);
+      const ry0 = Math.min(marquee.y0, marquee.y1);
+      const ry1 = Math.max(marquee.y0, marquee.y1);
+      if (rx1 - rx0 > 6 && ry1 - ry0 > 6) {
+        const box = { x: rx0, y: ry0, w: rx1 - rx0, h: ry1 - ry0 };
+        const enclosed = (activeSheet.parts || [])
+          .filter((pt) => rectsOverlap(box, { x: pt.x, y: pt.y, w: pt.w, h: pt.h }))
+          .map((pt) => pt.des);
+        setBoxSelectedDes(enclosed);
+      }
+    }
+    boxDragRef.current = null;
     dragRef.current = null;
+    setMarquee(null);
   };
 
   const vb = activeSheet?.viewBox || [0, 50, 650, 280];
@@ -163,7 +216,7 @@ export default function SchematicCanvas({
             justifyContent: 'space-between',
           }}
         >
-          <span>支持 R / C(ESR) / L(DCR) / V(SIN,PULSE,PWL) / D / M / Q / OPAMP / NE555 / BUCK_CTRL / LDO</span>
+          <span>支持 .SUBCKT / .PARAM / R / C(ESR) / L(DCR) / V(SIN,PULSE,PWL) / D / M / Q / OPAMP / NE555 / BUCK_CTRL / LDO</span>
           <span>快捷键 F5 或 Ctrl + Enter 运行全量联仿</span>
         </div>
       </div>
@@ -182,17 +235,86 @@ export default function SchematicCanvas({
             onMouseUp={handleMouseUp}
             onMouseLeave={handleMouseUp}
             onClick={() => {
-              if (!movedRef.current && onSelectPart) onSelectPart(null);
+              if (!movedRef.current && !boxSelectMode && onSelectPart) onSelectPart(null);
             }}
           >
+            {/* Floating Box-Select Subcircuit Bar */}
+            {(boxSelectMode || boxSelectedDes.length > 0 || subcircuitActive) && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  top: 8,
+                  left: 10,
+                  zIndex: 10,
+                  background: 'var(--bg-surface)',
+                  border: '1px solid var(--border-strong)',
+                  borderRadius: 4,
+                  padding: '4px 8px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  fontSize: 11,
+                  boxShadow: '0 4px 12px rgba(0,0,0,0.08)',
+                }}
+              >
+                {subcircuitActive && (
+                  <>
+                    <span className="es-badge PASS">局部子电路仿真</span>
+                    <button
+                      type="button"
+                      className="es-tbtn es-tbtn-outline"
+                      style={{ height: 22 }}
+                      onClick={() => onRestoreFullNetlist && onRestoreFullNetlist()}
+                    >
+                      <ArrowCounterClockwise size={11} /> 恢复全板网表
+                    </button>
+                  </>
+                )}
+                {boxSelectMode && boxSelectedDes.length === 0 && (
+                  <span style={{ color: 'var(--text-secondary)' }}>按住左键拖拽框选目标器件子电路...</span>
+                )}
+                {boxSelectedDes.length > 0 && (
+                  <>
+                    <span className="mono" style={{ fontWeight: 600 }}>
+                      已框选 {boxSelectedDes.length} 颗 ({boxSelectedDes.slice(0, 4).join(', ')}{boxSelectedDes.length > 4 ? '...' : ''})
+                    </span>
+                    <button
+                      type="button"
+                      className="es-tbtn es-tbtn-primary"
+                      style={{ height: 22 }}
+                      onClick={() => {
+                        if (onRunSubcircuit) onRunSubcircuit(sheetIdx, boxSelectedDes);
+                        if (onBoxSelectModeChange) onBoxSelectModeChange(false);
+                      }}
+                    >
+                      <Play size={10} weight="fill" /> 仿真选中子电路
+                    </button>
+                    <button
+                      type="button"
+                      className="es-chip"
+                      onClick={() => {
+                        setBoxSelectedDes([]);
+                        if (onBoxSelectModeChange) onBoxSelectModeChange(false);
+                      }}
+                    >
+                      取消
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
             <svg
+              ref={svgRef}
               width="100%"
               height="100%"
               viewBox={`${fX} ${fY} ${fW} ${fH}`}
               style={{
                 transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
                 transformOrigin: 'center center',
-                cursor: dragRef.current ? 'grabbing' : 'default',
+                cursor: boxSelectMode ? 'crosshair' : dragRef.current ? 'grabbing' : 'default',
               }}
             >
               {/* CAD Engineering Drawing Sheet Border & Coordinate Grid */}
@@ -215,7 +337,6 @@ export default function SchematicCanvas({
                 );
               })}
 
-              {/* Partition Frame */}
               {(activeSheet.zones || []).map((z, idx) => (
                 <rect
                   key={idx}
@@ -231,15 +352,15 @@ export default function SchematicCanvas({
                 />
               ))}
 
-              {/* Electrical Wires */}
               {(activeSheet.wires || []).map((w, idx) => {
                 const sig = w.net && w.net !== '0' ? `V(${w.net})` : '';
                 const probeCol = sig ? probeColorMap[sig] : null;
                 return (
                   <g
                     key={idx}
-                    style={{ cursor: sig ? 'pointer' : 'default' }}
+                    style={{ cursor: sig && !boxSelectMode ? 'pointer' : 'inherit' }}
                     onClick={(e) => {
+                      if (boxSelectMode) return;
                       e.stopPropagation();
                       if (sig) onToggleProbe(sig);
                     }}
@@ -258,7 +379,6 @@ export default function SchematicCanvas({
                 );
               })}
 
-              {/* Wire Junction Dots */}
               {junctionPoints.map((jp, idx) => {
                 const sig = jp.net && jp.net !== '0' ? `V(${jp.net})` : '';
                 const pCol = sig ? probeColorMap[sig] : null;
@@ -273,7 +393,6 @@ export default function SchematicCanvas({
                 );
               })}
 
-              {/* Ground & Supply Flags */}
               {(activeSheet.netFlags || []).map((nf, idx) => {
                 const isGnd = nf.net === '0' || nf.net.toUpperCase() === 'GND';
                 return isGnd ? (
@@ -289,6 +408,7 @@ export default function SchematicCanvas({
                     transform={`translate(${nf.x}, ${nf.y})`}
                     style={{ cursor: 'pointer' }}
                     onClick={(e) => {
+                      if (boxSelectMode) return;
                       e.stopPropagation();
                       onToggleProbe(`V(${nf.net})`);
                     }}
@@ -302,11 +422,10 @@ export default function SchematicCanvas({
                 );
               })}
 
-              {/* Electronic Components */}
               {(activeSheet.parts || []).map((pt, ptIdx) => {
                 const pwrW = compPower[pt.des] ?? compPower[`X_${pt.des}`] ?? 0;
                 const isHot = pwrW >= 0.8;
-                const isSel = selectedPartDes && selectedPartDes === pt.des;
+                const isSel = (selectedPartDes && selectedPartDes === pt.des) || boxSelectedDes.includes(pt.des);
                 const isIcBox = pt.w >= 64 && pt.h >= 50;
                 const isVert = !isIcBox && pt.h > pt.w * 1.25;
 
@@ -321,8 +440,9 @@ export default function SchematicCanvas({
                 return (
                   <g
                     key={`${pt.des}-${ptIdx}`}
-                    style={{ cursor: 'pointer' }}
+                    style={{ cursor: boxSelectMode ? 'crosshair' : 'pointer' }}
                     onClick={(e) => {
+                      if (boxSelectMode) return;
                       e.stopPropagation();
                       if (onSelectPart) onSelectPart(pt);
                     }}
@@ -407,7 +527,6 @@ export default function SchematicCanvas({
                       </g>
                     )}
 
-                    {/* Interactive Pin Probe Dots */}
                     {(pt.pins || []).map((pin, pIdx) => {
                       const sig = pin.net && pin.net !== '0' ? `V(${pin.net})` : '';
                       const pCol = sig ? probeColorMap[sig] : null;
@@ -420,8 +539,9 @@ export default function SchematicCanvas({
                           fill={pCol || 'var(--sch-pin)'}
                           stroke="var(--sch-paper)"
                           strokeWidth="0.8"
-                          style={{ cursor: sig ? 'pointer' : 'default' }}
+                          style={{ cursor: sig && !boxSelectMode ? 'pointer' : 'inherit' }}
                           onClick={(e) => {
+                            if (boxSelectMode) return;
                             e.stopPropagation();
                             if (sig) onToggleProbe(sig);
                           }}
@@ -434,7 +554,6 @@ export default function SchematicCanvas({
                 );
               })}
 
-              {/* Refined CAD Voltage Probe Callouts (Clean hairline card + 3px channel accent bar) */}
               {netLabelPositions.map((nl) => {
                 const sig = `V(${nl.net})`;
                 const pCol = probeColorMap[sig];
@@ -451,6 +570,7 @@ export default function SchematicCanvas({
                     transform={`translate(${nl.x}, ${nl.y})`}
                     style={{ cursor: 'pointer' }}
                     onClick={(e) => {
+                      if (boxSelectMode) return;
                       e.stopPropagation();
                       onToggleProbe(sig);
                     }}
@@ -483,7 +603,19 @@ export default function SchematicCanvas({
                 );
               })}
 
-              {/* Engineering Title Block */}
+              {marquee && (
+                <rect
+                  x={Math.min(marquee.x0, marquee.x1)}
+                  y={Math.min(marquee.y0, marquee.y1)}
+                  width={Math.abs(marquee.x1 - marquee.x0)}
+                  height={Math.abs(marquee.y1 - marquee.y0)}
+                  fill="rgba(29, 78, 216, 0.12)"
+                  stroke="var(--accent)"
+                  strokeWidth="1.2"
+                  strokeDasharray="4 2"
+                />
+              )}
+
               <g transform={`translate(${fX + fW - 9 - tbW}, ${fY + fH - 9 - tbH})`}>
                 <rect x="0" y="0" width={tbW} height={tbH} fill="var(--sch-op-bg)" stroke="var(--sch-frame)" strokeWidth="0.7" />
                 <text x="6" y="11" fill="var(--sch-frame-text)" fontSize="6.5" fontFamily="Consolas">

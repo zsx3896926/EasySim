@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import { Eye, MagicWand, Play, Stack } from '@phosphor-icons/react';
 import { useElementSize } from '../hooks/useElementSize.js';
 
@@ -7,14 +7,18 @@ export default function StackupSiView({
   siConfig,
   onSiConfigChange,
   onReSolveSi,
+  pcbPhysics,
   simRunning,
   renderMode = 'full', // 'canvas' | 'inspector' | 'full'
 }) {
+  const [upperTab, setUpperTab] = useState('TDR'); // 'TDR' | 'SPARAM'
   const stackup = siResult?.stackup;
   const available = siResult?.availableStackups || [];
   const res = siResult?.results || {};
   const tdr = siResult?.tdr;
+  const sParams = siResult?.sParams;
   const eye = siResult?.eye;
+  const routedNets = pcbPhysics?.routedNets || [];
 
   const tdrRef = useRef(null);
   const eyeRef = useRef(null);
@@ -28,15 +32,41 @@ export default function StackupSiView({
     onReSolveSi(next);
   };
 
+  const applyRoutedNet = (netName) => {
+    const picked = routedNets.find((n) => n.net === netName);
+    if (!picked) return;
+    const isDiff = Boolean(picked.isDiffCandidate);
+    const next = {
+      ...siConfig,
+      mode: isDiff ? 'DIFF_MICROSTRIP' : 'MICROSTRIP',
+      traceWidthMm: picked.avgWidthMm,
+      traceLenMm: Math.max(8, picked.lengthMm),
+      viaTransitions: picked.viaTransitions || 0,
+      stubMm: picked.viaTransitions > 0 ? 0.65 : 0.0,
+      targetZOhm: isDiff ? 90 : 50,
+    };
+    onSiConfigChange(next);
+    onReSolveSi(next);
+  };
+
   const canvasPane = (
     <div style={{ flex: 1, display: 'grid', gridTemplateRows: '1fr 1fr', minHeight: 0 }}>
       <div className="es-panel" style={{ borderBottom: '1px solid var(--border)' }}>
         <div className="es-panel-header">
           <div className="es-panel-title">
             <Stack size={13} color="var(--accent)" />
-            <span>TDR 时域反射阻抗连续性 Z(t)</span>
+            <span>{upperTab === 'TDR' ? 'TDR 时域反射阻抗连续性 Z(t)' : '高频 S 参数 (S21 插损 / S11 回波损耗)'}</span>
+            <div className="es-toolbar-inline" style={{ marginLeft: 4 }}>
+              <button type="button" className={`es-chip ${upperTab === 'TDR' ? 'active' : ''}`} onClick={() => setUpperTab('TDR')}>
+                TDR Z(t)
+              </button>
+              <button type="button" className={`es-chip ${upperTab === 'SPARAM' ? 'active' : ''}`} onClick={() => setUpperTab('SPARAM')}>
+                S参数 (S11/S21)
+              </button>
+            </div>
             <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 10.5 }}>
-              实测={res.zActualOhm}Ω | 目标={res.zTargetOhm}Ω | 偏差={res.mismatchPct}% | Γ={res.reflectionGamma}
+              实测={res.zActualOhm}Ω | 目标={res.zTargetOhm}Ω | 偏差={res.mismatchPct}%
+              {sParams?.stubResonanceGhz > 0 ? ` | Stub谐振=${sParams.stubResonanceGhz}GHz` : ''}
             </span>
           </div>
           {res.mismatchPct > 3.0 && (
@@ -46,7 +76,11 @@ export default function StackupSiView({
           )}
         </div>
         <div ref={tdrRef} style={{ flex: 1, minHeight: 0, background: 'var(--scope-bg)', overflow: 'hidden' }}>
-          <TdrChart tdr={tdr} zTarget={res.zTargetOhm || 90} W={tdrSize.width} H={tdrSize.height} />
+          {upperTab === 'TDR' ? (
+            <TdrChart tdr={tdr} zTarget={res.zTargetOhm || 90} W={tdrSize.width} H={tdrSize.height} />
+          ) : (
+            <SParamChart sParams={sParams} W={tdrSize.width} H={tdrSize.height} />
+          )}
         </div>
       </div>
 
@@ -69,10 +103,33 @@ export default function StackupSiView({
 
   const inspectorPane = (
     <div>
+      {routedNets.length > 0 && (
+        <>
+          <div className="es-section-head">PCB 实测网络快速导入</div>
+          <div className="es-prop-group" style={{ marginBottom: 10 }}>
+            <select
+              className="es-select"
+              style={{ width: '100%' }}
+              defaultValue=""
+              onChange={(e) => {
+                if (e.target.value) applyRoutedNet(e.target.value);
+              }}
+            >
+              <option value="">选择实板走线网络自动填入 W / L / 过孔...</option>
+              {routedNets.map((rn) => (
+                <option key={rn.net} value={rn.net}>
+                  {rn.net} ({rn.avgWidthMm}mm / {rn.lengthMm}mm / {rn.viaTransitions}过孔)
+                </option>
+              ))}
+            </select>
+          </div>
+        </>
+      )}
+
       <div className="es-section-head">嘉立创官方阻抗层压结构</div>
       <div className="es-prop-group" style={{ marginBottom: 10 }}>
         <div style={{ marginBottom: 7 }}>
-          <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginBottom: 3 }}>层压板编码 (JLC Stackup)</div>
+          <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginBottom: 3 }}>层压板编码 (2L/4L/6L/8L/12L)</div>
           <select
             className="es-select"
             style={{ width: '100%' }}
@@ -87,7 +144,7 @@ export default function StackupSiView({
           </select>
         </div>
 
-        <div style={{ marginBottom: 6 }}>
+        <div style={{ marginBottom: 2 }}>
           <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginBottom: 3 }}>传输线模型</div>
           <select
             className="es-select"
@@ -162,6 +219,32 @@ export default function StackupSiView({
             </td>
           </tr>
           <tr>
+            <td className="es-prop-key">换层过孔数</td>
+            <td className="es-prop-val">
+              <input
+                type="number"
+                min="0"
+                step="1"
+                className="es-prop-input"
+                value={siConfig.viaTransitions ?? 0}
+                onChange={(e) => onSiConfigChange({ ...siConfig, viaTransitions: Number(e.target.value) })}
+              />
+            </td>
+          </tr>
+          <tr>
+            <td className="es-prop-key">过孔残桩 Stub (mm)</td>
+            <td className="es-prop-val">
+              <input
+                type="number"
+                min="0"
+                step="0.1"
+                className="es-prop-input"
+                value={siConfig.stubMm ?? 0}
+                onChange={(e) => onSiConfigChange({ ...siConfig, stubMm: Number(e.target.value) })}
+              />
+            </td>
+          </tr>
+          <tr>
             <td className="es-prop-key">信号速率 (Mbps)</td>
             <td className="es-prop-val">
               <input
@@ -195,13 +278,13 @@ export default function StackupSiView({
         disabled={simRunning}
         onClick={() => onReSolveSi(siConfig)}
       >
-        <Play size={11} weight="fill" /> 重算阻抗、TDR 与眼图
+        <Play size={11} weight="fill" /> 重算阻抗、S参数与眼图
       </button>
 
       {stackup && (
         <div>
           <div className="es-section-head">层压截面 ({stackup.prepregCode}, εr={stackup.er})</div>
-          <div style={{ border: '1px solid var(--border)', borderRadius: 3, overflow: 'hidden', marginBottom: 10 }}>
+          <div style={{ border: '1px solid var(--border)', borderRadius: 3, overflow: 'hidden', marginBottom: 10, maxHeight: 210, overflowY: 'auto' }}>
             {(stackup.stack || []).map((ly, idx) => {
               const isCu = ly.role.includes('CU');
               return (
@@ -209,7 +292,7 @@ export default function StackupSiView({
                   key={idx}
                   className="mono"
                   style={{
-                    padding: isCu ? '4px 8px' : '6px 8px',
+                    padding: isCu ? '3.5px 8px' : '5px 8px',
                     background: isCu
                       ? 'rgba(217, 119, 6, 0.14)'
                       : ly.role === 'PREPREG'
@@ -218,7 +301,7 @@ export default function StackupSiView({
                     borderBottom: '1px solid var(--border)',
                     display: 'flex',
                     justifyContent: 'space-between',
-                    fontSize: 10.5,
+                    fontSize: 10,
                     color: isCu ? 'var(--warn)' : 'var(--text-secondary)',
                     fontWeight: isCu ? 600 : 400,
                   }}
@@ -311,6 +394,59 @@ function TdrChart({ tdr, zTarget, W, H }) {
         </text>
       ))}
       <path d={d} fill="none" stroke="var(--ch2)" strokeWidth="2.0" />
+    </svg>
+  );
+}
+
+function SParamChart({ sParams, W, H }) {
+  const freqs = sParams?.freqGhz || [];
+  if (!freqs.length) return null;
+  const PAD = { l: 52, r: 20, t: 16, b: 24 };
+  const pw = Math.max(80, W - PAD.l - PAD.r);
+  const ph = Math.max(60, H - PAD.t - PAD.b);
+  const fMax = freqs[freqs.length - 1] || 10.0;
+  const dbMin = -42;
+  const dbMax = 2;
+
+  const toX = (f) => PAD.l + (f / fMax) * pw;
+  const toY = (db) => PAD.t + (1 - (Math.min(dbMax, Math.max(dbMin, db)) - dbMin) / (dbMax - dbMin)) * ph;
+
+  const d21 = (sParams.s21Db || []).map((v, i) => `${i === 0 ? 'M' : 'L'}${toX(freqs[i]).toFixed(1)},${toY(v).toFixed(1)}`).join(' ');
+  const d11 = (sParams.s11Db || []).map((v, i) => `${i === 0 ? 'M' : 'L'}${toX(freqs[i]).toFixed(1)},${toY(v).toFixed(1)}`).join(' ');
+  const stubF = sParams.stubResonanceGhz || 0;
+
+  return (
+    <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: 'block', width: '100%', height: '100%' }}>
+      {[0, -10, -20, -30, -40].map((db) => (
+        <g key={db}>
+          <line x1={PAD.l} y1={toY(db)} x2={W - PAD.r} y2={toY(db)} stroke="var(--scope-grid)" />
+          <text x={PAD.l - 6} y={toY(db) + 3.5} textAnchor="end" fill="var(--scope-axis)" fontSize="9.5" fontFamily="Consolas">
+            {db}dB
+          </text>
+        </g>
+      ))}
+      {[1, 2.5, 5, 7.5, 10].map((fg) => (
+        <g key={fg}>
+          <line x1={toX(fg)} y1={PAD.t} x2={toX(fg)} y2={H - PAD.b} stroke="var(--scope-grid)" />
+          <text x={toX(fg)} y={H - 6} textAnchor="middle" fill="var(--scope-axis)" fontSize="9.5" fontFamily="Consolas">
+            {fg}GHz
+          </text>
+        </g>
+      ))}
+      <line x1={PAD.l} y1={toY(-3)} x2={W - PAD.r} y2={toY(-3)} stroke="var(--pass)" strokeWidth="0.9" strokeDasharray="4 3" />
+      <path d={d21} fill="none" stroke="var(--ch2)" strokeWidth="2.0" />
+      <path d={d11} fill="none" stroke="var(--ch1)" strokeWidth="1.5" strokeDasharray="5 3" />
+      {stubF > 0 && stubF <= fMax && (
+        <g>
+          <line x1={toX(stubF)} y1={PAD.t} x2={toX(stubF)} y2={H - PAD.b} stroke="var(--crit)" strokeWidth="1.1" strokeDasharray="3 2" />
+          <text x={toX(stubF) + 4} y={PAD.t + 12} fill="var(--crit)" fontSize="9.5" fontFamily="Consolas" fontWeight="bold">
+            Stub {stubF}GHz
+          </text>
+        </g>
+      )}
+      <text x={W - PAD.r - 6} y={PAD.t + 12} textAnchor="end" fill="var(--ch2)" fontSize="9.5" fontFamily="Consolas" fontWeight="bold">
+        S21(实线) / S11(虚线)
+      </text>
     </svg>
   );
 }

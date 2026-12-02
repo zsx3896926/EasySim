@@ -40,6 +40,8 @@ export default function OscilloscopePanel({
   simRunning,
 }) {
   const [mode, setMode] = useState('TRAN'); // TRAN | AC | FFT | STEP | MC
+  const [dualAxis, setDualAxis] = useState(true);
+  const [acCoupled, setAcCoupled] = useState(false);
   const [cursorAFrac, setCursorAFrac] = useState(0.28);
   const [cursorBFrac, setCursorBFrac] = useState(0.74);
   const [draggingCursor, setDraggingCursor] = useState(null);
@@ -71,7 +73,11 @@ export default function OscilloscopePanel({
     return matched.length > 0 ? matched.slice(0, 3) : avail.slice(0, 2);
   }, [ac, activeProbes]);
 
-  const PAD = { l: 54, r: 18, t: 16, b: 25 };
+  const hasVoltage = probesToPlot.some((p) => !p.startsWith('I('));
+  const hasCurrent = probesToPlot.some((p) => p.startsWith('I('));
+  const useSplitAxis = dualAxis && hasVoltage && hasCurrent;
+
+  const PAD = { l: 54, r: useSplitAxis ? 52 : 18, t: 16, b: 25 };
   const pw = Math.max(80, W - PAD.l - PAD.r);
   const ph = Math.max(60, H - PAD.t - PAD.b);
 
@@ -106,68 +112,106 @@ export default function OscilloscopePanel({
     const times = tran.timeS;
     const tMin = times[0];
     const tMax = times[times.length - 1] || 1e-3;
-    let yMin = Infinity;
-    let yMax = -Infinity;
+
+    const getDisplayArr = (srcTran, sig) => {
+      const raw = srcTran?.traces?.[sig] || [];
+      if (!acCoupled || raw.length === 0) return raw;
+      const tail = raw.slice(Math.floor(raw.length * 0.55));
+      const dcMean = tail.reduce((a, b) => a + b, 0) / Math.max(1, tail.length);
+      return raw.map((v) => v - dcMean);
+    };
+
+    let yVMin = Infinity;
+    let yVMax = -Infinity;
+    let yIMin = Infinity;
+    let yIMax = -Infinity;
+
     probesToPlot.forEach((sig) => {
-      (tran.traces[sig] || []).forEach((v) => {
-        if (v < yMin) yMin = v;
-        if (v > yMax) yMax = v;
+      const isI = useSplitAxis && sig.startsWith('I(');
+      const arr = getDisplayArr(tran, sig);
+      arr.forEach((v) => {
+        if (isI) {
+          if (v < yIMin) yIMin = v;
+          if (v > yIMax) yIMax = v;
+        } else {
+          if (v < yVMin) yVMin = v;
+          if (v > yVMax) yVMax = v;
+        }
       });
-      (baselineSpice?.tran?.traces?.[sig] || []).forEach((v) => {
-        if (v < yMin) yMin = v;
-        if (v > yMax) yMax = v;
+      getDisplayArr(baselineSpice?.tran, sig).forEach((v) => {
+        if (isI) {
+          if (v < yIMin) yIMin = v;
+          if (v > yIMax) yIMax = v;
+        } else {
+          if (v < yVMin) yVMin = v;
+          if (v > yVMax) yVMax = v;
+        }
       });
     });
-    if (!Number.isFinite(yMin) || !Number.isFinite(yMax)) {
-      yMin = -1;
-      yMax = 5;
+
+    if (!Number.isFinite(yVMin) || !Number.isFinite(yVMax)) {
+      yVMin = -1;
+      yVMax = 5;
     }
-    const span = Math.max(0.05, yMax - yMin);
-    yMin -= span * 0.08;
-    yMax += span * 0.1;
+    const spanV = Math.max(acCoupled ? 0.002 : 0.05, yVMax - yVMin);
+    yVMin -= spanV * 0.08;
+    yVMax += spanV * 0.1;
+
+    if (!Number.isFinite(yIMin) || !Number.isFinite(yIMax)) {
+      yIMin = 0;
+      yIMax = 1;
+    }
+    const spanI = Math.max(0.01, yIMax - yIMin);
+    yIMin -= spanI * 0.08;
+    yIMax += spanI * 0.1;
 
     const toX = (t) => PAD.l + ((t - tMin) / Math.max(1e-15, tMax - tMin)) * pw;
-    const toY = (v) => PAD.t + (1 - (v - yMin) / (yMax - yMin)) * ph;
+    const toYV = (v) => PAD.t + (1 - (v - yVMin) / (yVMax - yVMin)) * ph;
+    const toYI = (v) => PAD.t + (1 - (v - yIMin) / (yIMax - yIMin)) * ph;
 
+    let currentColor = 'var(--ch3)';
     const paths = probesToPlot.map((sig, cIdx) => {
-      const arr = tran.traces[sig] || [];
-      const d = arr.map((v, i) => `${i === 0 ? 'M' : 'L'}${toX(times[i]).toFixed(1)},${toY(v).toFixed(1)}`).join(' ');
+      const col = SCOPE_COLORS[cIdx % SCOPE_COLORS.length];
+      const isI = useSplitAxis && sig.startsWith('I(');
+      if (isI) currentColor = col;
+      const yFn = isI ? toYI : toYV;
+      const arr = getDisplayArr(tran, sig);
+      const d = arr.map((v, i) => `${i === 0 ? 'M' : 'L'}${toX(times[i]).toFixed(1)},${yFn(v).toFixed(1)}`).join(' ');
       let ghostD = '';
-      const baseArr = baselineSpice?.tran?.traces?.[sig];
+      const baseArr = getDisplayArr(baselineSpice?.tran, sig);
       const baseT = baselineSpice?.tran?.timeS;
       if (baseArr?.length && baseT?.length) {
         const btMax = baseT[baseT.length - 1] || tMax;
         ghostD = baseArr
-          .map((v, i) => `${i === 0 ? 'M' : 'L'}${(PAD.l + (baseT[i] / btMax) * pw).toFixed(1)},${toY(v).toFixed(1)}`)
+          .map((v, i) => `${i === 0 ? 'M' : 'L'}${(PAD.l + (baseT[i] / btMax) * pw).toFixed(1)},${yFn(v).toFixed(1)}`)
           .join(' ');
       }
-      return { sig, color: SCOPE_COLORS[cIdx % SCOPE_COLORS.length], d, ghostD };
+      return { sig, color: col, d, ghostD, arr, isI };
     });
 
     const idxA = Math.min(times.length - 1, Math.max(0, Math.round(cursorAFrac * (times.length - 1))));
     const idxB = Math.min(times.length - 1, Math.max(0, Math.round(cursorBFrac * (times.length - 1))));
-    const primarySig = probesToPlot[0];
-    const vA = tran.traces[primarySig]?.[idxA] ?? 0;
-    const vB = tran.traces[primarySig]?.[idxB] ?? 0;
+    const primary = paths[0];
+    const vA = primary?.arr?.[idxA] ?? 0;
+    const vB = primary?.arr?.[idxB] ?? 0;
     const dt = times[idxB] - times[idxA];
 
     return {
       tMin,
       tMax,
-      yMin,
-      yMax,
+      yVMin,
+      yVMax,
+      yIMin,
+      yIMax,
+      currentColor,
       paths,
       cursorAx: PAD.l + cursorAFrac * pw,
       cursorBx: PAD.l + cursorBFrac * pw,
-      tA: times[idxA],
-      tB: times[idxB],
       dt,
-      vA,
-      vB,
       dv: vB - vA,
-      primarySig,
+      primarySig: primary?.sig || probesToPlot[0],
     };
-  }, [tran, baselineSpice, probesToPlot, cursorAFrac, cursorBFrac, pw, ph, PAD.l, PAD.t]);
+  }, [tran, baselineSpice, probesToPlot, acCoupled, useSplitAxis, cursorAFrac, cursorBFrac, pw, ph, PAD.l, PAD.t]);
 
   const acRender = useMemo(() => {
     if (!ac?.freqHz?.length || !acProbes.length) return null;
@@ -241,9 +285,29 @@ export default function OscilloscopePanel({
         </div>
 
         <div className="es-toolbar-inline">
+          {mode === 'TRAN' && (
+            <>
+              <button
+                type="button"
+                className={`es-chip ${dualAxis ? 'active' : ''}`}
+                onClick={() => setDualAxis((v) => !v)}
+                title="左右双 Y 轴：左轴电压(V)，右轴电流(A)"
+              >
+                双Y轴
+              </button>
+              <button
+                type="button"
+                className={`es-chip ${acCoupled ? 'active' : ''}`}
+                onClick={() => setAcCoupled((v) => !v)}
+                title="减去稳态直流偏置，放大显示毫伏级纹波"
+              >
+                AC 耦合
+              </button>
+            </>
+          )}
           {baselineSpice && (
             <button type="button" className="es-chip" onClick={onClearBaseline} title="清除调参前对比虚线">
-              <Eraser size={11} /> 清除对比基准
+              <Eraser size={11} /> 清除基准
             </button>
           )}
           <button type="button" className="es-chip" onClick={exportCsv}>
@@ -278,7 +342,7 @@ export default function OscilloscopePanel({
                 <span key={sig} className="mono" style={{ color: 'var(--text-primary)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                   <span style={{ width: 7, height: 7, borderRadius: '50%', background: dotCol, display: 'inline-block' }} />
                   <strong>CH{i + 1} {sig}</strong>
-                  <span>Avg={m.avgSteady?.toFixed(3)}{uMain}</span>
+                  <span>{acCoupled ? 'AC' : `Avg=${m.avgSteady?.toFixed(3)}${uMain}`}</span>
                   <span style={{ color: 'var(--text-muted)' }}>Rip={(m.vppRipple * 1000 || 0).toFixed(1)}{uSub}</span>
                   {m.freqHz > 0 ? <span style={{ color: 'var(--text-muted)' }}>f={fmtFreq(m.freqHz)}</span> : null}
                 </span>
@@ -286,7 +350,7 @@ export default function OscilloscopePanel({
             })}
           </div>
           <div className="mono" style={{ color: 'var(--text-secondary)' }}>
-            游标({tranRender.primarySig}): Δt={fmtTime(tranRender.dt)} | ΔV={tranRender.dv.toFixed(3)}V
+            游标({tranRender.primarySig}): Δt={fmtTime(tranRender.dt)} | ΔY={tranRender.dv.toFixed(acCoupled ? 4 : 3)}
             {Math.abs(tranRender.dt) > 1e-12 ? ` | 1/|Δt|=${fmtFreq(1 / Math.abs(tranRender.dt))}` : ''}
           </div>
         </div>
@@ -443,13 +507,19 @@ export default function OscilloscopePanel({
           >
             {[0, 0.25, 0.5, 0.75, 1].map((f, idx) => {
               const y = PAD.t + f * ph;
-              const val = tranRender.yMax - f * (tranRender.yMax - tranRender.yMin);
+              const valV = tranRender.yVMax - f * (tranRender.yVMax - tranRender.yVMin);
+              const valI = tranRender.yIMax - f * (tranRender.yIMax - tranRender.yIMin);
               return (
                 <g key={idx}>
                   <line x1={PAD.l} y1={y} x2={W - PAD.r} y2={y} stroke="var(--scope-grid)" strokeWidth="1" />
-                  <text x={PAD.l - 6} y={y + 3.5} textAnchor="end" fill="var(--scope-axis)" fontSize="10" fontFamily="Consolas">
-                    {val.toFixed(2)}
+                  <text x={PAD.l - 6} y={y + 3.5} textAnchor="end" fill="var(--scope-axis)" fontSize="9.5" fontFamily="Consolas">
+                    {acCoupled ? `${(valV * 1000).toFixed(1)}m` : `${valV.toFixed(2)}V`}
                   </text>
+                  {useSplitAxis && (
+                    <text x={W - PAD.r + 6} y={y + 3.5} textAnchor="start" fill={tranRender.currentColor} fontSize="9.5" fontFamily="Consolas">
+                      {`${valI.toFixed(2)}A`}
+                    </text>
+                  )}
                 </g>
               );
             })}
@@ -509,7 +579,7 @@ export default function OscilloscopePanel({
             style={{
               position: 'absolute',
               top: 6,
-              right: 12,
+              right: useSplitAxis ? 56 : 12,
               padding: '3px 8px',
               borderRadius: 3,
               background: 'var(--scope-hud-bg)',
@@ -526,9 +596,9 @@ export default function OscilloscopePanel({
               return (
                 <>
                   <span style={{ color: 'var(--text-muted)' }}>t={fmtTime(tran.timeS[idx])}</span>
-                  {probesToPlot.map((sig, i) => (
-                    <span key={sig} style={{ color: SCOPE_COLORS[i % SCOPE_COLORS.length], fontWeight: 600 }}>
-                      {sig}={(tran.traces[sig]?.[idx] ?? 0).toFixed(3)}
+                  {tranRender.paths.map((p) => (
+                    <span key={p.sig} style={{ color: p.color, fontWeight: 600 }}>
+                      {p.sig}={(p.arr?.[idx] ?? 0).toFixed(acCoupled ? 4 : 3)}
                     </span>
                   ))}
                 </>

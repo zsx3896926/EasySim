@@ -73,6 +73,7 @@ def solve_pcb_thermal_and_pdn(
     footprints = pcb.get("footprints", [])
     tracks = pcb.get("tracks", pcb.get("polylines", []))
     vias = pcb.get("vias", [])
+    pours = pcb.get("pours", [])
 
     nx = max(28, min(84, int(grid_nx)))
     ny = max(22, min(72, int(round(nx * (h_mm / w_mm)))))
@@ -92,6 +93,16 @@ def solve_pcb_thermal_and_pdn(
 
     k_grid = np.full((ny, nx), k_base, dtype=np.float64)
     q_grid = np.zeros((ny, nx), dtype=np.float64)  # Total power [W] injected per cell
+
+    # Boost thermal spreading on explicit PCB copper pours
+    pour_mask = np.zeros((ny, nx), dtype=bool)
+    for pr in pours:
+        ix0 = max(0, min(nx - 1, int((float(pr.get("x0", 0)) / w_mm) * nx)))
+        ix1 = max(ix0, min(nx - 1, int((float(pr.get("x1", 0)) / w_mm) * nx)))
+        iy0 = max(0, min(ny - 1, int((float(pr.get("y0", 0)) / h_mm) * ny)))
+        iy1 = max(iy0, min(ny - 1, int((float(pr.get("y1", 0)) / h_mm) * ny)))
+        pour_mask[iy0 : iy1 + 1, ix0 : ix1 + 1] = True
+        k_grid[iy0 : iy1 + 1, ix0 : ix1 + 1] = np.minimum(105.0, k_grid[iy0 : iy1 + 1, ix0 : ix1 + 1] + 6.5 * copper_oz)
 
     # Boost thermal conductivity along copper tracks & thermal vias
     for tr in tracks:
@@ -146,6 +157,8 @@ def solve_pcb_thermal_and_pdn(
                 "pkg": pkg,
                 "xMm": round(cx, 2),
                 "yMm": round(cy, 2),
+                "fw": fw,
+                "fh": fh,
                 "powerW": round(p_w, 5),
                 "ix0": ix0,
                 "ix1": ix1,
@@ -195,11 +208,18 @@ def solve_pcb_thermal_and_pdn(
     dt_vec = spla.spsolve(A_th, q_grid.ravel())
     t_mat = ambient_c + dt_vec.reshape((ny, nx))
 
+    via_xy = [(float(v[0]), float(v[1])) for v in vias] if vias else []
     hotspots: list[dict[str, Any]] = []
     for item in comp_thermal_table:
         sub = t_mat[item["iy0"] : item["iy1"] + 1, item["ix0"] : item["ix1"] + 1]
         t_board_local = float(np.max(sub)) if sub.size else ambient_c
         r_jc = estimate_rtheta_jc(item["pkg"], item["des"])
+        half_w = item["fw"] * 0.5 + 1.0
+        half_h = item["fh"] * 0.5 + 1.0
+        cx_i, cy_i = item["xMm"], item["yMm"]
+        nearby_vias = sum(1 for vx, vy in via_xy if abs(vx - cx_i) <= half_w and abs(vy - cy_i) <= half_h)
+        if nearby_vias >= 2:
+            r_jc = r_jc / (1.0 + 0.08 * min(8, nearby_vias))
         t_junc = t_board_local + item["powerW"] * r_jc
         tj_limit = 125.0 if item["des"].startswith(("U", "Q", "M", "D")) else 105.0
         status = "CRITICAL" if t_junc >= tj_limit - 10.0 else ("WARN" if t_junc >= 75.0 else "PASS")
@@ -211,6 +231,7 @@ def solve_pcb_thermal_and_pdn(
                 "xMm": item["xMm"],
                 "yMm": item["yMm"],
                 "powerW": item["powerW"],
+                "nearbyVias": nearby_vias,
                 "tBoardC": round(t_board_local, 2),
                 "tJunctionC": round(t_junc, 2),
                 "tjLimitC": tj_limit,
@@ -227,7 +248,10 @@ def solve_pcb_thermal_and_pdn(
     sheet_sigma = (t_cu_1_m * (1.0 + 0.45 * max(0, layers - 2))) / rho_cu  # S (sheet conductance)
 
     sigma_grid = np.full((ny, nx), sheet_sigma * 0.22, dtype=np.float64)
+    if pours:
+        sigma_grid = np.where(pour_mask, sheet_sigma * 1.45, sigma_grid)
     track_reports: list[dict[str, Any]] = []
+    routed_net_agg: dict[str, dict[str, Any]] = {}
     total_load_a = max(0.08, sum(abs(v) for k, v in comp_current_a.items() if not k.startswith("V")))
     if total_load_a > 8.0:
         total_load_a = min(6.0, total_load_a * 0.5)
@@ -272,6 +296,13 @@ def solve_pcb_thermal_and_pdn(
                     "status": "WARN" if (v_drop_mv > 65.0 or j_a_mm2 > 35.0 or dt_ipc > 20.0) else "PASS",
                 }
             )
+            agg = routed_net_agg.setdefault(
+                net_name,
+                {"net": net_name, "lengthMm": 0.0, "widths": [], "layers": set()},
+            )
+            agg["lengthMm"] += len_mm
+            agg["widths"].append(tw_mm)
+            agg["layers"].add(int(tr.get("lyr", 1)))
 
     track_reports.sort(key=lambda r: r["irDropMv"], reverse=True)
 
@@ -341,6 +372,19 @@ def solve_pcb_thermal_and_pdn(
         # Normalize 2D PDN display map peak to worst-case lumped + plane drop
         ir_drop_mv_mat = ir_drop_mv_mat * (max_ir_mv / float(np.max(ir_drop_mv_mat)))
 
+    routed_nets_list = [
+        {
+            "net": v["net"],
+            "lengthMm": round(v["lengthMm"], 2),
+            "avgWidthMm": round(sum(v["widths"]) / max(1, len(v["widths"])), 3),
+            "viaTransitions": max(0, len(v["layers"]) - 1),
+            "layers": sorted(v["layers"]),
+            "isDiffCandidate": any(k in v["net"].upper() for k in ("DP", "DM", "D+", "D-", "MIPI", "CSI", "PCIE", "TX", "RX", "CLK", "DIFF")),
+        }
+        for v in routed_net_agg.values()
+    ]
+    routed_nets_list.sort(key=lambda r: (r["isDiffCandidate"], r["lengthMm"]), reverse=True)
+
     return {
         "gridNx": nx,
         "gridNy": ny,
@@ -350,6 +394,9 @@ def solve_pcb_thermal_and_pdn(
         "convectionH": convection_h,
         "copperOz": copper_oz,
         "layerCount": layers,
+        "copperPourCount": len(pours),
+        "viaCount": len(vias),
+        "routedNets": routed_nets_list[:20],
         "thermal": {
             "minBoardC": round(min_temp_c, 2),
             "maxBoardC": round(max_temp_c, 2),

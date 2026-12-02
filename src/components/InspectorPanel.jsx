@@ -63,6 +63,11 @@ export default function InspectorPanel({
   onSiConfigChange,
   onReSolveSi,
   dfmChecks,
+  bomCost,
+  onJumpToPcb,
+  onSelectPartDes,
+  onExportEpro2,
+  exportBusy = false,
   simRunning,
   gatewayInfo,
   selectedModel,
@@ -166,7 +171,14 @@ export default function InspectorPanel({
               {/* Selected Component Property Table */}
               {selectedPart && (
                 <>
-                  <div className="es-section-head">选中元件属性 ({selectedPart.des})</div>
+                  <div className="es-section-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>选中元件属性 ({selectedPart.des})</span>
+              {onJumpToPcb && (
+                <button type="button" className="es-chip" onClick={() => onJumpToPcb(selectedPart.des)} title="在 PCB 热与压降视图中定位并高亮该器件">
+                  定位 PCB
+                </button>
+              )}
+            </div>
                   <table className="es-prop-table mono">
                     <tbody>
                       <tr>
@@ -310,6 +322,8 @@ export default function InspectorPanel({
               pcbEnv={pcbEnv}
               onPcbEnvChange={onPcbEnvChange}
               onReSolvePcb={onReSolvePcb}
+              selectedPartDes={selectedPart?.des || null}
+              onSelectPartDes={onSelectPartDes}
               simRunning={simRunning}
             />
           )}
@@ -321,6 +335,7 @@ export default function InspectorPanel({
               siConfig={siConfig}
               onSiConfigChange={onSiConfigChange}
               onReSolveSi={onReSolveSi}
+              pcbPhysics={pcbPhysics}
               simRunning={simRunning}
             />
           )}
@@ -333,6 +348,9 @@ export default function InspectorPanel({
               pcbPhysics={pcbPhysics}
               siResult={siResult}
               dfmChecks={dfmChecks}
+              bomCost={bomCost}
+              onExportEpro2={onExportEpro2}
+              exportBusy={exportBusy}
             />
           )}
         </div>

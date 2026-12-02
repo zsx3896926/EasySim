@@ -7,6 +7,9 @@ export default function BomDfmView({
   pcbPhysics,
   siResult,
   dfmChecks,
+  bomCost = null,
+  onExportEpro2,
+  exportBusy = false,
   renderMode = 'full', // 'canvas' | 'inspector' | 'full'
 }) {
   const bom = project?.bom || [];
@@ -63,9 +66,27 @@ export default function BomDfmView({
           <ShieldCheck size={13} color="var(--pass)" weight="fill" />
           <span>立创商城 BOM 配单与器件电热降额总表 ({bom.length} 项)</span>
         </div>
-        <button type="button" className="es-tbtn es-tbtn-outline" onClick={exportSignoffReport}>
-          <DownloadSimple size={12} /> 导出签核报告 (.md)
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          {bomCost && (
+            <span className="es-chip es-chip-pass" title={`BOM 预估总价 ¥${bomCost.totalCostCny}，基础库占比 ${bomCost.basicRatioPct}%`}>
+              ¥{Number(bomCost.totalCostCny || 0).toFixed(2)} | 基础库 {Number(bomCost.basicRatioPct || 0).toFixed(0)}%
+            </span>
+          )}
+          {onExportEpro2 && (
+            <button
+              type="button"
+              className="es-tbtn es-tbtn-outline"
+              onClick={onExportEpro2}
+              disabled={exportBusy}
+              title="将本次 AI ECO 改型与仿真参数无损回写并导出 .epro2 工程包"
+            >
+              <DownloadSimple size={12} /> {exportBusy ? '导出中...' : '回写导出 .epro2'}
+            </button>
+          )}
+          <button type="button" className="es-tbtn es-tbtn-outline" onClick={exportSignoffReport}>
+            <DownloadSimple size={12} /> 导出签核报告 (.md)
+          </button>
+        </div>
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto' }}>

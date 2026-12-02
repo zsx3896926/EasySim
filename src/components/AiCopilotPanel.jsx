@@ -104,6 +104,7 @@ export default function AiCopilotPanel({
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [optBusy, setOptBusy] = useState(false);
+  const [paretoBusy, setParetoBusy] = useState(false);
   const [appliedIdx, setAppliedIdx] = useState({});
   const feedRef = useRef(null);
 
@@ -183,6 +184,47 @@ export default function AiCopilotPanel({
       }, 40);
     } finally {
       setOptBusy(false);
+    }
+  };
+
+  const handleParetoOptimize = async () => {
+    if (!verifyPayload?.project || paretoBusy || optBusy || streaming) return;
+    setParetoBusy(true);
+    try {
+      const resp = await fetch('/api/optimize/pareto', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(verifyPayload),
+      });
+      const data = await resp.json();
+      const frontier = data.frontier || [];
+      if (!resp.ok) throw new Error(data.error || 'Pareto optimize failed');
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          modelUsed: `Pareto 多目标寻优 (${data.evaluatedCount || 0} 组)`,
+          content:
+            frontier.length > 0
+              ? `已自动并行求解 ${data.evaluatedCount || 0} 组参数组合，筛选出 ${frontier.length} 个帕累托最优解 (耗时 ${data.elapsedMs || 0} ms)：`
+              : '未发现优于当前基线的帕累托候选方案。',
+          paretoFrontier: frontier,
+        },
+      ]);
+      setTimeout(() => {
+        if (feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight;
+      }, 40);
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          modelUsed: 'ERROR',
+          content: `帕累托寻优失败: ${err.message}`,
+        },
+      ]);
+    } finally {
+      setParetoBusy(false);
     }
   };
 
@@ -284,20 +326,31 @@ export default function AiCopilotPanel({
   return (
     <div className="es-ai-wrap">
       <div className="es-ai-toolbar">
-        <button
-          type="button"
-          className="es-tbtn es-tbtn-outline"
-          disabled={optBusy || streaming || !verifyPayload?.project}
-          onClick={handleInstantOptimize}
-          title="使用本地求解器预演并生成经过物理校验的修改方案"
-        >
-          <Lightning size={12} color="var(--warn)" weight="fill" /> {optBusy ? '预演中...' : '物理预演优化'}
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <button
+            type="button"
+            className="es-tbtn es-tbtn-outline"
+            disabled={optBusy || paretoBusy || streaming || !verifyPayload?.project}
+            onClick={handleInstantOptimize}
+            title="使用本地求解器预演并生成经过物理校验的修改方案"
+          >
+            <Lightning size={12} color="var(--warn)" weight="fill" /> {optBusy ? '预演中...' : '物理预演'}
+          </button>
+          <button
+            type="button"
+            className="es-tbtn es-tbtn-outline"
+            disabled={paretoBusy || optBusy || streaming || !verifyPayload?.project}
+            onClick={handleParetoOptimize}
+            title="在成本 / 基础库占比 / 结温 / 纹波间自主搜索帕累托前沿"
+          >
+            <ShieldCheck size={12} color="var(--pass)" weight="fill" /> {paretoBusy ? '寻优中...' : '帕累托寻优'}
+          </button>
+        </div>
 
         <div className="es-toolbar-inline">
           <select
             className="es-select"
-            style={{ height: 23, padding: '0 5px', fontSize: 10.5, maxWidth: 118 }}
+            style={{ height: 23, padding: '0 5px', fontSize: 10.5, maxWidth: 104 }}
             value={selectedModel}
             onChange={(e) => onSelectModel(e.target.value)}
             title="模型路由"
@@ -392,6 +445,68 @@ export default function AiCopilotPanel({
                       </>
                     )}
                   </button>
+                </div>
+              )}
+
+              {Array.isArray(m.paretoFrontier) && m.paretoFrontier.length > 0 && (
+                <div className="es-eco-box" style={{ padding: 6 }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, marginBottom: 4, color: 'var(--text-primary)' }}>
+                    帕累托权衡方案表 (BOM / 热 / 电多目标)
+                  </div>
+                  <div style={{ overflowX: 'auto' }}>
+                    <table className="es-table" style={{ fontSize: 10 }}>
+                      <thead>
+                        <tr>
+                          <th>策略</th>
+                          <th>BOM¥/基础</th>
+                          <th>Tj / 纹波</th>
+                          <th>操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {m.paretoFrontier.map((cand, cIdx) => {
+                          const key = `${idx}-${cIdx}`;
+                          return (
+                            <tr key={key}>
+                              <td>
+                                <div style={{ fontWeight: 600 }}>{cand.strategyTag || cand.title}</div>
+                                <div className="mono" style={{ color: 'var(--text-muted)', fontSize: 9 }}>
+                                  {cand.railName}={cand.railVoltageV}V
+                                </div>
+                              </td>
+                              <td className="mono">
+                                ¥{Number(cand.bomCostCny || 0).toFixed(2)}
+                                <div style={{ color: 'var(--text-muted)', fontSize: 9 }}>
+                                  {Number(cand.basicRatioPct || 0).toFixed(0)}% 基础
+                                </div>
+                              </td>
+                              <td className="mono">
+                                <span style={{ color: cand.maxTjC <= 85 ? 'var(--pass)' : cand.maxTjC <= 105 ? 'var(--warn)' : 'var(--crit)' }}>
+                                  {cand.maxTjC}°C
+                                </span>
+                                <div style={{ color: 'var(--text-muted)', fontSize: 9 }}>
+                                  {cand.rippleMv}mV
+                                </div>
+                              </td>
+                              <td>
+                                <button
+                                  type="button"
+                                  className={appliedIdx[key] ? 'es-tbtn es-tbtn-outline' : 'es-tbtn es-tbtn-primary'}
+                                  style={{ height: 20, padding: '0 6px', fontSize: 10 }}
+                                  onClick={() => {
+                                    onApplyAiAction(cand.action);
+                                    setAppliedIdx((prev) => ({ ...prev, [key]: true }));
+                                  }}
+                                >
+                                  {appliedIdx[key] ? '已用' : '应用'}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
             </div>

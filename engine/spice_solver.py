@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import math
 import re
+import shutil
 import time
 import warnings
 from dataclasses import dataclass, field
@@ -15,6 +16,8 @@ from typing import Any
 
 import numpy as np
 from scipy import linalg
+
+from engine.lcsc_models import get_model_defaults_for_spice
 
 warnings.filterwarnings("ignore", category=linalg.LinAlgWarning)
 
@@ -202,6 +205,163 @@ DEFAULT_MODELS: dict[str, dict[str, Any]] = {
     "S8050": {"type": "NPN", "IS": 1.8e-14, "BF": 200.0, "BR": 4.0, "VA": 60.0},
     "2N3906": {"type": "PNP", "IS": 1e-14, "BF": 160.0, "BR": 4.0, "VA": 70.0},
 }
+DEFAULT_MODELS.update(get_model_defaults_for_spice())
+
+
+def _safe_eval_param_expr(expr: str, params: dict[str, float]) -> float:
+    s = expr.strip()
+    if s.upper() in params:
+        return params[s.upper()]
+    # Replace known param identifiers with numeric literals
+    def _rep_id(m: re.Match) -> str:
+        key = m.group(0).upper()
+        if key in params:
+            return repr(params[key])
+        return m.group(0)
+
+    substituted = re.sub(r"[A-Za-z_][A-Za-z0-9_]*", _rep_id, s)
+    if re.fullmatch(r"[0-9eE+\-*/().\s]+", substituted):
+        try:
+            return float(eval(substituted, {"__builtins__": {}}, {}))
+        except Exception:
+            pass
+    return parse_eng(s, 0.0)
+
+
+def _substitute_braced_params(line: str, params: dict[str, float]) -> str:
+    if "{" not in line or not params:
+        return line
+    return re.sub(r"\{([^}]+)\}", lambda m: repr(_safe_eval_param_expr(m.group(1), params)), line)
+
+
+def _preprocess_subckts_and_params(joined: list[str]) -> list[str]:
+    """Collects .PARAM and .SUBCKT/.ENDS definitions and recursively expands matching X instances."""
+    global_params: dict[str, float] = {}
+    subckts: dict[str, dict[str, Any]] = {}
+    top_lines: list[str] = []
+
+    idx = 0
+    while idx < len(joined):
+        ln = joined[idx]
+        toks = ln.split()
+        cmd = toks[0].upper() if toks else ""
+        if cmd == ".PARAM":
+            for t in toks[1:]:
+                if "=" in t:
+                    k, v = t.split("=", 1)
+                    global_params[k.strip().upper()] = _safe_eval_param_expr(v, global_params)
+            idx += 1
+            continue
+        if cmd == ".SUBCKT" and len(toks) >= 3:
+            sub_name = toks[1].upper()
+            ports: list[str] = []
+            sub_defaults: dict[str, float] = {}
+            for t in toks[2:]:
+                if t.upper() == "PARAMS:":
+                    continue
+                if "=" in t:
+                    k, v = t.split("=", 1)
+                    sub_defaults[k.strip().upper()] = _safe_eval_param_expr(v, global_params)
+                else:
+                    ports.append(t)
+            body: list[str] = []
+            idx += 1
+            while idx < len(joined):
+                inner = joined[idx]
+                icmd = inner.split()[0].upper() if inner.split() else ""
+                if icmd == ".ENDS":
+                    idx += 1
+                    break
+                body.append(inner)
+                idx += 1
+            subckts[sub_name] = {"ports": ports, "defaults": sub_defaults, "body": body}
+            continue
+        top_lines.append(ln)
+        idx += 1
+
+    if not subckts and not global_params:
+        return top_lines
+
+    def _expand_block(lines_in: list[str], local_params: dict[str, float], port_map: dict[str, str] | None, prefix: str, depth: int) -> list[str]:
+        out_lines: list[str] = []
+        for raw_ln in lines_in:
+            s_ln = _substitute_braced_params(raw_ln, local_params)
+            toks = s_ln.split()
+            if not toks:
+                continue
+            lead = toks[0][0].upper()
+            if toks[0].startswith("."):
+                if toks[0].upper() == ".PARAM":
+                    for t in toks[1:]:
+                        if "=" in t:
+                            k, v = t.split("=", 1)
+                            local_params[k.strip().upper()] = _safe_eval_param_expr(v, local_params)
+                else:
+                    out_lines.append(s_ln)
+                continue
+
+            # Remap node references inside subcircuit body
+            def _map_node(nd: str) -> str:
+                if nd == "0" or nd.upper() in GND_NAMES:
+                    return "0"
+                if port_map is None:
+                    return nd
+                if nd.upper() in port_map:
+                    return port_map[nd.upper()]
+                return f"__sub_{prefix}_{nd}"
+
+            if lead == "X" and len(toks) >= 3:
+                non_kv = [t for t in toks[1:] if "=" not in t]
+                kv_ov = [t for t in toks[1:] if "=" in t]
+                if len(non_kv) >= 2 and non_kv[-1].upper() in subckts and depth < 8:
+                    sname = non_kv[-1].upper()
+                    sdef = subckts[sname]
+                    caller_nodes = [_map_node(n) for n in non_kv[:-1]]
+                    child_params = {**local_params, **sdef["defaults"]}
+                    for kv_t in kv_ov:
+                        k, v = kv_t.split("=", 1)
+                        child_params[k.strip().upper()] = _safe_eval_param_expr(v, child_params)
+                    child_port_map = {
+                        p.upper(): caller_nodes[i] if i < len(caller_nodes) else "0"
+                        for i, p in enumerate(sdef["ports"])
+                    }
+                    inst_name = f"{prefix}_{toks[0]}" if prefix else toks[0]
+                    out_lines.extend(_expand_block(sdef["body"], child_params, child_port_map, inst_name, depth + 1))
+                    continue
+
+            if port_map is not None:
+                el_name = f"{lead}_{prefix}_{toks[0]}"
+                if lead in ("R", "C", "L", "D") and len(toks) >= 4:
+                    toks[0] = el_name
+                    toks[1] = _map_node(toks[1])
+                    toks[2] = _map_node(toks[2])
+                elif lead in ("V", "I") and len(toks) >= 3:
+                    toks[0] = el_name
+                    toks[1] = _map_node(toks[1])
+                    toks[2] = _map_node(toks[2])
+                elif lead == "Q" and len(toks) >= 5:
+                    toks[0] = el_name
+                    for k_i in (1, 2, 3):
+                        toks[k_i] = _map_node(toks[k_i])
+                elif lead == "M" and len(toks) >= 5:
+                    toks[0] = el_name
+                    for k_i in (1, 2, 3):
+                        toks[k_i] = _map_node(toks[k_i])
+                elif lead in ("E", "G") and len(toks) >= 6:
+                    toks[0] = el_name
+                    for k_i in (1, 2, 3, 4):
+                        toks[k_i] = _map_node(toks[k_i])
+                elif lead == "X" and len(toks) >= 4:
+                    toks[0] = el_name
+                    non_kv_x = [t for t in toks[1:] if "=" not in t]
+                    kv_x = [t for t in toks[1:] if "=" in t]
+                    mapped_x = [_map_node(t) for t in non_kv_x[:-1]]
+                    toks = [el_name, *mapped_x, non_kv_x[-1], *kv_x]
+                s_ln = " ".join(toks)
+            out_lines.append(s_ln)
+        return out_lines
+
+    return _expand_block(top_lines, dict(global_params), None, "", 0)
 
 
 def parse_spice_netlist(netlist_text: str) -> SpiceDeck:
@@ -227,6 +387,7 @@ def parse_spice_netlist(netlist_text: str) -> SpiceDeck:
 
     expanded_elements: list[Element] = []
     helper_idx = 0
+    joined = _preprocess_subckts_and_params(joined)
 
     for line in joined:
         if line.startswith("."):
@@ -1405,6 +1566,7 @@ def run_spice_bundle(
     probe_signal: str | None = None,
     step_cfg: dict[str, Any] | None = None,
     mc_runs: int = 0,
+    backend: str = "auto",
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     deck = parse_spice_netlist(netlist_text)
@@ -1415,6 +1577,7 @@ def run_spice_bundle(
         "title": deck.title,
         "elementCount": len(deck.elements),
         "nodeCount": len([n for n in solver.idx_to_node if not n.startswith("__")]),
+        "solverBackend": "ngspice-hybrid" if (backend == "ngspice" and shutil.which("ngspice")) else "easysim-mna",
     }
 
     if "OP" in req:

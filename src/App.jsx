@@ -5,6 +5,8 @@ import {
   Circuitry,
   Code,
   Cpu,
+  Crop,
+  DownloadSimple,
   Eye,
   Fire,
   Lightning,
@@ -49,6 +51,9 @@ export default function App() {
   const [showOpBadges, setShowOpBadges] = useState(true);
   const [schZoom, setSchZoom] = useState(1.0);
   const [selectedPart, setSelectedPart] = useState(null);
+  const [boxSelectMode, setBoxSelectMode] = useState(false);
+  const [subcircuitInfo, setSubcircuitInfo] = useState(null); // { active, fullNetlist, subSheet, selectedDesignators, boundaryNets }
+  const [epro2ExportBusy, setEpro2ExportBusy] = useState(false);
   const [pcbFieldMode, setPcbFieldMode] = useState('THERMAL'); // 'THERMAL' | 'PDN'
 
   const [netlist, setNetlist] = useState('');
@@ -164,6 +169,8 @@ export default function App() {
       setActiveProject(proj);
       setActiveSheetIdx(0);
       setSelectedPart(null);
+      setBoxSelectMode(false);
+      setSubcircuitInfo(null);
       setSchZoom(1.0);
       setNetlist(proj.spiceNetlist || '');
       setActiveProbes(proj.defaultProbes || []);
@@ -308,6 +315,120 @@ export default function App() {
     await runFullSimulation(activeProject, nextNet, nextEnv, nextSi, true);
   };
 
+  const handleRunSubcircuit = async (sheetIndex, selectedDes) => {
+    if (!activeProject || !Array.isArray(selectedDes) || selectedDes.length === 0) return;
+    setSimRunning(true);
+    setErrorBanner('');
+    try {
+      const savedFullNetlist = subcircuitInfo?.active ? subcircuitInfo.fullNetlist : netlist;
+      const resp = await fetch('/api/simulate/subcircuit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: activeProject,
+          sheetIndex,
+          selectedDes,
+          analyses: ['OP', 'TRAN', 'AC'],
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.netlist) throw new Error(data.error || 'Subcircuit simulation failed');
+      setNetlist(data.netlist);
+      if (Array.isArray(data.defaultProbes) && data.defaultProbes.length > 0) {
+        setActiveProbes(data.defaultProbes);
+      }
+      setSubcircuitInfo({
+        active: true,
+        fullNetlist: savedFullNetlist,
+        subSheet: data.subSheet || null,
+        selectedDesignators: data.selectedDesignators || selectedDes,
+        boundaryNets: data.boundaryNets || [],
+        summary: data.summary || '',
+      });
+      setBoxSelectMode(false);
+      await runFullSimulation(activeProject, data.netlist, pcbEnv, siConfig, true);
+    } catch (err) {
+      setErrorBanner(`子电路提取失败: ${err.message}`);
+    } finally {
+      setSimRunning(false);
+    }
+  };
+
+  const handleRestoreFullNetlist = async () => {
+    if (!activeProject || !subcircuitInfo?.fullNetlist) {
+      setSubcircuitInfo(null);
+      return;
+    }
+    const restored = subcircuitInfo.fullNetlist;
+    setSubcircuitInfo(null);
+    setNetlist(restored);
+    setActiveProbes(activeProject.defaultProbes || []);
+    await runFullSimulation(activeProject, restored, pcbEnv, siConfig, false);
+  };
+
+  const handleSelectPartDes = useCallback(
+    (des) => {
+      if (!des) {
+        setSelectedPart(null);
+        return;
+      }
+      const sheetsList = activeProject?.sheets || [];
+      let found = null;
+      for (const sh of sheetsList) {
+        const hit = (sh.parts || []).find((p) => p.des === des);
+        if (hit) {
+          found = hit;
+          break;
+        }
+      }
+      setSelectedPart(found || { des });
+    },
+    [activeProject]
+  );
+
+  const handleJumpToPcb = useCallback(
+    (des) => {
+      handleSelectPartDes(des);
+      setWorkspaceTab('PCB_PHYS');
+    },
+    [handleSelectPartDes]
+  );
+
+  const handleExportEpro2 = async () => {
+    if (!activeProject || epro2ExportBusy) return;
+    setEpro2ExportBusy(true);
+    setErrorBanner('');
+    try {
+      const resp = await fetch('/api/export/epro2', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: activeProject,
+          netlist,
+          pcbEnv,
+          siConfig,
+        }),
+      });
+      if (!resp.ok) {
+        const errJson = await resp.json().catch(() => ({}));
+        throw new Error(errJson.error || `HTTP ${resp.status}`);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${activeProject.id || 'easysim_project'}_easysim_eco.epro2`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setErrorBanner(`回写导出 .epro2 失败: ${err.message}`);
+    } finally {
+      setEpro2ExportBusy(false);
+    }
+  };
+
   const handleImportFile = async (file) => {
     setImportBusy(true);
     setErrorBanner('');
@@ -415,11 +536,14 @@ export default function App() {
 
   const schematicProject = useMemo(() => {
     if (!activeProject) return null;
+    if (subcircuitInfo?.active && subcircuitInfo.subSheet) {
+      return { ...activeProject, sheets: [subcircuitInfo.subSheet] };
+    }
     if (simData?.synthesizedSheet) {
       return { ...activeProject, sheets: [simData.synthesizedSheet] };
     }
     return activeProject;
-  }, [activeProject, simData?.synthesizedSheet]);
+  }, [activeProject, simData?.synthesizedSheet, subcircuitInfo]);
 
   const sheets = schematicProject?.sheets || [];
   const safeSheetIdx = Math.min(activeSheetIdx, Math.max(0, sheets.length - 1));
@@ -471,6 +595,16 @@ export default function App() {
                   }}
                 >
                   <span>导入嘉立创工程 (.epro2)...</span>
+                </button>
+                <button
+                  type="button"
+                  className="es-menu-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    handleExportEpro2();
+                  }}
+                >
+                  <span>回写导出 ECO 工程 (.epro2)...</span>
                 </button>
                 <div className="es-menu-sep" />
                 {projects.map((p) => (
@@ -673,6 +807,23 @@ export default function App() {
                   >
                     <Lightning size={13} /> .OP 电位
                   </button>
+                  <button
+                    type="button"
+                    className={`es-tbtn ${boxSelectMode ? 'active' : ''}`}
+                    onClick={() => setBoxSelectMode((v) => !v)}
+                    title="框选原理图局部器件并提取独立子电路仿真 (也可按住 Shift 框选)"
+                  >
+                    <Crop size={13} /> 框选仿真
+                  </button>
+                  <button
+                    type="button"
+                    className="es-tbtn"
+                    onClick={handleExportEpro2}
+                    disabled={epro2ExportBusy || !activeProject}
+                    title="将仿真/AI ECO 改动回写并导出 .epro2 工程包"
+                  >
+                    <DownloadSimple size={13} /> {epro2ExportBusy ? '导出中...' : '回写 .epro2'}
+                  </button>
                   <button type="button" className="es-tbtn" onClick={() => setSchZoom((z) => Math.min(3.5, z * 1.2))} title="放大原理图">
                     <MagnifyingGlassPlus size={13} />
                   </button>
@@ -841,6 +992,11 @@ export default function App() {
                   onZoomChange={setSchZoom}
                   selectedPartDes={selectedPart?.des || null}
                   onSelectPart={setSelectedPart}
+                  boxSelectMode={boxSelectMode}
+                  onBoxSelectModeChange={setBoxSelectMode}
+                  onRunSubcircuit={handleRunSubcircuit}
+                  subcircuitActive={Boolean(subcircuitInfo?.active)}
+                  onRestoreFullNetlist={handleRestoreFullNetlist}
                 />
                 <div
                   className="es-split-handle"
@@ -876,6 +1032,11 @@ export default function App() {
                 onZoomChange={setSchZoom}
                 selectedPartDes={selectedPart?.des || null}
                 onSelectPart={setSelectedPart}
+                boxSelectMode={boxSelectMode}
+                onBoxSelectModeChange={setBoxSelectMode}
+                onRunSubcircuit={handleRunSubcircuit}
+                subcircuitActive={Boolean(subcircuitInfo?.active)}
+                onRestoreFullNetlist={handleRestoreFullNetlist}
               />
             )
           )}
@@ -890,6 +1051,8 @@ export default function App() {
               pcbEnv={pcbEnv}
               onPcbEnvChange={setPcbEnv}
               onReSolvePcb={handleReSolvePcb}
+              selectedPartDes={selectedPart?.des || null}
+              onSelectPartDes={handleSelectPartDes}
               simRunning={simRunning}
             />
           )}
@@ -901,6 +1064,7 @@ export default function App() {
               siConfig={siConfig}
               onSiConfigChange={setSiConfig}
               onReSolveSi={handleReSolveSi}
+              pcbPhysics={simData?.pcbPhysics}
               simRunning={simRunning}
             />
           )}
@@ -913,6 +1077,9 @@ export default function App() {
               pcbPhysics={simData?.pcbPhysics}
               siResult={simData?.si}
               dfmChecks={simData?.dfmChecks}
+              bomCost={simData?.bomCost}
+              onExportEpro2={handleExportEpro2}
+              exportBusy={epro2ExportBusy}
             />
           )}
         </main>
@@ -941,6 +1108,11 @@ export default function App() {
             onSiConfigChange={setSiConfig}
             onReSolveSi={handleReSolveSi}
             dfmChecks={simData?.dfmChecks}
+            bomCost={simData?.bomCost}
+            onJumpToPcb={handleJumpToPcb}
+            onSelectPartDes={handleSelectPartDes}
+            onExportEpro2={handleExportEpro2}
+            exportBusy={epro2ExportBusy}
             simRunning={simRunning}
             gatewayInfo={gatewayInfo}
             selectedModel={selectedModel}
