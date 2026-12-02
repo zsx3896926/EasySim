@@ -74,6 +74,34 @@ const gatewayState = {
   lastVerifiedModel: '',
 };
 
+const bridgeState = {
+  clients: new Set(),
+  lastEvent: null,
+  history: [],
+};
+
+function broadcastBridgeEvent(evt) {
+  const rec = {
+    id: `br-${Date.now()}`,
+    ts: new Date().toISOString(),
+    source: evt.source || 'jlceda-pro',
+    eventType: evt.eventType || 'sync',
+    payload: evt.payload || {},
+    summary: evt.summary || '已收到实时桥接同步事件',
+  };
+  bridgeState.lastEvent = rec;
+  bridgeState.history = [rec, ...bridgeState.history.slice(0, 14)];
+  const msg = `data: ${JSON.stringify(rec)}\n\n`;
+  for (const res of bridgeState.clients) {
+    try {
+      res.write(msg);
+    } catch {
+      bridgeState.clients.delete(res);
+    }
+  }
+  return rec;
+}
+
 async function refreshGatewayModels() {
   if (!gatewayState.key) return gatewayState.models;
   try {
@@ -744,7 +772,7 @@ function sendJson(res, code, obj) {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Headers': 'Content-Type, X-Filename',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
   });
   res.end(JSON.stringify(obj));
 }
@@ -1345,6 +1373,114 @@ const server = http.createServer(async (req, res) => {
         opNodes: body.opNodes || null,
       });
       sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/simulate/regulator-subcircuit' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      if (!proj) {
+        sendJson(res, 400, { error: 'Project required for regulator subcircuit extraction' });
+        return;
+      }
+      const result = await physics.call({
+        action: 'extract_regulator_subcircuit',
+        project: proj,
+        netlist: body.netlist || proj.spiceNetlist || '',
+        regulatorDes: body.regulatorDes || body.des || '',
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/simulate/power-sequencing' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      const result = await physics.call({
+        action: 'power_sequencing',
+        project: proj || {},
+        netlist: body.netlist || proj?.spiceNetlist || '',
+        powerTree: body.powerTree || null,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/simulate/pdn-cavity' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      const result = await physics.call({
+        action: 'pdn_cavity',
+        project: proj || {},
+        pcb: body.pcb || proj?.pcb || {},
+        siConfig: body.siConfig || proj?.siConfig || {},
+        stackupId: body.stackupId || body.siConfig?.stackupId || proj?.siConfig?.stackupId || 'JLC04161H-7628',
+        viaDrillMm: body.viaDrillMm ?? 0.25,
+        antipadMm: body.antipadMm ?? 0.65,
+        viaLenMm: body.viaLenMm ?? 1.6,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/vault/models' && req.method === 'GET') {
+      const result = await physics.call({ action: 'vault_list' });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/vault/models' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = await physics.call({ action: 'vault_save', model: body });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname.startsWith('/api/vault/models/') && req.method === 'DELETE') {
+      const id = decodeURIComponent(pathname.slice('/api/vault/models/'.length));
+      const result = await physics.call({ action: 'vault_delete', id });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/bridge/status' && req.method === 'GET') {
+      sendJson(res, 200, {
+        connectedClients: bridgeState.clients.size,
+        pushEndpoint: `http://127.0.0.1:${PORT}/api/bridge/push`,
+        pluginUrl: `http://127.0.0.1:${PORT}/api/bridge/plugin.js`,
+        lastEvent: bridgeState.lastEvent,
+        historyCount: bridgeState.history.length,
+      });
+      return;
+    }
+
+    if (pathname === '/api/bridge/events' && req.method === 'GET') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+        'Access-Control-Allow-Origin': '*',
+      });
+      bridgeState.clients.add(res);
+      res.write(`data: ${JSON.stringify({ eventType: 'connected', clients: bridgeState.clients.size })}\n\n`);
+      req.on('close', () => bridgeState.clients.delete(res));
+      return;
+    }
+
+    if (pathname === '/api/bridge/push' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const rec = broadcastBridgeEvent(body);
+      sendJson(res, 200, { ok: true, event: rec, deliveredTo: bridgeState.clients.size });
+      return;
+    }
+
+    if (pathname === '/api/bridge/plugin.js' && req.method === 'GET') {
+      const script = `// EasySim Live JLCEDA Pro Bridge Script\nexport async function pushDesignDeltaToEasySim(delta) {\n  return fetch('http://127.0.0.1:${PORT}/api/bridge/push', {\n    method: 'POST',\n    headers: { 'Content-Type': 'application/json' },\n    body: JSON.stringify({ source: 'jlceda-pro', eventType: 'eco_patch', payload: delta, summary: 'JLCEDA Pro 实时推图: ' + (delta.note || 'ECO 参数已同步') }),\n  }).then((r) => r.json());\n}\n`;
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="easysim_jlceda_bridge.js"',
+      });
+      res.end(script);
       return;
     }
 

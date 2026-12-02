@@ -1,7 +1,20 @@
 import React, { useState } from 'react';
 import { FolderOpen, Key, UploadSimple, X } from '@phosphor-icons/react';
 
-export function ImportModal({ open, onClose, localCandidates, onImportFile, onImportPath, onImportModelFile, modelStatusMsg = '', busy }) {
+export function ImportModal({
+  open,
+  onClose,
+  localCandidates,
+  onImportFile,
+  onImportPath,
+  onImportModelFile,
+  modelStatusMsg = '',
+  busy,
+  vaultModels = [],
+  onDeleteVaultModel,
+  bridgeStatus = null,
+  onTestBridgePush,
+}) {
   const [customPath, setCustomPath] = useState('');
 
   if (!open) return null;
@@ -140,6 +153,96 @@ export function ImportModal({ open, onClose, localCandidates, onImportFile, onIm
               </div>
             </div>
           )}
+
+          {/* Phase 9: 本地模型知识库 (Model Vault) */}
+          <div style={{ marginTop: 14, padding: 10, border: '1px solid var(--border)', borderRadius: 4, background: 'var(--bg-subtle)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)' }}>
+                本地模型知识库 Model Vault ({vaultModels.length} 条持久化模型)
+              </div>
+              <span className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                .easysim-cache/model_vault.json
+              </span>
+            </div>
+            {vaultModels.length === 0 ? (
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                导入 .lib / .mod / .sub / Datasheet 后将自动沉淀至本地持久化库，跨工程直接复用。
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 130, overflowY: 'auto' }}>
+                {vaultModels.map((m) => (
+                  <div
+                    key={m.id || m.mpn}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                      padding: '4px 8px',
+                      borderRadius: 3,
+                      border: '1px solid var(--border)',
+                      background: 'var(--bg-surface)',
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-primary)' }}>
+                        {m.mpn || m.filename} <span className="mono" style={{ fontSize: 10, color: 'var(--accent)' }}>[{m.kind || 'SPICE'}]</span>
+                      </div>
+                      <div className="mono" style={{ fontSize: 10, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {m.lcsc ? `LCSC ${m.lcsc} | ` : ''}{m.filename ? `${m.filename} | ` : ''}{m.summary || '已入库校验'}
+                      </div>
+                    </div>
+                    {onDeleteVaultModel && m.id && (
+                      <button
+                        type="button"
+                        className="es-chip"
+                        style={{ flexShrink: 0 }}
+                        onClick={() => onDeleteVaultModel(m.id)}
+                      >
+                        移除
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Phase 9: JLCEDA / 硬件仪器实时桥接 (SSE) */}
+          <div style={{ marginTop: 10, padding: 10, border: '1px solid var(--border)', borderRadius: 4, background: 'var(--bg-subtle)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+              <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)' }}>
+                JLCEDA / 实测仪器实时桥接 (SSE)
+              </div>
+              <span className={`es-badge ${bridgeStatus ? 'PASS' : 'WARN'}`}>
+                {bridgeStatus ? `在线客户端 ${bridgeStatus.connectedClients ?? 0}` : '待连接'}
+              </span>
+            </div>
+            <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-secondary)', marginBottom: 8 }}>
+              推送接口: {bridgeStatus?.pushEndpoint || '/api/bridge/push'} | 历史事件: {bridgeStatus?.historyCount ?? 0}
+              {bridgeStatus?.lastEvent ? ` | 最近: ${bridgeStatus.lastEvent.source || 'bridge'} -> ${bridgeStatus.lastEvent.summary || bridgeStatus.lastEvent.eventType}` : ''}
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              {onTestBridgePush && (
+                <button
+                  type="button"
+                  className="es-btn"
+                  disabled={busy}
+                  onClick={onTestBridgePush}
+                >
+                  模拟推送测试
+                </button>
+              )}
+              <a
+                href="/api/bridge/plugin.js"
+                download="easysim-jlceda-bridge.js"
+                className="es-chip"
+                style={{ textDecoration: 'none' }}
+              >
+                下载 JLCEDA 桥接插件 (plugin.js)
+              </a>
+            </div>
+          </div>
         </div>
       </div>
     </div>

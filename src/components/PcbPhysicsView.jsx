@@ -77,6 +77,8 @@ export default function PcbPhysicsView({
   onApplyThermalCal,
   transientThermal = null,
   onRunTransientThermal,
+  pdnCavity = null,
+  onRunPdnCavity,
 }) {
   const [localFieldMode, setLocalFieldMode] = useState('THERMAL');
   const fieldMode = fieldModeProp || localFieldMode;
@@ -102,7 +104,7 @@ export default function PcbPhysicsView({
   const useCanvasTracks = (pcb.tracks?.length || 0) > 250 || (pcb.vias?.length || 0) > 250;
 
   useEffect(() => {
-    if (renderMode === 'inspector' || fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH') return;
+    if (renderMode === 'inspector' || fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH' || fieldMode === 'CAVITY') return;
     const cvs = canvasRef.current;
     if (!cvs) return;
     const grid = fieldMode === 'THERMAL' ? thermal?.fieldC : pdn?.fieldDropMv;
@@ -299,7 +301,18 @@ export default function PcbPhysicsView({
           >
             <Fire size={12} /> 瞬态 T(t)
           </button>
-          {fieldMode !== 'PDN_Z' && fieldMode !== 'TRAN_TH' && (
+          <button
+            type="button"
+            className={`es-chip ${fieldMode === 'CAVITY' ? 'active' : ''}`}
+            onClick={() => {
+              setFieldMode('CAVITY');
+              if (onRunPdnCavity) onRunPdnCavity();
+            }}
+            title="2D 电源地平面亥姆霍兹腔体谐振驻波热图与 3D 过孔反焊盘寄生求解"
+          >
+            <Stack size={12} /> 平面谐振 2D
+          </button>
+          {fieldMode !== 'PDN_Z' && fieldMode !== 'TRAN_TH' && fieldMode !== 'CAVITY' && (
             <>
               <button
                 type="button"
@@ -350,13 +363,13 @@ export default function PcbPhysicsView({
           flex: 1,
           position: 'relative',
           overflow: 'hidden',
-          backgroundColor: fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH' ? 'var(--scope-bg)' : '#101318',
-          backgroundImage: fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH' ? 'none' : 'radial-gradient(#232934 1px, transparent 1px)',
+          backgroundColor: fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH' || fieldMode === 'CAVITY' ? 'var(--scope-bg)' : '#101318',
+          backgroundImage: fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH' || fieldMode === 'CAVITY' ? 'none' : 'radial-gradient(#232934 1px, transparent 1px)',
           backgroundSize: '16px 16px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          padding: fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH' ? 12 : 24,
+          padding: fieldMode === 'PDN_Z' || fieldMode === 'TRAN_TH' || fieldMode === 'CAVITY' ? 12 : 24,
           userSelect: 'none',
         }}
       >
@@ -368,6 +381,8 @@ export default function PcbPhysicsView({
             onRunTransientThermal={onRunTransientThermal}
             simRunning={simRunning}
           />
+        ) : fieldMode === 'CAVITY' ? (
+          <PdnCavityPlot pdnCavity={pdnCavity} onRunPdnCavity={onRunPdnCavity} simRunning={simRunning} />
         ) : (
         <>
         <div
@@ -1072,6 +1087,80 @@ function TransientThermalPlot({ transientThermal, onRunTransientThermal, simRunn
             );
           })}
         </svg>
+      )}
+    </div>
+  );
+}
+
+function PdnCavityPlot({ pdnCavity, onRunPdnCavity, simRunning }) {
+  const cvsRef = useRef(null);
+  const grid = pdnCavity?.fieldZOhm || [];
+
+  useEffect(() => {
+    const cvs = cvsRef.current;
+    if (!cvs || !grid.length) return;
+    const ny = grid.length;
+    const nx = grid[0].length;
+    const cw = 320;
+    const ch = Math.max(160, Math.round(cw * ((pdnCavity?.boardHmm || 40) / (pdnCavity?.boardWmm || 60))));
+    cvs.width = cw;
+    cvs.height = ch;
+    const ctx = cvs.getContext('2d');
+    const img = ctx.createImageData(cw, ch);
+    const zMax = Math.max(0.5, pdnCavity?.maxZOhm || 1.0);
+    for (let py = 0; py < ch; py++) {
+      const gy = (py / (ch - 1)) * (ny - 1);
+      for (let px = 0; px < cw; px++) {
+        const gx = (px / (cw - 1)) * (nx - 1);
+        const zVal = bilerp(grid, gx, gy);
+        const [r, g, b] = pdnColor(Math.min(1.0, zVal / zMax));
+        const i4 = (py * cw + px) * 4;
+        img.data[i4] = r;
+        img.data[i4 + 1] = g;
+        img.data[i4 + 2] = b;
+        img.data[i4 + 3] = 245;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }, [grid, pdnCavity]);
+
+  return (
+    <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div className="mono" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, padding: '2px 8px', color: 'var(--text-secondary)', flexWrap: 'wrap', gap: 6 }}>
+        <span>{pdnCavity ? pdnCavity.summary : '2D PDN 平面谐振模态与 3D 过孔反焊盘寄生求解器'}</span>
+        {onRunPdnCavity && (
+          <button type="button" className="es-chip active" disabled={simRunning} onClick={onRunPdnCavity}>
+            重算平面谐振
+          </button>
+        )}
+      </div>
+      {pdnCavity && grid.length ? (
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', gap: 14, alignItems: 'center', padding: '4px 10px', overflow: 'hidden' }}>
+          <canvas ref={cvsRef} style={{ maxWidth: '52%', maxHeight: '95%', border: '1px solid var(--border-strong)', borderRadius: 3, flexShrink: 0 }} />
+          <div className="mono" style={{ flex: 1, fontSize: 10.5, color: 'var(--scope-fg)', overflowY: 'auto', maxHeight: '100%' }}>
+            <div style={{ fontWeight: 700, color: 'var(--pass)', marginBottom: 4 }}>
+              2D 谐振模态分布 ({pdnCavity.stackupId} | {pdnCavity.capCount} 颗电容阻尼)
+            </div>
+            {(pdnCavity.modes || []).slice(0, 5).map((m) => (
+              <div key={m.mode} style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid var(--scope-grid)', padding: '2px 0' }}>
+                <span>{m.mode} @ {m.freqMhz}MHz</span>
+                <span>空板 {m.peakZOhm}Ω -&gt; 阻尼 {m.dampedZOhm}Ω</span>
+              </div>
+            ))}
+            {pdnCavity.viaParasitics && (
+              <div style={{ marginTop: 8, padding: '6px 8px', background: 'rgba(56, 189, 248, 0.08)', borderRadius: 3 }}>
+                <div style={{ fontWeight: 700, color: '#38bdf8', marginBottom: 2 }}>3D 过孔与反焊盘寄生提取</div>
+                <div>钻孔={pdnCavity.viaParasitics.drillMm}mm | 反焊盘={pdnCavity.viaParasitics.antipadMm}mm</div>
+                <div>C_antipad={pdnCavity.viaParasitics.cAntipadPf}pF | L_via={pdnCavity.viaParasitics.lViaNh}nH</div>
+                <div>Z_via={pdnCavity.viaParasitics.zViaOhm}Ω | 自谐振 f_res={pdnCavity.viaParasitics.fResGhz}GHz</div>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--scope-axis)', fontSize: 12 }}>
+          点击「平面谐振 2D」求解电源地平面驻波模态与 3D 过孔反焊盘参数
+        </div>
       )}
     </div>
   );

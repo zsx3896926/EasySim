@@ -102,6 +102,11 @@ export default function App() {
   const [swCycleResult, setSwCycleResult] = useState(null);
   const [transientThermal, setTransientThermal] = useState(null);
   const [ibisResult, setIbisResult] = useState(null);
+  const [powerSequencing, setPowerSequencing] = useState(null);
+  const [pdnCavity, setPdnCavity] = useState(null);
+  const [vaultModels, setVaultModels] = useState([]);
+  const [bridgeStatus, setBridgeStatus] = useState(null);
+  const [bridgeToast, setBridgeToast] = useState('');
   const [undoStack, setUndoStack] = useState([]);
   const [redoStack, setRedoStack] = useState([]);
 
@@ -214,6 +219,8 @@ export default function App() {
       setSwCycleResult(null);
       setTransientThermal(null);
       setIbisResult(null);
+      setPowerSequencing(null);
+      setPdnCavity(null);
       setUndoStack([]);
       setRedoStack([]);
       setSchZoom(1.0);
@@ -262,6 +269,48 @@ export default function App() {
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const [vaultRes, bridgeRes] = await Promise.all([
+          fetch('/api/vault/models'),
+          fetch('/api/bridge/status'),
+        ]);
+        if (vaultRes.ok) {
+          const vj = await vaultRes.json();
+          setVaultModels(vj.models || []);
+        }
+        if (bridgeRes.ok) {
+          const bj = await bridgeRes.json();
+          setBridgeStatus(bj);
+        }
+      } catch {
+        // Non-fatal startup metadata load
+      }
+    })();
+
+    const es = new EventSource('/api/bridge/events');
+    es.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (String(msg?.eventType || '').toLowerCase() === 'connected') return;
+        const label = `${msg.source || 'bridge'}: ${msg.summary || msg.eventType || '实时事件'}`;
+        setBridgeToast(label);
+        fetch('/api/bridge/status')
+          .then((r) => (r.ok ? r.json() : null))
+          .then((bj) => {
+            if (bj) setBridgeStatus(bj);
+          })
+          .catch(() => {});
+      } catch {
+        // Ignore malformed SSE payload
+      }
+    };
+    return () => {
+      es.close();
+    };
   }, []);
 
   const handleToggleProbe = (sig) => {
@@ -405,6 +454,25 @@ export default function App() {
         const nextLib = `${vendorLib ? `${vendorLib}\n` : ''}${ds.spiceModelCard}`;
         setVendorLib(nextLib);
         setModelStatusMsg(`已从 ${file.name} 提取 ${ds.mpn} (${ds.topology}, Rθjc=${ds.extractedSpecs?.rThetaJC}°C/W)`);
+        try {
+          const vResp = await fetch('/api/vault/models', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              mpn: ds.mpn || file.name,
+              kind: ds.topology || 'DATASHEET',
+              filename: file.name,
+              summary: `Datasheet 提取 (${ds.topology || 'IC'}, Rθjc=${ds.extractedSpecs?.rThetaJC ?? '--'}C/W)`,
+              spiceText: ds.spiceModelCard,
+            }),
+          });
+          if (vResp.ok) {
+            const vj = await vResp.json();
+            setVaultModels(vj.models || []);
+          }
+        } catch {
+          // Non-fatal vault persistence
+        }
         if (activeProject) {
           await runFullSimulation(activeProject, netlist, pcbEnv, siConfig, false, nextLib);
         }
@@ -418,6 +486,26 @@ export default function App() {
       const nextLib = `${vendorLib ? `${vendorLib}\n` : ''}${txt}`;
       setVendorLib(nextLib);
       setModelStatusMsg(`已载入原厂 SPICE 模型库 ${file.name}`);
+      try {
+        const parsedName = txt.match(/^\.(?:SUBCKT|MODEL)\s+([^\s(]+)/im)?.[1] || file.name;
+        const vResp = await fetch('/api/vault/models', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mpn: parsedName,
+            kind: 'SPICE_MODEL',
+            filename: file.name,
+            summary: `用户导入原厂 SPICE 模型库 (${parsedName})`,
+            spiceText: txt,
+          }),
+        });
+        if (vResp.ok) {
+          const vj = await vResp.json();
+          setVaultModels(vj.models || []);
+        }
+      } catch {
+        // Non-fatal vault persistence
+      }
       if (activeProject) {
         await runFullSimulation(activeProject, netlist, pcbEnv, siConfig, false, nextLib);
       }
@@ -1022,6 +1110,137 @@ export default function App() {
       setErrorBanner(`IBIS 通道均衡仿真失败: ${err.message}`);
     } finally {
       setSimRunning(false);
+    }
+  };
+
+  const handleInspectRegulator = async (edge) => {
+    if (!activeProject || !edge?.des) return;
+    setErrorBanner('');
+    setSimRunning(true);
+    try {
+      const savedFullNetlist = subcircuitInfo?.active ? subcircuitInfo.fullNetlist : netlist;
+      const resp = await fetch('/api/simulate/regulator-subcircuit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: activeProject,
+          netlist: savedFullNetlist,
+          regulatorDes: edge.des,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.netlist) throw new Error(data.error || 'Regulator subcircuit extraction failed');
+      setWorkspaceTab('SCH_SPICE');
+      setSchMode('schematic');
+      setNetlist(data.netlist);
+      if (Array.isArray(data.defaultProbes) && data.defaultProbes.length > 0) {
+        setActiveProbes(data.defaultProbes);
+      }
+      setSubcircuitInfo({
+        active: true,
+        fullNetlist: savedFullNetlist,
+        subSheet: data.subSheet || null,
+        selectedDesignators: data.selectedDesignators || [edge.des],
+        boundaryNets: data.boundaryNets || [],
+        summary: data.summary || '',
+      });
+      setSimData((prev) =>
+        prev
+          ? {
+              ...prev,
+              spice: data.spice || prev.spice,
+              loopStability: data.loopStability || prev.loopStability,
+            }
+          : prev
+      );
+    } catch (err) {
+      setErrorBanner(`稳压器子电路抽取仿真失败: ${err.message}`);
+    } finally {
+      setSimRunning(false);
+    }
+  };
+
+  const handleRunPowerSequencing = async () => {
+    if (!activeProject) return;
+    setErrorBanner('');
+    setSimRunning(true);
+    try {
+      const resp = await fetch('/api/simulate/power-sequencing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: activeProject,
+          netlist,
+          powerTree: simData?.powerTree || null,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Power sequencing sim failed');
+      setPowerSequencing(data);
+    } catch (err) {
+      setErrorBanner(`上电时序混仿失败: ${err.message}`);
+    } finally {
+      setSimRunning(false);
+    }
+  };
+
+  const handleRunPdnCavity = async () => {
+    if (!activeProject) return;
+    setErrorBanner('');
+    setSimRunning(true);
+    try {
+      const resp = await fetch('/api/simulate/pdn-cavity', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: activeProject,
+          siConfig,
+          stackupId: siConfig?.stackupId,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'PDN cavity solve failed');
+      setPdnCavity(data);
+    } catch (err) {
+      setErrorBanner(`2D PDN 平面谐振求解失败: ${err.message}`);
+    } finally {
+      setSimRunning(false);
+    }
+  };
+
+  const handleDeleteVaultModel = async (id) => {
+    if (!id) return;
+    setErrorBanner('');
+    try {
+      const resp = await fetch(`/api/vault/models/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Delete vault model failed');
+      setVaultModels(data.models || []);
+    } catch (err) {
+      setErrorBanner(`删除模型失败: ${err.message}`);
+    }
+  };
+
+  const handleTestBridgePush = async () => {
+    setErrorBanner('');
+    try {
+      const resp = await fetch('/api/bridge/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source: 'EasySim-Bench',
+          eventType: 'LIVE_PROBE_SYNC',
+          summary: 'JLCEDA 交叉探针与仪器实测 3.31V / 48.2C 已推送',
+          payload: { rail: 'VCC_3V3', measuredV: 3.31, tempC: 48.2 },
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Bridge push failed');
+      setBridgeToast(`EasySim-Bench: JLCEDA 交叉探针与仪器实测 3.31V / 48.2C 已推送`);
+      const stResp = await fetch('/api/bridge/status');
+      if (stResp.ok) setBridgeStatus(await stResp.json());
+    } catch (err) {
+      setErrorBanner(`实时桥接推送失败: ${err.message}`);
     }
   };
 
@@ -1784,6 +2003,7 @@ export default function App() {
             domains={simData?.domains || []}
             onSelectDomain={handleSelectDomain}
             powerTree={simData?.powerTree || null}
+            onInspectRegulator={handleInspectRegulator}
           />
         ) : (
           <div />
@@ -1953,6 +2173,8 @@ export default function App() {
                 onAddCopperPour={handleAddCopperPour}
                 transientThermal={transientThermal}
                 onRunTransientThermal={handleRunTransientThermal}
+                pdnCavity={pdnCavity}
+                onRunPdnCavity={handleRunPdnCavity}
                 simRunning={simRunning}
               />
             </Suspense>
@@ -1995,6 +2217,9 @@ export default function App() {
                 loopStability={simData?.loopStability}
                 busTiming={simData?.busTiming}
                 powerTree={simData?.powerTree || null}
+                powerSequencing={powerSequencing}
+                onRunPowerSequencing={handleRunPowerSequencing}
+                simRunning={simRunning}
                 onReplaceBomPart={handleReplaceBomPart}
                 onResetBaseline={() =>
                   setBaselineSnapshot({
@@ -2078,6 +2303,11 @@ export default function App() {
               [告警] {errorBanner}
             </span>
           )}
+          {bridgeToast && (
+            <span className="mono" style={{ color: 'var(--accent)', fontWeight: 600, flexShrink: 0 }}>
+              [SSE] {bridgeToast}
+            </span>
+          )}
         </div>
 
         <div className="es-status-right">
@@ -2120,6 +2350,10 @@ export default function App() {
             onImportModelFile={handleImportModelFile}
             modelStatusMsg={modelStatusMsg}
             busy={importBusy}
+            vaultModels={vaultModels}
+            onDeleteVaultModel={handleDeleteVaultModel}
+            bridgeStatus={bridgeStatus}
+            onTestBridgePush={handleTestBridgePush}
           />
         </Suspense>
       )}

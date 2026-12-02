@@ -32,6 +32,7 @@ export default function ProjectTree({
   domains = [],
   onSelectDomain,
   powerTree = null,
+  onInspectRegulator,
 }) {
   const [secSch, setSecSch] = useState(true);
   const [secPhys, setSecPhys] = useState(true);
@@ -180,13 +181,13 @@ export default function ProjectTree({
             </button>
             {secPwr && (
               <div className="es-tree-children">
-                {powerTree.edges.slice(0, 8).map((ed, idx) => (
+                {powerTree.edges.slice(0, 11).map((ed, idx) => (
                   <button
                     key={`pwr-${ed.des}-${idx}`}
                     type="button"
                     className="es-tree-item"
-                    title={`${ed.des} (${ed.topology}): ${ed.fromRail} -> ${ed.toRail} | 去耦电容=${ed.outCapCount} | ${ed.note}`}
-                    onClick={() => onOpenSheet && onOpenSheet(ed.sheetIndex || 0)}
+                    title={`${ed.des} (${ed.mpn}): ${ed.fromRail} -> ${ed.toRail} (${ed.estLoadA || '--'}A) | 去耦=${ed.outCapCount} | 点击自动抠图独立仿真`}
+                    onClick={() => (onInspectRegulator ? onInspectRegulator(ed) : onOpenSheet && onOpenSheet(ed.sheetIndex || 0))}
                   >
                     <span
                       style={{
@@ -198,7 +199,7 @@ export default function ProjectTree({
                       }}
                     />
                     <span className="es-tree-item-lbl mono">
-                      {ed.fromRail} -&gt; {ed.toRail}
+                      {ed.toRail}
                     </span>
                     <span className="mono es-tree-tag">{ed.des}</span>
                   </button>

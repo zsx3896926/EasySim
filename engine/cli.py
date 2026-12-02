@@ -41,11 +41,13 @@ from engine.jlc_si import JLC_STACKUPS, parse_touchstone_sparam, run_jlc_dfm_aud
 from engine.jlceda_parser import ingest_jlceda_path
 from engine.lcsc_models import estimate_bom_cost_cny, find_lcsc_alternatives
 from engine.loop_stability import analyze_digital_bus_timing, compute_loop_stability, run_time_domain_injection_fra
+from engine.model_vault import delete_vault_model, get_merged_vendor_spice_lib, list_vault_models, save_vault_model
 from engine.ngspice_bridge import compare_solvers_with_ngspice, get_ngspice_info, run_ngspice_batch, run_ngspice_switching_cycle
 from engine.optimizer import compute_instant_optimizations, run_pareto_optimization, verify_ai_action
 from engine.pcb_crosstalk import analyze_pcb_crosstalk
 from engine.pcb_physics import solve_pcb_thermal_and_pdn, solve_pcb_transient_thermal
-from engine.power_tree import extract_power_tree
+from engine.pdn_cavity import solve_pdn_cavity_resonance
+from engine.power_tree import extract_power_tree, extract_regulator_subcircuit, simulate_power_sequencing
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
 from engine.schematic_synth import netlist_matches_sheets, synthesize_schematic_from_spice
 from engine.sim_calibrator import calibrate_from_measured_csv, calibrate_thermal_from_ir
@@ -565,6 +567,43 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
         if op_nodes is None and netlist:
             op_nodes = run_spice_bundle(netlist, analyses=["OP"]).get("op", {}).get("nodes")
         return extract_power_tree(project, netlist, op_nodes=op_nodes)
+
+    if action == "extract_regulator_subcircuit":
+        project = req.get("project") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        reg_des = str(req.get("regulatorDes") or req.get("des") or "")
+        res = extract_regulator_subcircuit(project, reg_des, netlist_text=netlist)
+        res["loopStability"] = compute_loop_stability(res["netlist"])
+        return res
+
+    if action == "power_sequencing":
+        project = req.get("project") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        pt = req.get("powerTree") or extract_power_tree(project, netlist)
+        return simulate_power_sequencing(pt)
+
+    if action == "pdn_cavity":
+        project = req.get("project") or {}
+        pcb = req.get("pcb") or project.get("pcb") or {}
+        si_cfg = req.get("siConfig") or project.get("siConfig") or {}
+        return solve_pdn_cavity_resonance(
+            pcb,
+            stackup_id=str(req.get("stackupId") or si_cfg.get("stackupId", "JLC04161H-7628")),
+            via_drill_mm=float(req.get("viaDrillMm", 0.25)),
+            antipad_mm=float(req.get("antipadMm", 0.65)),
+            via_len_mm=float(req.get("viaLenMm", 1.60)),
+        )
+
+    if action == "vault_list":
+        return {"models": list_vault_models(), "mergedSpiceLib": get_merged_vendor_spice_lib()}
+
+    if action == "vault_save":
+        rec = save_vault_model(req.get("model") or req)
+        return {"saved": rec, "models": list_vault_models()}
+
+    if action == "vault_delete":
+        models = delete_vault_model(str(req.get("id") or ""))
+        return {"models": models}
 
     raise ValueError(f"Unknown RPC action: {action}")
 

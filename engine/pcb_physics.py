@@ -140,8 +140,10 @@ def solve_pcb_thermal_and_pdn(
         # Match SPICE power by exact designator or X_<des>
         p_w = float(comp_power_w.get(des, comp_power_w.get(f"X{des}", comp_power_w.get(f"X_{des}", 0.0))))
         if p_w <= 0.0 and des.startswith("U"):
-            # Fallback quiescent estimate if imported passive board without explicit macro match
-            p_w = float(fp.get("powerW", 0.045))
+            from engine.power_tree import estimate_ic_workload_power_w
+
+            ic_est = estimate_ic_workload_power_w(des, val, pkg)
+            p_w = float(fp.get("powerW", ic_est if ic_est > 0.0 else 0.045))
         elif p_w <= 0.0:
             p_w = float(fp.get("powerW", 0.0))
 
@@ -593,7 +595,10 @@ def solve_pcb_transient_thermal(
         des = str(fp.get("des", ""))
         p_w = float(comp_power_w.get(des, comp_power_w.get(f"X{des}", comp_power_w.get(f"X_{des}", 0.0))))
         if p_w <= 0.0 and des.startswith("U"):
-            p_w = float(fp.get("powerW", 0.045))
+            from engine.power_tree import estimate_ic_workload_power_w
+
+            ic_est = estimate_ic_workload_power_w(des, str(fp.get("val", "")), str(fp.get("pkg", "")))
+            p_w = float(fp.get("powerW", ic_est if ic_est > 0.0 else 0.045))
         cx_mm = float(fp.get("x", w_mm * 0.5))
         cy_mm = float(fp.get("y", h_mm * 0.5))
         fw = max(1.2, float(fp.get("w", 2.5)))

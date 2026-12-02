@@ -15,6 +15,9 @@ export default function BomDfmView({
   loopStability = null,
   busTiming = null,
   powerTree = null,
+  powerSequencing = null,
+  onRunPowerSequencing = null,
+  simRunning = false,
   onResetBaseline = null,
   onReplaceBomPart = null,
   onExportEpro2,
@@ -256,11 +259,23 @@ export default function BomDfmView({
       <div style={{ flex: 1, overflowY: 'auto' }}>
         {powerTree?.stages?.length > 0 && (
           <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', background: 'var(--bg-subtle)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 5 }}>
               <div className="es-section-head" style={{ marginBottom: 0 }}>
                 电源树拓扑与上电时序 ({powerTree.regulatorCount} 路稳压 | {powerTree.railCount} 条电源轨)
               </div>
-              <span className={`es-badge ${powerTree.overallStatus || 'PASS'}`}>{powerTree.overallStatus || 'PASS'}</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {onRunPowerSequencing && (
+                  <button
+                    type="button"
+                    className="es-chip"
+                    disabled={simRunning}
+                    onClick={onRunPowerSequencing}
+                  >
+                    {simRunning ? '时序求解中...' : '运行数模上电时序'}
+                  </button>
+                )}
+                <span className={`es-badge ${powerTree.overallStatus || 'PASS'}`}>{powerTree.overallStatus || 'PASS'}</span>
+              </div>
             </div>
             <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-secondary)', marginBottom: 6 }}>
               {powerTree.summary}
@@ -284,6 +299,77 @@ export default function BomDfmView({
                 </div>
               ))}
             </div>
+
+            {powerSequencing?.rails?.length > 0 && (() => {
+              const tArr = powerSequencing.timeMs || [];
+              const maxT = Math.max(1, tArr[tArr.length - 1] || 16);
+              const maxV = Math.max(1.0, ...powerSequencing.rails.map((r) => Number(r.targetV) || 1.0)) * 1.1;
+              const palette = ['#00d4ff', '#22c55e', '#f59e0b', '#a855f7', '#f43f5e', '#38bdf8'];
+              const w = 620;
+              const h = 132;
+              const padL = 36;
+              const padR = 12;
+              const padT = 12;
+              const padB = 22;
+              const pw = w - padL - padR;
+              const ph = h - padT - padB;
+              return (
+                <div style={{ marginTop: 8, padding: 8, background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 4 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                    <span className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+                      {powerSequencing.solverBackend} | {powerSequencing.summary}
+                    </span>
+                    <span className={`es-badge ${powerSequencing.status || 'PASS'}`}>{powerSequencing.status || 'PASS'}</span>
+                  </div>
+                  <svg viewBox={`0 0 ${w} ${h}`} style={{ width: '100%', height: 132, display: 'block', background: '#0b1220', borderRadius: 3 }}>
+                    {[0, 0.25, 0.5, 0.75, 1].map((g) => {
+                      const yy = padT + ph * (1 - g);
+                      const vv = (maxV * g).toFixed(1);
+                      return (
+                        <g key={`gy-${g}`}>
+                          <line x1={padL} y1={yy} x2={w - padR} y2={yy} stroke="rgba(148,163,184,0.16)" strokeDasharray="3 3" />
+                          <text x={padL - 4} y={yy + 3} textAnchor="end" fontSize="9" fill="#94a3b8" fontFamily="monospace">
+                            {vv}V
+                          </text>
+                        </g>
+                      );
+                    })}
+                    {[0, 0.25, 0.5, 0.75, 1].map((gt) => {
+                      const xx = padL + pw * gt;
+                      return (
+                        <text key={`gt-${gt}`} x={xx} y={h - 6} textAnchor="middle" fontSize="9" fill="#94a3b8" fontFamily="monospace">
+                          {(maxT * gt).toFixed(1)}ms
+                        </text>
+                      );
+                    })}
+                    {powerSequencing.rails.map((r, rIdx) => {
+                      const col = palette[rIdx % palette.length];
+                      const pts = (r.curveV || []).map((vv, i) => {
+                        const x = padL + ((tArr[i] ?? 0) / maxT) * pw;
+                        const y = padT + (1 - Math.min(1, Math.max(0, Number(vv) / maxV))) * ph;
+                        return `${x.toFixed(1)},${y.toFixed(1)}`;
+                      });
+                      const pgx = padL + ((Number(r.t90Ms) || 0) / maxT) * pw;
+                      return (
+                        <g key={`seq-${r.name}`}>
+                          {pts.length > 1 && (
+                            <polyline fill="none" stroke={col} strokeWidth="1.7" points={pts.join(' ')} />
+                          )}
+                          <circle cx={pgx} cy={padT + 4} r="2.6" fill={r.pgAsserted ? col : '#ef4444'} />
+                        </g>
+                      );
+                    })}
+                  </svg>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 5 }}>
+                    {powerSequencing.rails.map((r, rIdx) => (
+                      <span key={`leg-${r.name}`} className="mono" style={{ fontSize: 10, color: palette[rIdx % palette.length] }}>
+                        {r.name}: {Number(r.targetV).toFixed(2)}V | T90={r.t90Ms}ms | {r.pgAsserted ? 'PG OK' : 'PG LOW'}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
 

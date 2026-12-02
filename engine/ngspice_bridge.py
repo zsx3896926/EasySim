@@ -430,7 +430,7 @@ def run_ngspice_batch(
     t0 = time.perf_counter()
     req_analyses = {str(a).upper() for a in (analyses or ["OP", "TRAN", "AC"])}
     trans = translate_to_standard_ngspice(netlist_text, extra_models=extra_models)
-    nodes_to_probe = trans["nodes"][:8]
+    nodes_to_probe = trans["nodes"][:16]
 
     with tempfile.TemporaryDirectory(prefix="easysim_ngs_") as tmpdir:
         tmp_p = Path(tmpdir)

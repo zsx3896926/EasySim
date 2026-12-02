@@ -29,11 +29,13 @@ from engine.jlc_si import parse_touchstone_sparam, solve_jlc_signal_integrity
 from engine.jlceda_parser import ingest_jlceda_path
 from engine.lcsc_models import estimate_bom_cost_cny, find_lcsc_alternatives, lookup_lcsc_part
 from engine.loop_stability import analyze_digital_bus_timing, compute_loop_stability, run_time_domain_injection_fra
+from engine.model_vault import get_merged_vendor_spice_lib
 from engine.ngspice_bridge import find_ngspice_binary, run_ngspice_batch, run_ngspice_switching_cycle, translate_to_standard_ngspice
 from engine.optimizer import compute_instant_optimizations, run_pareto_optimization, verify_ai_action
 from engine.pcb_crosstalk import analyze_pcb_crosstalk
 from engine.pcb_physics import solve_pcb_thermal_and_pdn, solve_pcb_transient_thermal
-from engine.power_tree import extract_power_tree
+from engine.pdn_cavity import solve_pdn_cavity_resonance
+from engine.power_tree import estimate_ic_workload_power_w, extract_power_tree, extract_regulator_subcircuit, simulate_power_sequencing
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
 from engine.schematic_synth import synthesize_schematic_from_spice
 from engine.sim_calibrator import calibrate_from_measured_csv, calibrate_thermal_from_ir
@@ -1046,6 +1048,95 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
         self.assertIn("powerTree", full)
         self.assertGreaterEqual(len(full["powerTree"]["edges"]), 1)
         self.assertGreaterEqual(len(full["powerTree"]["stages"]), 1)
+
+    def test_59_semantic_multihop_power_tree_filters_noise(self):
+        """Verifies multi-hop inductor traversal and noise-net filtering on real 12L board."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        pt = extract_power_tree(qproj, qproj["spiceNetlist"])
+        rail_names = [r["name"] for r in pt["rails"]]
+        for rn in rail_names:
+            self.assertFalse(rn.startswith("N0"), f"Anonymous net leaked into rails: {rn}")
+            self.assertFalse(rn.startswith("ADC_"), f"ADC sense net leaked into rails: {rn}")
+            self.assertFalse(rn.startswith("EN_"), f"Enable net leaked into rails: {rn}")
+        edge_map = {e["des"]: e for e in pt["edges"]}
+        self.assertIn("U102", edge_map)
+        self.assertIn("5V", edge_map["U102"]["toRail"])
+        self.assertIn("U109", edge_map)
+        self.assertIn("DDR3L", edge_map["U109"]["toRail"])
+
+    def test_60_regulator_auto_subcircuit_extraction_and_op(self):
+        """Verifies clicking a power-tree regulator synthesizes & solves standalone SPICE subcircuit."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if real_12l.is_file():
+            qproj = ingest_jlceda_path(real_12l)
+            res = dispatch_rpc({"action": "extract_regulator_subcircuit", "project": qproj, "regulatorDes": "U109"})
+            nodes = res["spice"]["op"]["nodes"]
+            self.assertIn("VDD_1V35_DDR3L", nodes)
+            self.assertAlmostEqual(nodes["VDD_1V35_DDR3L"], 1.35, delta=0.15)
+            self.assertGreater(len(res["spice"]["tran"]["timeS"]), 20)
+        else:
+            projs = {p["id"]: p for p in get_builtin_projects()}
+            buck = projs["jlc-buck-5v3a"]
+            res = dispatch_rpc({"action": "extract_regulator_subcircuit", "project": buck, "regulatorDes": "U1"})
+            self.assertIn("spice", res)
+            self.assertGreater(len(res["spice"]["tran"]["timeS"]), 10)
+
+    def test_61_soc_fpga_thermal_workload_profiling(self):
+        """Verifies SoC/FPGA thermal workload estimator avoids 29C cold-chip illusion when SPICE covers passives only."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        self.assertGreater(estimate_ic_workload_power_w("U1", "RK3568", "BGA636"), 2.0)
+        self.assertGreater(estimate_ic_workload_power_w("U4", "XC7K160T", "FBG676"), 2.5)
+        sp_op = run_spice_bundle(qproj["spiceNetlist"], analyses=["OP"])["op"]
+        phys = solve_pcb_thermal_and_pdn(qproj["pcb"], sp_op["componentPowerW"], sp_op["componentCurrentA"])
+        self.assertGreater(phys["thermal"]["maxJunctionC"], 48.0)
+
+    def test_62_mixed_signal_power_sequencing_ngspice(self):
+        """Verifies mixed-signal staged soft-start + PG digital comparator simulation via ngspice."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        pt = extract_power_tree(buck, buck["spiceNetlist"])
+        seq = dispatch_rpc({"action": "power_sequencing", "project": buck, "powerTree": pt})
+        self.assertGreaterEqual(len(seq["rails"]), 1)
+        self.assertGreater(len(seq["timeMs"]), 20)
+        self.assertTrue(all(r["pgAsserted"] for r in seq["rails"]))
+
+    def test_63_pdn_cavity_2d_resonance_and_via_antipad(self):
+        """Verifies 2D Helmholtz cavity modal eigenfrequencies & 3D via anti-pad parasitics."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        cav = dispatch_rpc({"action": "pdn_cavity", "project": buck})
+        mode_labels = [m["mode"] for m in cav["modes"]]
+        self.assertIn("TM10", mode_labels)
+        self.assertIn("TM01", mode_labels)
+        self.assertGreater(cav["maxZOhm"], 0.05)
+        self.assertGreater(cav["viaParasitics"]["zViaOhm"], 1.0)
+        self.assertGreaterEqual(len(cav["fieldZOhm"]), 10)
+
+    def test_64_model_vault_crud_and_persistence(self):
+        """Verifies local Model Vault CRUD persistence and SPICE library injection."""
+        saved = dispatch_rpc({
+            "action": "vault_save",
+            "model": {
+                "mpn": "TEST_VAULT_DIODE",
+                "kind": "SPICE_MODEL",
+                "filename": "test_vault.lib",
+                "summary": "Unit test Schottky diode model",
+                "spiceText": ".MODEL TEST_VAULT_DIODE D(IS=1e-11 RS=0.05)",
+            },
+        })
+        self.assertIn("saved", saved)
+        mid = saved["saved"]["id"]
+        listed = dispatch_rpc({"action": "vault_list"})
+        self.assertTrue(any(m["id"] == mid for m in listed["models"]))
+        self.assertIn("TEST_VAULT_DIODE", get_merged_vendor_spice_lib())
+        after_del = dispatch_rpc({"action": "vault_delete", "id": mid})
+        self.assertFalse(any(m["id"] == mid for m in after_del["models"]))
 
 
 if __name__ == "__main__":
