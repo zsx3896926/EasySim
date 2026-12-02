@@ -16,7 +16,7 @@ export function ImportModal({ open, onClose, localCandidates, onImportFile, onIm
       <div className="es-modal" onClick={(e) => e.stopPropagation()}>
         <div className="es-panel-header">
           <div className="es-panel-title">
-            <UploadSimple size={14} color="#9ba3b0" weight="bold" />
+            <UploadSimple size={14} color="var(--text-secondary)" weight="bold" />
             <span>导入嘉立创EDA专业版工程 (.epro2 / .eprj3 / .esch2 / .epcb2 / .cir)</span>
           </div>
           <button type="button" className="es-chip" onClick={onClose}>
@@ -27,15 +27,15 @@ export function ImportModal({ open, onClose, localCandidates, onImportFile, onIm
         <div style={{ padding: 14, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12 }}>
           <label
             style={{
-              border: '1px dashed #373d47',
-              borderRadius: 3,
+              border: '1px dashed var(--border-strong)',
+              borderRadius: 5,
               padding: '18px 14px',
               textAlign: 'center',
-              background: '#1a1d22',
+              background: 'var(--bg-subtle)',
               cursor: 'pointer',
             }}
           >
-            <UploadSimple size={22} color="#9ba3b0" style={{ marginBottom: 6 }} />
+            <UploadSimple size={22} color="var(--text-secondary)" style={{ marginBottom: 6 }} />
             <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 3 }}>
               {busy ? '正在零 GUI 解析矢量符号、焊盘网络与多物理场模型...' : '点击选择或拖拽上传 .epro2 / .zip / .esch2 / .epcb2 / .cir 文件'}
             </div>
@@ -57,7 +57,7 @@ export function ImportModal({ open, onClose, localCandidates, onImportFile, onIm
               <input
                 type="text"
                 className="es-input"
-                style={{ flex: 1, height: 26 }}
+                style={{ flex: 1, height: 27 }}
                 placeholder="例如 C:\...\MyBoard.epro2 或包含 .eprj3 的工程文件夹路径"
                 value={customPath}
                 onChange={(e) => setCustomPath(e.target.value)}
@@ -128,7 +128,7 @@ export function GatewayModal({ open, onClose, gatewayInfo, onSaveGateway }) {
       <div className="es-modal" style={{ width: 490 }} onClick={(e) => e.stopPropagation()}>
         <div className="es-panel-header">
           <div className="es-panel-title">
-            <Key size={14} color="#9ba3b0" weight="bold" />
+            <Key size={14} color="var(--text-secondary)" weight="bold" />
             <span>嘉立创 AI 中转网关状态与配置</span>
           </div>
           <button type="button" className="es-chip" onClick={onClose}>
@@ -138,7 +138,7 @@ export function GatewayModal({ open, onClose, gatewayInfo, onSaveGateway }) {
 
         <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12 }}>
           <div className="es-prop-group mono" style={{ lineHeight: 1.7 }}>
-            <div>密钥状态: <strong style={{ color: gatewayInfo?.configured ? '#4ade80' : '#f87171' }}>{gatewayInfo?.configured ? `已就绪 (${gatewayInfo.keyPreview}, ${gatewayInfo.keyLength} chars)` : '未检测到'}</strong></div>
+            <div>密钥状态: <strong style={{ color: gatewayInfo?.configured ? 'var(--pass)' : 'var(--crit)' }}>{gatewayInfo?.configured ? `已就绪 (${gatewayInfo.keyPreview}, ${gatewayInfo.keyLength} chars)` : '未检测到'}</strong></div>
             <div>加载来源: <strong>{gatewayInfo?.source || '--'}</strong></div>
             <div>已发现模型: <strong>{(gatewayInfo?.models || []).length} 个</strong></div>
           </div>
@@ -148,7 +148,7 @@ export function GatewayModal({ open, onClose, gatewayInfo, onSaveGateway }) {
             <input
               type="text"
               className="es-input"
-              style={{ width: '100%', height: 26 }}
+              style={{ width: '100%', height: 27 }}
               value={endpoint}
               onChange={(e) => setEndpoint(e.target.value)}
             />
@@ -161,7 +161,7 @@ export function GatewayModal({ open, onClose, gatewayInfo, onSaveGateway }) {
             <input
               type="password"
               className="es-input"
-              style={{ width: '100%', height: 26 }}
+              style={{ width: '100%', height: 27 }}
               placeholder="默认自动读取环境变量 JLC-API-KEY"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}

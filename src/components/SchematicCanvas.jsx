@@ -10,7 +10,7 @@ import {
   Play,
 } from '@phosphor-icons/react';
 
-const CHANNEL_COLORS = ['#f5b82e', '#38bdf8', '#4ade80', '#fb7185'];
+const CHANNEL_COLORS = ['var(--ch1)', 'var(--ch2)', 'var(--ch3)', 'var(--ch4)'];
 
 function extractTweakableElements(netlist) {
   if (!netlist) return [];
@@ -46,6 +46,10 @@ function extractTweakableElements(netlist) {
     }
   });
   return items.slice(0, 12);
+}
+
+function rectsOverlap(a, b) {
+  return !(a.x + a.w < b.x || b.x + b.w < a.x || a.y + a.h < b.y || b.y + b.h < a.y);
 }
 
 export default function SchematicCanvas({
@@ -100,22 +104,70 @@ export default function SchematicCanvas({
     onNetlistChange(lines.join('\n'));
   };
 
+  // Auto-compute wire junction dots where 3+ wire endpoints meet
+  const junctionPoints = useMemo(() => {
+    if (!activeSheet) return [];
+    const counts = new Map();
+    const record = (x, y, net) => {
+      const k = `${Math.round(x * 2) / 2},${Math.round(y * 2) / 2}`;
+      const cur = counts.get(k) || { x, y, n: 0, net };
+      cur.n += 1;
+      if (!cur.net && net) cur.net = net;
+      counts.set(k, cur);
+    };
+    for (const w of activeSheet.wires || []) {
+      record(w.x1, w.y1, w.net);
+      record(w.x2, w.y2, w.net);
+    }
+    const out = [];
+    for (const item of counts.values()) {
+      if (item.n >= 3) out.push(item);
+    }
+    for (const j of activeSheet.junctions || []) {
+      const jx = Array.isArray(j) ? j[0] : j.x;
+      const jy = Array.isArray(j) ? j[1] : j.y;
+      if (typeof jx === 'number' && typeof jy === 'number') {
+        out.push({ x: jx, y: jy, net: '' });
+      }
+    }
+    return out;
+  }, [activeSheet]);
+
+  // Net labels with simple component bounding-box collision avoidance
   const netLabelPositions = useMemo(() => {
     if (!activeSheet) return [];
+    const partBoxes = (activeSheet.parts || []).map((pt) => ({
+      x: pt.x - 4,
+      y: pt.y - 10,
+      w: pt.w + 8,
+      h: pt.h + 24,
+    }));
     const seen = new Set();
     const out = [];
     for (const w of activeSheet.wires || []) {
       const n = w.net;
       if (!n || n === '0' || seen.has(n)) continue;
       seen.add(n);
-      out.push({
-        net: n,
-        x: (w.x1 + w.x2) * 0.5,
-        y: (w.y1 + w.y2) * 0.5 - 11,
-      });
+      const bx = (w.x1 + w.x2) * 0.5;
+      let by = (w.y1 + w.y2) * 0.5 - 10;
+      const vVal = opNodes[n];
+      const txt = showOpBadges && typeof vVal === 'number' ? `${n}: ${vVal.toFixed(2)}V` : n;
+      const bw = Math.max(40, txt.length * 5.6 + 10);
+
+      const testBox = (cy) => ({ x: bx - bw * 0.5, y: cy - 14, w: bw, h: 15 });
+      if (partBoxes.some((pb) => rectsOverlap(testBox(by), pb))) {
+        const upY = by - 16;
+        const downY = by + 22;
+        if (!partBoxes.some((pb) => rectsOverlap(testBox(upY), pb))) {
+          by = upY;
+        } else if (!partBoxes.some((pb) => rectsOverlap(testBox(downY), pb))) {
+          by = downY;
+        }
+      }
+      out.push({ net: n, x: bx, y: by });
     }
     return out;
-  }, [activeSheet]);
+  }, [activeSheet, opNodes, showOpBadges]);
 
   const handleWheel = (e) => {
     e.preventDefault();
@@ -146,20 +198,27 @@ export default function SchematicCanvas({
   };
 
   const vb = activeSheet?.viewBox || [0, 50, 650, 280];
+  const padF = 16;
+  const fX = vb[0] - padF;
+  const fY = vb[1] - padF;
+  const fW = vb[2] + padF * 2;
+  const fH = vb[3] + padF * 2;
+  const tbW = Math.min(185, fW * 0.34);
+  const tbH = 18;
 
   return (
     <div className="es-panel">
       <div className="es-panel-header">
         <div className="es-panel-title">
-          <Crosshair size={14} color="#9ba3b0" weight="bold" />
+          <Crosshair size={14} color="var(--text-secondary)" weight="bold" style={{ flexShrink: 0 }} />
           <span>原理图交互探针台</span>
           {sheets.length > 1 && (
             <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 10.5 }}>
               ({sheets.length} 页)
             </span>
           )}
-          <span style={{ color: 'var(--text-muted)', fontSize: 10.5, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            点击导线或引脚挂载探针通道 CH1-CH4
+          <span style={{ color: 'var(--text-muted)', fontSize: 10.5 }}>
+            点击导线或引脚挂载 CH1-CH4
           </span>
         </div>
 
@@ -202,245 +261,298 @@ export default function SchematicCanvas({
       </div>
 
       <div className="es-sch-layout">
-        {tab === 'schematic' && activeSheet ? (
-          <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 }}>
+        {tab === 'schematic' ? (
+          activeSheet ? (
+            <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 }}>
+              <div
+                className="es-canvas-wrap"
+                onWheel={handleWheel}
+                onMouseDown={handleMouseDown}
+                onMouseMove={handleMouseMove}
+                onMouseUp={handleMouseUp}
+                onMouseLeave={handleMouseUp}
+              >
+                <svg
+                  width="100%"
+                  height="100%"
+                  viewBox={`${fX} ${fY} ${fW} ${fH}`}
+                  style={{
+                    transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                    transformOrigin: 'center center',
+                    cursor: dragRef.current ? 'grabbing' : 'grab',
+                  }}
+                >
+                  {/* CAD Engineering Drawing Sheet Border & Coordinate Grid */}
+                  <rect x={fX + 2} y={fY + 2} width={fW - 4} height={fH - 4} fill="none" stroke="var(--sch-frame)" strokeWidth="0.8" />
+                  <rect x={fX + 9} y={fY + 9} width={fW - 18} height={fH - 18} fill="none" stroke="var(--sch-frame)" strokeWidth="0.5" />
+                  {[1, 2, 3, 4].map((col, idx) => {
+                    const cxPos = fX + 9 + ((idx + 0.5) / 4) * (fW - 18);
+                    return (
+                      <text key={`hc-${col}`} x={cxPos} y={fY + 7.5} textAnchor="middle" fill="var(--sch-frame-text)" fontSize="5.5" fontFamily="Consolas">
+                        {col}
+                      </text>
+                    );
+                  })}
+                  {['A', 'B'].map((rowLbl, idx) => {
+                    const cyPos = fY + 9 + ((idx + 0.5) / 2) * (fH - 18);
+                    return (
+                      <text key={`vr-${rowLbl}`} x={fX + 5.5} y={cyPos} textAnchor="middle" fill="var(--sch-frame-text)" fontSize="5.5" fontFamily="Consolas">
+                        {rowLbl}
+                      </text>
+                    );
+                  })}
+
+                  {/* Partition Frame */}
+                  {(activeSheet.zones || []).map((z, idx) => (
+                    <rect
+                      key={idx}
+                      x={z.x}
+                      y={z.y}
+                      width={z.w}
+                      height={z.h}
+                      rx="1"
+                      fill="none"
+                      stroke="var(--sch-frame)"
+                      strokeWidth="0.8"
+                      strokeDasharray="4 3"
+                    />
+                  ))}
+
+                  {/* Electrical Wires (Clickable to Probe) */}
+                  {(activeSheet.wires || []).map((w, idx) => {
+                    const sig = w.net && w.net !== '0' ? `V(${w.net})` : '';
+                    const probeCol = sig ? probeColorMap[sig] : null;
+                    return (
+                      <g
+                        key={idx}
+                        style={{ cursor: sig ? 'pointer' : 'default' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (sig) onToggleProbe(sig);
+                        }}
+                      >
+                        <line x1={w.x1} y1={w.y1} x2={w.x2} y2={w.y2} stroke="transparent" strokeWidth="10" />
+                        <line
+                          x1={w.x1}
+                          y1={w.y1}
+                          x2={w.x2}
+                          y2={w.y2}
+                          stroke={probeCol || (w.net === '0' ? 'var(--sch-gnd)' : 'var(--sch-wire)')}
+                          strokeWidth={probeCol ? 2.4 : 1.5}
+                          strokeLinecap="round"
+                        />
+                      </g>
+                    );
+                  })}
+
+                  {/* Wire Junction Dots */}
+                  {junctionPoints.map((jp, idx) => {
+                    const sig = jp.net && jp.net !== '0' ? `V(${jp.net})` : '';
+                    const pCol = sig ? probeColorMap[sig] : null;
+                    return (
+                      <circle
+                        key={`j-${idx}`}
+                        cx={jp.x}
+                        cy={jp.y}
+                        r="2.2"
+                        fill={pCol || (jp.net === '0' ? 'var(--sch-gnd)' : 'var(--sch-wire)')}
+                      />
+                    );
+                  })}
+
+                  {/* Ground & Supply Flags */}
+                  {(activeSheet.netFlags || []).map((nf, idx) => {
+                    const isGnd = nf.net === '0' || nf.net.toUpperCase() === 'GND';
+                    return isGnd ? (
+                      <g key={idx} transform={`translate(${nf.x}, ${nf.y})`}>
+                        <line x1="0" y1="0" x2="0" y2="6" stroke="var(--sch-gnd)" strokeWidth="1.4" />
+                        <line x1="-8" y1="6" x2="8" y2="6" stroke="var(--sch-gnd)" strokeWidth="1.6" />
+                        <line x1="-5" y1="9.5" x2="5" y2="9.5" stroke="var(--sch-gnd)" strokeWidth="1.4" />
+                        <line x1="-2" y1="13" x2="2" y2="13" stroke="var(--sch-gnd)" strokeWidth="1.2" />
+                      </g>
+                    ) : (
+                      <g
+                        key={idx}
+                        transform={`translate(${nf.x}, ${nf.y})`}
+                        style={{ cursor: 'pointer' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleProbe(`V(${nf.net})`);
+                        }}
+                      >
+                        <line x1="0" y1="0" x2="0" y2="-10" stroke="var(--sch-sup)" strokeWidth="1.5" />
+                        <line x1="-7" y1="-10" x2="7" y2="-10" stroke="var(--sch-sup)" strokeWidth="1.8" />
+                        <text x="0" y="-13" textAnchor="middle" fill="var(--sch-sup)" fontSize="8.5" fontFamily="Consolas" fontWeight="bold">
+                          {nf.net}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* Electronic Components */}
+                  {(activeSheet.parts || []).map((pt, ptIdx) => {
+                    const pwrW = compPower[pt.des] ?? compPower[`X_${pt.des}`] ?? 0;
+                    const isHot = pwrW >= 0.8;
+                    return (
+                      <g key={`${pt.des}-${ptIdx}`}>
+                        {isHot && (
+                          <rect
+                            x={pt.x - 4}
+                            y={pt.y - 4}
+                            width={pt.w + 8}
+                            height={pt.h + 8}
+                            rx="2"
+                            fill="rgba(220, 38, 38, 0.08)"
+                            stroke="#dc2626"
+                            strokeWidth="1.1"
+                            strokeDasharray="3 2"
+                          />
+                        )}
+                        <g dangerouslySetInnerHTML={{ __html: pt.svgBody }} />
+                        <text
+                          x={pt.h > pt.w * 1.25 ? pt.x + pt.w + 5 : pt.cx}
+                          y={pt.h > pt.w * 1.25 ? pt.cy - 3 : pt.y - 5}
+                          textAnchor={pt.h > pt.w * 1.25 ? 'start' : 'middle'}
+                          fill="var(--sch-label)"
+                          fontSize="9"
+                          fontWeight="bold"
+                          fontFamily="Consolas"
+                        >
+                          {pt.des}
+                        </text>
+                        <text
+                          x={pt.h > pt.w * 1.25 ? pt.x + pt.w + 5 : pt.cx}
+                          y={pt.h > pt.w * 1.25 ? pt.cy + 8 : pt.y + pt.h + 10}
+                          textAnchor={pt.h > pt.w * 1.25 ? 'start' : 'middle'}
+                          fill="var(--sch-val)"
+                          fontSize="8.2"
+                          fontFamily="Consolas"
+                        >
+                          {pt.val}
+                        </text>
+                        {showOpBadges && pwrW >= 0.02 && (
+                          <g transform={`translate(${pt.cx}, ${pt.y + pt.h + 21})`}>
+                            <rect
+                              x="-21"
+                              y="-7"
+                              width="42"
+                              height="11"
+                              rx="2"
+                              fill={isHot ? 'rgba(185, 28, 28, 0.92)' : 'var(--sch-op-bg)'}
+                              stroke={isHot ? '#b91c1c' : 'var(--sch-op-border)'}
+                              strokeWidth="0.8"
+                            />
+                            <text x="0" y="1" textAnchor="middle" fill={isHot ? '#ffffff' : 'var(--sch-val)'} fontSize="7.5" fontFamily="Consolas" fontWeight="600">
+                              {pwrW >= 1 ? `${pwrW.toFixed(2)}W` : `${(pwrW * 1000).toFixed(0)}mW`}
+                            </text>
+                          </g>
+                        )}
+
+                        {/* Interactive Pin Probe Dots */}
+                        {(pt.pins || []).map((pin, pIdx) => {
+                          const sig = pin.net && pin.net !== '0' ? `V(${pin.net})` : '';
+                          const pCol = sig ? probeColorMap[sig] : null;
+                          return (
+                            <circle
+                              key={pIdx}
+                              cx={pin.x}
+                              cy={pin.y}
+                              r={pCol ? 3.8 : 2.3}
+                              fill={pCol || 'var(--sch-pin)'}
+                              stroke="var(--sch-paper)"
+                              strokeWidth="0.9"
+                              style={{ cursor: sig ? 'pointer' : 'default' }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (sig) onToggleProbe(sig);
+                              }}
+                            >
+                              <title>{`${pt.des}.${pin.name} -> Net: ${pin.net || 'NC'}`}</title>
+                            </circle>
+                          );
+                        })}
+                      </g>
+                    );
+                  })}
+
+                  {/* Net Name + Live DC .OP Voltage Callouts */}
+                  {netLabelPositions.map((nl) => {
+                    const sig = `V(${nl.net})`;
+                    const pCol = probeColorMap[sig];
+                    const vVal = opNodes[nl.net];
+                    const labelTxt =
+                      showOpBadges && typeof vVal === 'number'
+                        ? `${nl.net}: ${vVal.toFixed(2)}V`
+                        : nl.net;
+                    const boxW = Math.max(40, labelTxt.length * 5.6 + 10);
+                    return (
+                      <g
+                        key={nl.net}
+                        transform={`translate(${nl.x}, ${nl.y})`}
+                        style={{ cursor: 'pointer' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleProbe(sig);
+                        }}
+                      >
+                        <rect
+                          x={-boxW * 0.5}
+                          y="-14"
+                          width={boxW}
+                          height="14.5"
+                          rx="2"
+                          fill={pCol ? pCol : 'var(--sch-op-bg)'}
+                          stroke={pCol || 'var(--sch-op-border)'}
+                          strokeWidth="0.9"
+                        />
+                        <text
+                          x="0"
+                          y="-4"
+                          textAnchor="middle"
+                          fill={pCol ? '#ffffff' : 'var(--sch-label)'}
+                          fontSize="8.2"
+                          fontWeight="600"
+                          fontFamily="Consolas"
+                        >
+                          {labelTxt}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* Engineering Title Block */}
+                  <g transform={`translate(${fX + fW - 9 - tbW}, ${fY + fH - 9 - tbH})`}>
+                    <rect x="0" y="0" width={tbW} height={tbH} fill="var(--sch-op-bg)" stroke="var(--sch-frame)" strokeWidth="0.7" />
+                    <text x="6" y="11" fill="var(--sch-frame-text)" fontSize="6.5" fontFamily="Consolas">
+                      {`EasySim | ${(project?.name || 'Sheet').slice(0, 20)} | P${activeSheet.sheetIndex || 1}/${sheets.length}`}
+                    </text>
+                  </g>
+                </svg>
+              </div>
+
+              {sheets.length > 1 && (
+                <div className="es-sheet-tabs">
+                  {sheets.map((s, idx) => (
+                    <button
+                      key={`sheet-${s.sheetIndex ?? idx}-${idx}`}
+                      type="button"
+                      className={`es-sheet-tab ${idx === sheetIdx ? 'active' : ''}`}
+                      onClick={() => setSheetIdx(idx)}
+                    >
+                      P{s.sheetIndex}: {s.title}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
             <div
               className="es-canvas-wrap"
-              onWheel={handleWheel}
-              onMouseDown={handleMouseDown}
-              onMouseMove={handleMouseMove}
-              onMouseUp={handleMouseUp}
-              onMouseLeave={handleMouseUp}
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: 12 }}
             >
-              <svg
-                width="100%"
-                height="100%"
-                viewBox={`${vb[0]} ${vb[1]} ${vb[2]} ${vb[3]}`}
-                style={{
-                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-                  transformOrigin: 'center center',
-                  cursor: dragRef.current ? 'grabbing' : 'grab',
-                }}
-              >
-                {/* Partition Frame */}
-                {(activeSheet.zones || []).map((z, idx) => (
-                  <rect
-                    key={idx}
-                    x={z.x}
-                    y={z.y}
-                    width={z.w}
-                    height={z.h}
-                    rx="2"
-                    fill="rgba(255, 255, 255, 0.015)"
-                    stroke="#282d36"
-                    strokeWidth="1.0"
-                    strokeDasharray="4 4"
-                  />
-                ))}
-
-                {/* Electrical Wires (Clickable to Probe) */}
-                {(activeSheet.wires || []).map((w, idx) => {
-                  const sig = w.net && w.net !== '0' ? `V(${w.net})` : '';
-                  const probeCol = sig ? probeColorMap[sig] : null;
-                  return (
-                    <g
-                      key={idx}
-                      style={{ cursor: sig ? 'pointer' : 'default' }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (sig) onToggleProbe(sig);
-                      }}
-                    >
-                      <line x1={w.x1} y1={w.y1} x2={w.x2} y2={w.y2} stroke="transparent" strokeWidth="10" />
-                      <line
-                        x1={w.x1}
-                        y1={w.y1}
-                        x2={w.x2}
-                        y2={w.y2}
-                        stroke={probeCol || (w.net === '0' ? '#525866' : '#22c55e')}
-                        strokeWidth={probeCol ? 2.6 : 1.6}
-                      />
-                    </g>
-                  );
-                })}
-
-                {/* Ground & Supply Flags */}
-                {(activeSheet.netFlags || []).map((nf, idx) => {
-                  const isGnd = nf.net === '0' || nf.net.toUpperCase() === 'GND';
-                  return isGnd ? (
-                    <g key={idx} transform={`translate(${nf.x}, ${nf.y})`}>
-                      <line x1="0" y1="0" x2="0" y2="6" stroke="#697280" strokeWidth="1.5" />
-                      <line x1="-8" y1="6" x2="8" y2="6" stroke="#858e9c" strokeWidth="1.8" />
-                      <line x1="-5" y1="10" x2="5" y2="10" stroke="#858e9c" strokeWidth="1.5" />
-                      <line x1="-2.5" y1="14" x2="2.5" y2="14" stroke="#858e9c" strokeWidth="1.3" />
-                    </g>
-                  ) : (
-                    <g
-                      key={idx}
-                      transform={`translate(${nf.x}, ${nf.y})`}
-                      style={{ cursor: 'pointer' }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleProbe(`V(${nf.net})`);
-                      }}
-                    >
-                      <line x1="0" y1="0" x2="0" y2="-10" stroke="#eab308" strokeWidth="1.6" />
-                      <line x1="-7" y1="-10" x2="7" y2="-10" stroke="#eab308" strokeWidth="2.0" />
-                      <text x="0" y="-14" textAnchor="middle" fill="#facc15" fontSize="9" fontFamily="Consolas" fontWeight="bold">
-                        {nf.net}
-                      </text>
-                    </g>
-                  );
-                })}
-
-                {/* Electronic Components */}
-                {(activeSheet.parts || []).map((pt, ptIdx) => {
-                  const pwrW = compPower[pt.des] ?? compPower[`X_${pt.des}`] ?? 0;
-                  const isHot = pwrW >= 0.8;
-                  return (
-                    <g key={`${pt.des}-${ptIdx}`}>
-                      {isHot && (
-                        <rect
-                          x={pt.x - 4}
-                          y={pt.y - 4}
-                          width={pt.w + 8}
-                          height={pt.h + 8}
-                          rx="2"
-                          fill="rgba(239, 68, 68, 0.10)"
-                          stroke="#ef4444"
-                          strokeWidth="1.1"
-                          strokeDasharray="3 2"
-                        />
-                      )}
-                      <g dangerouslySetInnerHTML={{ __html: pt.svgBody }} />
-                      <text
-                        x={pt.h > pt.w * 1.25 ? pt.x + pt.w + 5 : pt.cx}
-                        y={pt.h > pt.w * 1.25 ? pt.cy - 4 : pt.y - 6}
-                        textAnchor={pt.h > pt.w * 1.25 ? 'start' : 'middle'}
-                        fill="#e6e8ec"
-                        fontSize="9.5"
-                        fontWeight="bold"
-                        fontFamily="Consolas"
-                      >
-                        {pt.des}
-                      </text>
-                      <text
-                        x={pt.h > pt.w * 1.25 ? pt.x + pt.w + 5 : pt.cx}
-                        y={pt.h > pt.w * 1.25 ? pt.cy + 8 : pt.y + pt.h + 11}
-                        textAnchor={pt.h > pt.w * 1.25 ? 'start' : 'middle'}
-                        fill="#9ba3b0"
-                        fontSize="8.5"
-                        fontFamily="Consolas"
-                      >
-                        {pt.val}
-                      </text>
-                      {showOpBadges && pwrW >= 0.02 && (
-                        <g transform={`translate(${pt.cx}, ${pt.y + pt.h + 22})`}>
-                          <rect
-                            x="-22"
-                            y="-7.5"
-                            width="44"
-                            height="11.5"
-                            rx="2"
-                            fill={isHot ? 'rgba(185, 28, 28, 0.9)' : '#1c1f24'}
-                            stroke={isHot ? '#ef4444' : '#323741'}
-                            strokeWidth="0.8"
-                          />
-                          <text x="0" y="1" textAnchor="middle" fill="#e6e8ec" fontSize="7.8" fontFamily="Consolas">
-                            {pwrW >= 1 ? `${pwrW.toFixed(2)}W` : `${(pwrW * 1000).toFixed(0)}mW`}
-                          </text>
-                        </g>
-                      )}
-
-                      {/* Interactive Pin Probe Dots */}
-                      {(pt.pins || []).map((pin, pIdx) => {
-                        const sig = pin.net && pin.net !== '0' ? `V(${pin.net})` : '';
-                        const pCol = sig ? probeColorMap[sig] : null;
-                        return (
-                          <circle
-                            key={pIdx}
-                            cx={pin.x}
-                            cy={pin.y}
-                            r={pCol ? 4.2 : 2.6}
-                            fill={pCol || '#64748b'}
-                            stroke="#101215"
-                            strokeWidth="1.0"
-                            style={{ cursor: sig ? 'pointer' : 'default' }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (sig) onToggleProbe(sig);
-                            }}
-                          >
-                            <title>{`${pt.des}.${pin.name} -> Net: ${pin.net || 'NC'}`}</title>
-                          </circle>
-                        );
-                      })}
-                    </g>
-                  );
-                })}
-
-                {/* Net Name + Live DC .OP Voltage Probe Badges */}
-                {netLabelPositions.map((nl) => {
-                  const sig = `V(${nl.net})`;
-                  const pCol = probeColorMap[sig];
-                  const vVal = opNodes[nl.net];
-                  const labelTxt =
-                    showOpBadges && typeof vVal === 'number'
-                      ? `${nl.net}: ${vVal.toFixed(2)}V`
-                      : nl.net;
-                  const boxW = Math.max(42, labelTxt.length * 5.9 + 10);
-                  return (
-                    <g
-                      key={nl.net}
-                      transform={`translate(${nl.x}, ${nl.y})`}
-                      style={{ cursor: 'pointer' }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleProbe(sig);
-                      }}
-                    >
-                      <rect
-                        x={-boxW * 0.5}
-                        y="-14"
-                        width={boxW}
-                        height="15"
-                        rx="2"
-                        fill={pCol ? pCol : '#16181c'}
-                        stroke={pCol || '#3a404c'}
-                        strokeWidth="1.0"
-                      />
-                      <text
-                        x="0"
-                        y="-3.5"
-                        textAnchor="middle"
-                        fill={pCol ? '#0b0c0f' : '#e6e8ec'}
-                        fontSize="8.5"
-                        fontWeight="bold"
-                        fontFamily="Consolas"
-                      >
-                        {labelTxt}
-                      </text>
-                    </g>
-                  );
-                })}
-              </svg>
+              正在加载嘉立创矢量图纸...
             </div>
-
-            {sheets.length > 1 && (
-              <div className="es-sheet-tabs">
-                {sheets.map((s, idx) => (
-                  <button
-                    key={`sheet-${s.sheetIndex ?? idx}-${idx}`}
-                    type="button"
-                    className={`es-sheet-tab ${idx === sheetIdx ? 'active' : ''}`}
-                    onClick={() => setSheetIdx(idx)}
-                  >
-                    P{s.sheetIndex}: {s.title}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          )
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
             <textarea
@@ -457,8 +569,8 @@ export default function SchematicCanvas({
             <div
               style={{
                 padding: '5px 12px',
-                background: '#14161a',
-                borderTop: '1px solid var(--border-subtle)',
+                background: 'var(--bg-subtle)',
+                borderTop: '1px solid var(--border)',
                 fontSize: 10.5,
                 color: 'var(--text-muted)',
                 display: 'flex',
@@ -471,7 +583,7 @@ export default function SchematicCanvas({
           </div>
         )}
 
-        {/* Right Flat CAD Inspector: Probes & Quick Parameter Tweaker */}
+        {/* Right Flat Altium/Figma Property Inspector */}
         <div className="es-param-sidebar">
           <div>
             <div className="es-section-head">
@@ -491,8 +603,8 @@ export default function SchematicCanvas({
                       className="es-chip mono"
                       style={
                         col
-                          ? { borderColor: col, background: 'rgba(255,255,255,0.04)', color: col }
-                          : { borderColor: 'var(--border-subtle)' }
+                          ? { borderColor: col, background: 'var(--bg-surface)', color: col, fontWeight: 700 }
+                          : { borderColor: 'var(--border)' }
                       }
                       onClick={() => onToggleProbe(sig)}
                     >
@@ -512,8 +624,8 @@ export default function SchematicCanvas({
                       className="es-chip mono"
                       style={
                         col
-                          ? { borderColor: col, background: 'rgba(255,255,255,0.04)', color: col }
-                          : { borderColor: 'var(--border-subtle)' }
+                          ? { borderColor: col, background: 'var(--bg-surface)', color: col, fontWeight: 700 }
+                          : { borderColor: 'var(--border)' }
                       }
                       onClick={() => onToggleProbe(sig)}
                     >
@@ -525,12 +637,12 @@ export default function SchematicCanvas({
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-            <div className="es-section-head" style={{ marginBottom: 4 }}>
-              <span>快速器件调参台</span>
+            <div className="es-section-head" style={{ marginBottom: 2 }}>
+              <span>快速器件调参</span>
               <button
                 type="button"
                 className="es-btn es-btn-primary"
-                style={{ height: 20, padding: '0 7px', fontSize: 10.5 }}
+                style={{ height: 21, padding: '0 8px', fontSize: 10.5 }}
                 onClick={onRunSim}
                 disabled={simRunning}
               >
@@ -538,23 +650,11 @@ export default function SchematicCanvas({
               </button>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+            <div>
               {tweakItems.map((item) => (
-                <div
-                  key={`${item.name}-${item.lineIdx}`}
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'minmax(0, 1fr) 82px',
-                    alignItems: 'center',
-                    gap: 6,
-                    padding: '3px 6px',
-                    background: '#1a1d22',
-                    border: '1px solid var(--border-subtle)',
-                    borderRadius: 2,
-                  }}
-                >
+                <div key={`${item.name}-${item.lineIdx}`} className="es-inspector-row">
                   <div style={{ minWidth: 0, overflow: 'hidden' }}>
-                    <div className="mono" style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-primary)' }}>
+                    <div className="mono" style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-primary)' }}>
                       {item.name}
                     </div>
                     <div
@@ -567,7 +667,7 @@ export default function SchematicCanvas({
                   <input
                     type="text"
                     className="es-input"
-                    style={{ width: '100%', textAlign: 'right' }}
+                    style={{ width: '100%', textAlign: 'right', height: 23 }}
                     value={item.valueToken}
                     onChange={(e) => updateElementValue(item, e.target.value)}
                     onKeyDown={(e) => {

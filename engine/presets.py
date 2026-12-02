@@ -27,29 +27,29 @@ def _part(
     cx, cy = x + w * 0.5, y + h * 0.5
     if kind == "R":
         svg = (
-            f'<rect x="{x+8:.1f}" y="{y+4:.1f}" width="{w-16:.1f}" height="{h-8:.1f}" rx="2" fill="#131c31" stroke="#38bdf8" stroke-width="1.8"/>'
-            f'<line x1="{x:.1f}" y1="{cy:.1f}" x2="{x+8:.1f}" y2="{cy:.1f}" stroke="#38bdf8" stroke-width="1.8"/>'
-            f'<line x1="{x+w-8:.1f}" y1="{cy:.1f}" x2="{x+w:.1f}" y2="{cy:.1f}" stroke="#38bdf8" stroke-width="1.8"/>'
+            f'<rect class="sch-body" x="{x+8:.1f}" y="{y+4:.1f}" width="{w-16:.1f}" height="{h-8:.1f}" rx="1.5"/>'
+            f'<line class="sch-stroke" x1="{x:.1f}" y1="{cy:.1f}" x2="{x+8:.1f}" y2="{cy:.1f}"/>'
+            f'<line class="sch-stroke" x1="{x+w-8:.1f}" y1="{cy:.1f}" x2="{x+w:.1f}" y2="{cy:.1f}"/>'
         )
     elif kind == "C":
         svg = (
-            f'<line x1="{cx-4:.1f}" y1="{y+2:.1f}" x2="{cx-4:.1f}" y2="{y+h-2:.1f}" stroke="#f59e0b" stroke-width="2.4"/>'
-            f'<line x1="{cx+4:.1f}" y1="{y+2:.1f}" x2="{cx+4:.1f}" y2="{y+h-2:.1f}" stroke="#f59e0b" stroke-width="2.4"/>'
-            f'<line x1="{x:.1f}" y1="{cy:.1f}" x2="{cx-4:.1f}" y2="{cy:.1f}" stroke="#38bdf8" stroke-width="1.8"/>'
-            f'<line x1="{cx+4:.1f}" y1="{cy:.1f}" x2="{x+w:.1f}" y2="{cy:.1f}" stroke="#38bdf8" stroke-width="1.8"/>'
+            f'<line class="sch-cap" x1="{cx-4:.1f}" y1="{y+2:.1f}" x2="{cx-4:.1f}" y2="{y+h-2:.1f}"/>'
+            f'<line class="sch-cap" x1="{cx+4:.1f}" y1="{y+2:.1f}" x2="{cx+4:.1f}" y2="{y+h-2:.1f}"/>'
+            f'<line class="sch-stroke" x1="{x:.1f}" y1="{cy:.1f}" x2="{cx-4:.1f}" y2="{cy:.1f}"/>'
+            f'<line class="sch-stroke" x1="{cx+4:.1f}" y1="{cy:.1f}" x2="{x+w:.1f}" y2="{cy:.1f}"/>'
         )
     elif kind == "CV":
         svg = (
-            f'<line x1="{x+3:.1f}" y1="{cy-4:.1f}" x2="{x+w-3:.1f}" y2="{cy-4:.1f}" stroke="#f59e0b" stroke-width="2.4"/>'
-            f'<line x1="{x+3:.1f}" y1="{cy+4:.1f}" x2="{x+w-3:.1f}" y2="{cy+4:.1f}" stroke="#f59e0b" stroke-width="2.4"/>'
-            f'<line x1="{cx:.1f}" y1="{y:.1f}" x2="{cx:.1f}" y2="{cy-4:.1f}" stroke="#38bdf8" stroke-width="1.8"/>'
-            f'<line x1="{cx:.1f}" y1="{cy+4:.1f}" x2="{cx:.1f}" y2="{y+h:.1f}" stroke="#38bdf8" stroke-width="1.8"/>'
+            f'<line class="sch-cap" x1="{x+3:.1f}" y1="{cy-4:.1f}" x2="{x+w-3:.1f}" y2="{cy-4:.1f}"/>'
+            f'<line class="sch-cap" x1="{x+3:.1f}" y1="{cy+4:.1f}" x2="{x+w-3:.1f}" y2="{cy+4:.1f}"/>'
+            f'<line class="sch-stroke" x1="{cx:.1f}" y1="{y:.1f}" x2="{cx:.1f}" y2="{cy-4:.1f}"/>'
+            f'<line class="sch-stroke" x1="{cx:.1f}" y1="{cy+4:.1f}" x2="{cx:.1f}" y2="{y+h:.1f}"/>'
         )
     elif kind == "RV":
         svg = (
-            f'<rect x="{x+4:.1f}" y="{y+8:.1f}" width="{w-8:.1f}" height="{h-16:.1f}" rx="2" fill="#131c31" stroke="#38bdf8" stroke-width="1.8"/>'
-            f'<line x1="{cx:.1f}" y1="{y:.1f}" x2="{cx:.1f}" y2="{y+8:.1f}" stroke="#38bdf8" stroke-width="1.8"/>'
-            f'<line x1="{cx:.1f}" y1="{y+h-8:.1f}" x2="{cx:.1f}" y2="{y+h:.1f}" stroke="#38bdf8" stroke-width="1.8"/>'
+            f'<rect class="sch-body" x="{x+4:.1f}" y="{y+8:.1f}" width="{w-8:.1f}" height="{h-16:.1f}" rx="1.5"/>'
+            f'<line class="sch-stroke" x1="{cx:.1f}" y1="{y:.1f}" x2="{cx:.1f}" y2="{y+8:.1f}"/>'
+            f'<line class="sch-stroke" x1="{cx:.1f}" y1="{y+h-8:.1f}" x2="{cx:.1f}" y2="{y+h:.1f}"/>'
         )
     elif kind == "L":
         arches = []
@@ -58,16 +58,16 @@ def _part(
             sx = x + 8.0 + i * seg_w
             arches.append(f"M {sx:.1f} {cy:.1f} A {seg_w*0.5:.1f} {seg_w*0.55:.1f} 0 0 1 {sx+seg_w:.1f} {cy:.1f}")
         svg = (
-            f'<path d="{" ".join(arches)}" fill="none" stroke="#10b981" stroke-width="2.1"/>'
-            f'<line x1="{x:.1f}" y1="{cy:.1f}" x2="{x+8:.1f}" y2="{cy:.1f}" stroke="#38bdf8" stroke-width="1.8"/>'
-            f'<line x1="{x+w-8:.1f}" y1="{cy:.1f}" x2="{x+w:.1f}" y2="{cy:.1f}" stroke="#38bdf8" stroke-width="1.8"/>'
+            f'<path class="sch-ind" d="{" ".join(arches)}"/>'
+            f'<line class="sch-stroke" x1="{x:.1f}" y1="{cy:.1f}" x2="{x+8:.1f}" y2="{cy:.1f}"/>'
+            f'<line class="sch-stroke" x1="{x+w-8:.1f}" y1="{cy:.1f}" x2="{x+w:.1f}" y2="{cy:.1f}"/>'
         )
     elif kind == "D":
         svg = (
-            f'<polygon points="{cx-7:.1f},{y+4:.1f} {cx-7:.1f},{y+h-4:.1f} {cx+7:.1f},{cy:.1f}" fill="#1e293b" stroke="#f43f5e" stroke-width="1.8"/>'
-            f'<line x1="{cx+7:.1f}" y1="{y+4:.1f}" x2="{cx+7:.1f}" y2="{y+h-4:.1f}" stroke="#f43f5e" stroke-width="2.2"/>'
-            f'<line x1="{x:.1f}" y1="{cy:.1f}" x2="{cx-7:.1f}" y2="{cy:.1f}" stroke="#38bdf8" stroke-width="1.8"/>'
-            f'<line x1="{cx+7:.1f}" y1="{cy:.1f}" x2="{x+w:.1f}" y2="{cy:.1f}" stroke="#38bdf8" stroke-width="1.8"/>'
+            f'<polygon class="sch-diode-body" points="{cx-7:.1f},{y+4:.1f} {cx-7:.1f},{y+h-4:.1f} {cx+7:.1f},{cy:.1f}"/>'
+            f'<line class="sch-diode" x1="{cx+7:.1f}" y1="{y+4:.1f}" x2="{cx+7:.1f}" y2="{y+h-4:.1f}"/>'
+            f'<line class="sch-stroke" x1="{x:.1f}" y1="{cy:.1f}" x2="{cx-7:.1f}" y2="{cy:.1f}"/>'
+            f'<line class="sch-stroke" x1="{cx+7:.1f}" y1="{cy:.1f}" x2="{x+w:.1f}" y2="{cy:.1f}"/>'
         )
     else:
         pin_lines = []
@@ -76,13 +76,13 @@ def _part(
             # Connect pin endpoint inward to IC body edge
             bx = min(max(px, x + 10.0), x + w - 10.0)
             by = min(max(py, y + 8.0), y + h - 8.0)
-            pin_lines.append(f'<line x1="{px:.1f}" y1="{py:.1f}" x2="{bx:.1f}" y2="{by:.1f}" stroke="#38bdf8" stroke-width="1.6"/>')
+            pin_lines.append(f'<line class="sch-pin" x1="{px:.1f}" y1="{py:.1f}" x2="{bx:.1f}" y2="{by:.1f}"/>')
             tx = bx + (5.0 if px < cx else (-5.0 if px > cx else 0.0))
             ty = by + (11.0 if py < cy and abs(px - cx) < 6 else (-5.0 if py > cy and abs(px - cx) < 6 else 3.0))
             anc = "start" if px < cx - 6 else ("end" if px > cx + 6 else "middle")
-            pin_lines.append(f'<text x="{tx:.1f}" y="{ty:.1f}" text-anchor="{anc}" fill="#94a3b8" font-size="8.5" font-family="Consolas">{p["name"]}</text>')
+            pin_lines.append(f'<text class="sch-pin-text" x="{tx:.1f}" y="{ty:.1f}" text-anchor="{anc}" font-size="8.5" font-family="Consolas">{p["name"]}</text>')
         svg = (
-            f'<rect x="{x+10:.1f}" y="{y+8:.1f}" width="{w-20:.1f}" height="{h-16:.1f}" rx="4" fill="#111a2e" stroke="#60a5fa" stroke-width="2.0"/>'
+            f'<rect class="sch-ic-body" x="{x+10:.1f}" y="{y+8:.1f}" width="{w-20:.1f}" height="{h-16:.1f}" rx="2"/>'
             + "".join(pin_lines)
         )
 

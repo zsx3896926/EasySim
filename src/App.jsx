@@ -1,12 +1,16 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CaretDown,
+  Check,
   Circuitry,
   Cpu,
   Fire,
+  Moon,
   Play,
   Robot,
   ShieldCheck,
   Stack,
+  Sun,
   UploadSimple,
 } from '@phosphor-icons/react';
 import SchematicCanvas from './components/SchematicCanvas.jsx';
@@ -18,9 +22,13 @@ import AiCopilotPanel from './components/AiCopilotPanel.jsx';
 import { GatewayModal, ImportModal } from './components/ImportModal.jsx';
 
 export default function App() {
+  const [theme, setTheme] = useState('light'); // 'light' | 'dark'
   const [projects, setProjects] = useState([]);
   const [localCandidates, setLocalCandidates] = useState([]);
   const [activeProject, setActiveProject] = useState(null);
+  const [projMenuOpen, setProjMenuOpen] = useState(false);
+  const projMenuRef = useRef(null);
+
   const [netlist, setNetlist] = useState('');
   const [activeProbes, setActiveProbes] = useState([]);
   const [pcbEnv, setPcbEnv] = useState({ ambientC: 25, convectionH: 12.5, copperOz: 1.0 });
@@ -36,6 +44,10 @@ export default function App() {
   });
 
   const [workspaceTab, setWorkspaceTab] = useState('SCH_SPICE'); // SCH_SPICE | PCB_PHYS | JLC_SI | BOM_DFM
+  const [schSplitPct, setSchSplitPct] = useState(54);
+  const stageRef = useRef(null);
+  const splitDragRef = useRef(false);
+
   const [simData, setSimData] = useState(null);
   const [baselineSpice, setBaselineSpice] = useState(null);
   const [simRunning, setSimRunning] = useState(false);
@@ -47,6 +59,32 @@ export default function App() {
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [gatewayModalOpen, setGatewayModalOpen] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
+
+  useEffect(() => {
+    const onDocClick = (e) => {
+      if (projMenuRef.current && !projMenuRef.current.contains(e.target)) {
+        setProjMenuOpen(false);
+      }
+    };
+    const onMouseMove = (e) => {
+      if (!splitDragRef.current || !stageRef.current) return;
+      const rect = stageRef.current.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const pct = ((e.clientY - rect.top) / rect.height) * 100;
+      setSchSplitPct(Math.min(72, Math.max(30, Number(pct.toFixed(1)))));
+    };
+    const onMouseUp = () => {
+      splitDragRef.current = false;
+    };
+    document.addEventListener('mousedown', onDocClick);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, []);
 
   const runFullSimulation = useCallback(
     async (proj, netlistOverride, envOverride, siOverride, keepBaseline = false) => {
@@ -93,6 +131,7 @@ export default function App() {
 
   const selectProjectById = useCallback(
     async (projectId) => {
+      setProjMenuOpen(false);
       try {
         const resp = await fetch(`/api/projects/${encodeURIComponent(projectId)}`);
         const data = await resp.json();
@@ -303,7 +342,6 @@ export default function App() {
     }
   };
 
-  // Compact telemetry context fed to JLC AI Copilot
   const simContext = useMemo(() => {
     if (!activeProject) return null;
     return {
@@ -373,70 +411,67 @@ export default function App() {
   const siRes = simData?.si?.results;
 
   return (
-    <div className="es-shell">
-      {/* Flat Industrial CAD Top Bar */}
+    <div className="es-shell" data-theme={theme}>
+      {/* Top Studio Command Bar */}
       <header className="es-topbar">
-        <div className="es-brand">
-          <div className="es-logo-mark">
-            <Cpu size={14} weight="regular" />
+        <div className="es-topbar-left">
+          <div className="es-brand">
+            <div className="es-logo-mark">
+              <Cpu size={13} weight="bold" />
+            </div>
+            <span className="es-brand-title">EasySim</span>
           </div>
-          <div className="es-brand-title">
-            <span>EasySim 智仿</span>
-            <span className="es-brand-tag">/ JLC EDA</span>
+
+          <div className="es-vsep" />
+
+          {/* Custom Single-Line Project Switcher */}
+          <div className="es-proj-wrap" ref={projMenuRef}>
+            <button
+              type="button"
+              className="es-proj-trigger"
+              onClick={() => setProjMenuOpen((v) => !v)}
+              title={activeProject?.name || '切换工程'}
+            >
+              <span className="es-proj-name">{activeProject?.name || '加载工程中...'}</span>
+              {activeProject && (
+                <span className="es-proj-meta">
+                  {activeProject.pcb?.layerCount || activeProject.layerCount || 2}L/{activeProject.bom?.length || activeProject.bomCount || 0}件
+                </span>
+              )}
+              <CaretDown size={12} style={{ flexShrink: 0, color: 'var(--text-muted)' }} />
+            </button>
+
+            {projMenuOpen && (
+              <div className="es-proj-menu">
+                {projects.map((p) => {
+                  const isAct = p.id === activeProject?.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`es-proj-item ${isAct ? 'active' : ''}`}
+                      onClick={() => selectProjectById(p.id)}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 12, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {p.name}
+                        </div>
+                        <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                          {p.layerCount} 层板 | {p.bomCount} 件 BOM
+                        </div>
+                      </div>
+                      {isAct && <Check size={14} color="var(--accent)" weight="bold" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
-        </div>
-
-        <div className="es-vsep" />
-
-        <div className="es-project-bar">
-          <select
-            className="es-select"
-            style={{ width: 196, maxWidth: '18vw', textOverflow: 'ellipsis' }}
-            value={activeProject?.id || ''}
-            onChange={(e) => selectProjectById(e.target.value)}
-          >
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({p.layerCount}L/{p.bomCount}件)
-              </option>
-            ))}
-          </select>
 
           <button type="button" className="es-btn" onClick={() => setImportModalOpen(true)}>
             <UploadSimple size={13} weight="bold" /> 导入工程
           </button>
         </div>
-
-        <nav className="es-nav-tabs">
-          <button
-            type="button"
-            className={`es-tab ${workspaceTab === 'SCH_SPICE' ? 'active' : ''}`}
-            onClick={() => setWorkspaceTab('SCH_SPICE')}
-          >
-            <Circuitry size={13} /> 原理图仿真
-          </button>
-          <button
-            type="button"
-            className={`es-tab ${workspaceTab === 'PCB_PHYS' ? 'active' : ''}`}
-            onClick={() => setWorkspaceTab('PCB_PHYS')}
-          >
-            <Fire size={13} /> PCB 热与压降
-          </button>
-          <button
-            type="button"
-            className={`es-tab ${workspaceTab === 'JLC_SI' ? 'active' : ''}`}
-            onClick={() => setWorkspaceTab('JLC_SI')}
-          >
-            <Stack size={13} /> 层叠与眼图
-          </button>
-          <button
-            type="button"
-            className={`es-tab ${workspaceTab === 'BOM_DFM' ? 'active' : ''}`}
-            onClick={() => setWorkspaceTab('BOM_DFM')}
-          >
-            <ShieldCheck size={13} /> BOM 与签核
-          </button>
-        </nav>
 
         <div className="es-actions">
           <button
@@ -460,20 +495,76 @@ export default function App() {
 
           <button
             type="button"
+            className="es-btn es-icon-btn"
+            onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+            title={theme === 'light' ? '切换深色仪器视图' : '切换浅色精密图纸视图'}
+            aria-label="切换浅色与深色主题"
+          >
+            {theme === 'light' ? <Moon size={14} /> : <Sun size={14} />}
+          </button>
+
+          <button
+            type="button"
             className={`es-btn ${showCopilot ? 'active' : ''}`}
             onClick={() => setShowCopilot((v) => !v)}
-            title="展开或收起右侧智仿 AI 副驾"
+            title="展开或收起右侧 AI 副驾"
           >
-            <Robot size={13} weight={showCopilot ? 'fill' : 'regular'} /> AI 副驾
+            <Robot size={13} weight={showCopilot ? 'fill' : 'regular'} /> AI 助手
           </button>
         </div>
       </header>
 
-      {/* Main Docked Split Body */}
+      {/* Main Docked Body: Left CAD Rail + Center Stage + Right AI Copilot */}
       <div className={`es-body ${showCopilot ? '' : 'copilot-collapsed'}`}>
-        <main className="es-stage">
+        <aside className="es-rail">
+          <button
+            type="button"
+            className={`es-rail-btn ${workspaceTab === 'SCH_SPICE' ? 'active' : ''}`}
+            onClick={() => setWorkspaceTab('SCH_SPICE')}
+            title="原理图仿真 (Schematic + SPICE)"
+            aria-label="原理图仿真"
+          >
+            <Circuitry size={17} weight={workspaceTab === 'SCH_SPICE' ? 'fill' : 'regular'} />
+            <span>原理图</span>
+          </button>
+          <button
+            type="button"
+            className={`es-rail-btn ${workspaceTab === 'PCB_PHYS' ? 'active' : ''}`}
+            onClick={() => setWorkspaceTab('PCB_PHYS')}
+            title="PCB 热与压降 (Thermal & PDN)"
+            aria-label="PCB 热与压降"
+          >
+            <Fire size={17} weight={workspaceTab === 'PCB_PHYS' ? 'fill' : 'regular'} />
+            <span>PCB</span>
+          </button>
+          <button
+            type="button"
+            className={`es-rail-btn ${workspaceTab === 'JLC_SI' ? 'active' : ''}`}
+            onClick={() => setWorkspaceTab('JLC_SI')}
+            title="层叠与眼图 (JLC Stackup & Eye)"
+            aria-label="层叠与眼图"
+          >
+            <Stack size={17} weight={workspaceTab === 'JLC_SI' ? 'fill' : 'regular'} />
+            <span>阻抗</span>
+          </button>
+          <button
+            type="button"
+            className={`es-rail-btn ${workspaceTab === 'BOM_DFM' ? 'active' : ''}`}
+            onClick={() => setWorkspaceTab('BOM_DFM')}
+            title="BOM 与签核 (LCSC BOM & DFM)"
+            aria-label="BOM 与签核"
+          >
+            <ShieldCheck size={17} weight={workspaceTab === 'BOM_DFM' ? 'fill' : 'regular'} />
+            <span>BOM</span>
+          </button>
+        </aside>
+
+        <main className="es-stage" ref={stageRef}>
           {workspaceTab === 'SCH_SPICE' && (
-            <div className="es-sch-split">
+            <div
+              className="es-sch-split"
+              style={{ gridTemplateRows: `${schSplitPct}% 5px minmax(180px, 1fr)` }}
+            >
               <SchematicCanvas
                 project={schematicProject}
                 netlist={netlist}
@@ -483,6 +574,13 @@ export default function App() {
                 activeProbes={activeProbes}
                 onToggleProbe={handleToggleProbe}
                 simRunning={simRunning}
+              />
+              <div
+                className="es-split-handle"
+                onMouseDown={() => {
+                  splitDragRef.current = true;
+                }}
+                title="拖拽调整原理图与示波器高度比例"
               />
               <OscilloscopePanel
                 spiceResult={simData?.spice}
@@ -545,10 +643,10 @@ export default function App() {
         <div className="es-status-left">
           <span className="es-kpi-label">当前工程:</span>
           <span className="es-status-proj" title={activeProject?.subtitle || activeProject?.name || ''}>
-            {activeProject?.subtitle || activeProject?.name || '--'}
+            {activeProject?.subtitle || activeProject?.name || '初始化工程...'}
           </span>
           {errorBanner && (
-            <span className="mono" style={{ color: '#f87171', fontWeight: 600, flexShrink: 0 }}>
+            <span className="mono" style={{ color: 'var(--crit)', fontWeight: 600, flexShrink: 0 }}>
               [告警] {errorBanner}
             </span>
           )}
@@ -563,7 +661,7 @@ export default function App() {
             <span className="es-kpi-label">最高芯片结温:</span>
             <span
               className="es-kpi-val"
-              style={{ color: th?.maxJunctionC > 105 ? '#f87171' : th?.maxJunctionC > 75 ? '#fbbf24' : '#4ade80' }}
+              style={{ color: th?.maxJunctionC > 105 ? 'var(--crit)' : th?.maxJunctionC > 75 ? 'var(--warn)' : 'var(--pass)' }}
             >
               {th ? `${th.maxJunctionC.toFixed(1)} °C` : '--'}
             </span>

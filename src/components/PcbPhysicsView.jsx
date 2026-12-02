@@ -122,11 +122,11 @@ export default function PcbPhysicsView({
 
   return (
     <div className="es-workspace-grid">
-      {/* Left Interactive Multi-Physics PCB Field Viewer */}
-      <div className="es-panel" style={{ borderBottom: 'none' }}>
+      {/* Left Interactive Multi-Physics PCB Field Viewer (Dark Optical Viewport) */}
+      <div className="es-panel">
         <div className="es-panel-header">
           <div className="es-panel-title">
-            <Fire size={14} color="#fb7185" weight="fill" style={{ flexShrink: 0 }} />
+            <Fire size={14} color="var(--crit)" weight="fill" style={{ flexShrink: 0 }} />
             <span>PCB 物理场 ({wMm} x {hMm} mm, {pcb.layerCount || 2}L)</span>
           </div>
           <div className="es-toolbar-inline">
@@ -155,8 +155,19 @@ export default function PcbPhysicsView({
         </div>
 
         <div
-          className="es-canvas-wrap"
-          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}
+          style={{
+            flex: 1,
+            position: 'relative',
+            overflow: 'hidden',
+            backgroundColor: '#101318',
+            backgroundImage: 'radial-gradient(#232934 1px, transparent 1px)',
+            backgroundSize: '16px 16px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 24,
+            userSelect: 'none',
+          }}
         >
           <div
             style={{
@@ -183,7 +194,6 @@ export default function PcbPhysicsView({
               viewBox={`0 0 ${wMm} ${hMm}`}
               style={{ position: 'absolute', inset: 0 }}
             >
-              {/* Copper Tracks */}
               {showTracks &&
                 (pcb.tracks || []).map((tr, idx) => {
                   const pts = tr.pts || [];
@@ -205,7 +215,6 @@ export default function PcbPhysicsView({
                   );
                 })}
 
-              {/* Vias */}
               {(pcb.vias || []).map((v, idx) => (
                 <g key={idx}>
                   <circle cx={v[0]} cy={v[1]} r={Math.max(0.35, (v[3] || 0.6) * 0.5)} fill="#eab308" stroke="#0b0c0f" strokeWidth="0.08" />
@@ -213,7 +222,6 @@ export default function PcbPhysicsView({
                 </g>
               ))}
 
-              {/* Component Footprints */}
               {(pcb.footprints || []).map((fp, fpIdx) => {
                 const hs = (thermal?.hotspots || []).find((h) => h.des === fp.des);
                 const isCrit = hs?.status === 'CRITICAL';
@@ -246,7 +254,6 @@ export default function PcbPhysicsView({
             </svg>
           </div>
 
-          {/* Floating Field Probe Readout HUD */}
           {hoverProbe && (
             <div
               className="mono"
@@ -256,17 +263,16 @@ export default function PcbPhysicsView({
                 left: 14,
                 padding: '4px 8px',
                 borderRadius: 3,
-                background: '#14161a',
-                border: '1px solid #323741',
+                background: 'var(--scope-hud-bg)',
+                border: '1px solid var(--scope-hud-border)',
                 fontSize: 11,
-                color: '#e6e8ec',
+                color: 'var(--scope-hud-fg)',
               }}
             >
               坐标=({hoverProbe.xMm.toFixed(1)}, {hoverProbe.yMm.toFixed(1)})mm | 板温={hoverProbe.tempC.toFixed(2)}°C | 压降={hoverProbe.dropMv.toFixed(2)}mV
             </div>
           )}
 
-          {/* Colorbar Legend HUD */}
           <div
             className="mono"
             style={{
@@ -275,10 +281,10 @@ export default function PcbPhysicsView({
               right: 14,
               padding: '4px 9px',
               borderRadius: 3,
-              background: '#14161a',
-              border: '1px solid #2e333d',
+              background: 'var(--scope-hud-bg)',
+              border: '1px solid var(--scope-hud-border)',
               fontSize: 10.5,
-              color: '#d6dce6',
+              color: 'var(--scope-hud-fg)',
               display: 'flex',
               alignItems: 'center',
               gap: 8,
@@ -374,12 +380,12 @@ export default function PcbPhysicsView({
           <tbody>
             {(thermal?.hotspots || []).slice(0, 8).map((h, idx) => (
               <tr key={`${h.des}-${idx}`}>
-                <td className="mono" style={{ fontWeight: 700, color: '#e6e8ec' }}>
+                <td className="mono" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
                   {h.des}
                 </td>
                 <td className="mono num">{(h.powerW * 1000).toFixed(0)}mW</td>
                 <td className="mono num">{h.tBoardC.toFixed(1)}°C</td>
-                <td className="mono num" style={{ fontWeight: 700, color: h.status === 'CRITICAL' ? '#f87171' : '#e6e8ec' }}>
+                <td className="mono num" style={{ fontWeight: 700, color: h.status === 'CRITICAL' ? 'var(--crit)' : 'var(--text-primary)' }}>
                   {h.tJunctionC.toFixed(1)}°C
                 </td>
                 <td>
@@ -403,7 +409,7 @@ export default function PcbPhysicsView({
           <tbody>
             {(pdn?.tracks || []).slice(0, 8).map((tr, i) => (
               <tr key={`${tr.net}-${i}`}>
-                <td className="mono" style={{ color: '#e5c07b' }}>{tr.net}</td>
+                <td className="mono" style={{ color: 'var(--warn)', fontWeight: 600 }}>{tr.net}</td>
                 <td className="mono num">{tr.widthMm}mm</td>
                 <td className="mono num">{tr.irDropMv}mV</td>
                 <td className="mono num">{tr.currentDensityAMm2} A/mm²</td>

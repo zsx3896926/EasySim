@@ -5,7 +5,6 @@ import {
   PaperPlaneRight,
   Robot,
   ShieldCheck,
-  Sparkle,
   Trash,
   Warning,
 } from '@phosphor-icons/react';
@@ -37,7 +36,7 @@ function renderInlineMarkdown(line) {
   return parts.map((part, i) => {
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
-        <strong key={i} style={{ color: '#f3f4f6', fontWeight: 600 }}>
+        <strong key={i} style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
           {part.slice(2, -2)}
         </strong>
       );
@@ -48,12 +47,12 @@ function renderInlineMarkdown(line) {
           key={i}
           className="mono"
           style={{
-            background: '#1e222a',
-            border: '1px solid #2f343f',
+            background: 'var(--code-bg)',
+            border: '1px solid var(--code-border)',
             padding: '0 4px',
-            borderRadius: 2,
+            borderRadius: 3,
             fontSize: '0.92em',
-            color: '#cbd5e1',
+            color: 'var(--code-fg)',
           }}
         >
           {part.slice(1, -1)}
@@ -75,20 +74,20 @@ function RichMarkdown({ text }) {
         if (line.startsWith('### ') || line.startsWith('## ')) {
           const clean = line.replace(/^#{2,3}\s+/, '');
           return (
-            <div key={idx} style={{ fontSize: 12, fontWeight: 700, color: '#e6e8ec', marginTop: 4 }}>
+            <div key={idx} style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)', marginTop: 4 }}>
               {renderInlineMarkdown(clean)}
             </div>
           );
         }
         if (line.startsWith('- ') || line.startsWith('* ')) {
           return (
-            <div key={idx} style={{ paddingLeft: 8, display: 'flex', gap: 6, color: '#cbd5e1' }}>
-              <span style={{ color: '#697280' }}>-</span>
+            <div key={idx} style={{ paddingLeft: 8, display: 'flex', gap: 6, color: 'var(--text-secondary)' }}>
+              <span style={{ color: 'var(--text-muted)' }}>-</span>
               <span>{renderInlineMarkdown(line.slice(2))}</span>
             </div>
           );
         }
-        return <div key={idx} style={{ color: '#d6dce6' }}>{renderInlineMarkdown(line)}</div>;
+        return <div key={idx} style={{ color: 'var(--text-secondary)' }}>{renderInlineMarkdown(line)}</div>;
       })}
     </div>
   );
@@ -106,8 +105,8 @@ export default function AiCopilotPanel({
     {
       role: 'assistant',
       content:
-        '已连接 `claude.jlcops.com` 工程推理网关，并实时挂载当前原理图网表、SPICE 波形指标、二维 PCB 热场及嘉立创层叠阻抗参数。\n\n点击上方 **极速排雷** 可直接运行本地确定性物理优化预演（<150ms），或在下方输入具体电路约束生成经实测验证的 ECO 变更单。',
-      modelUsed: 'SYSTEM READY',
+        '已连接 `claude.jlcops.com` 工程推理网关，实时挂载原理图网表、SPICE 波形、PCB 热场及嘉立创层叠阻抗。\n\n点击 **极速排雷** 可运行本地确定性物理预演（<150ms），或在下方输入需求生成经校验的 ECO 工程变更单。',
+      modelUsed: null,
     },
   ]);
   const [input, setInput] = useState('');
@@ -203,7 +202,7 @@ export default function AiCopilotPanel({
     const userMsg = { role: 'user', content: q };
     const nextHistory = [...messages, userMsg];
     const targetMsgIdx = nextHistory.length;
-    setMessages([...nextHistory, { role: 'assistant', content: '', reasoning: '', modelUsed: 'CONNECTING' }]);
+    setMessages([...nextHistory, { role: 'assistant', content: '', reasoning: '', modelUsed: '连接中...' }]);
     setStreaming(true);
 
     let finalContent = '';
@@ -294,12 +293,12 @@ export default function AiCopilotPanel({
     <aside className="es-copilot">
       <div className="es-panel-header">
         <div className="es-panel-title">
-          <Robot size={14} color="#9ba3b0" weight="bold" />
+          <Robot size={14} color="var(--text-secondary)" weight="bold" style={{ flexShrink: 0 }} />
           <span>智仿 AI 副驾</span>
           <button
             type="button"
             className="es-btn es-btn-emerald"
-            style={{ height: 22, padding: '0 7px', fontSize: 10.5 }}
+            style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
             disabled={optBusy || streaming || !verifyPayload?.project}
             onClick={handleInstantOptimize}
             title="本地物理引擎直接生成经过验证的优化修改方案"
@@ -363,8 +362,8 @@ export default function AiCopilotPanel({
               {activeAction && (
                 <div className={`es-action-card ${cardStateClass}`}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                    <div style={{ fontSize: 11.5, fontWeight: 700, color: '#e6e8ec', display: 'flex', alignItems: 'center', gap: 5 }}>
-                      <Sparkle size={13} color="#4ade80" weight="fill" /> {activeAction.title || 'ECO 工程变更方案'}
+                    <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+                      {activeAction.title || 'ECO 工程变更方案'}
                     </div>
                     {vState === 'verifying' && <span className="es-badge WARN">预演校验中</span>}
                     {vState === 'verified' && <span className="es-badge PASS">物理已校验</span>}
@@ -377,14 +376,14 @@ export default function AiCopilotPanel({
                   )}
 
                   {vStats && (
-                    <div className="mono" style={{ fontSize: 10.5, color: '#d6dce6', marginBottom: 6 }}>
-                      <ShieldCheck size={12} color="#4ade80" style={{ verticalAlign: '-2px', marginRight: 4 }} />
+                    <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-primary)', marginBottom: 6 }}>
+                      <ShieldCheck size={12} color="var(--pass)" style={{ verticalAlign: '-2px', marginRight: 4 }} />
                       预演实测: {vStats.railName}={vStats.railVoltageV}V | 结温 {vStats.beforeMaxTjC}°C -&gt; {vStats.afterMaxTjC}°C | 阻抗 {vStats.afterZOhm}Ω
                     </div>
                   )}
 
                   {vState === 'failed' && m.verifyIssues?.length > 0 && (
-                    <div style={{ fontSize: 10.5, color: '#f87171', marginBottom: 6 }}>
+                    <div style={{ fontSize: 10.5, color: 'var(--crit)', marginBottom: 6 }}>
                       <Warning size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
                       {m.verifyIssues.join('; ')}
                     </div>
@@ -429,7 +428,7 @@ export default function AiCopilotPanel({
             type="text"
             className="es-input"
             style={{ flex: 1, fontFamily: 'var(--font-sans)', height: 28 }}
-            placeholder="输入电路诊断、纹波抑制度、阻抗匹配或重构需求..."
+            placeholder="输入电路诊断、纹波抑制、阻抗匹配或重构需求..."
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {

@@ -306,13 +306,13 @@ def _build_sheet_from_recs(
                     rx0, ry0, rw, rh = min(x1, x2), min(y1, y2), max(2.0, abs(x2 - x1)), max(2.0, abs(y2 - y1))
                     pxs.extend([rx0, rx0 + rw])
                     pys.extend([ry0, ry0 + rh])
-                    svg_elems.append(f'<rect x="{rx0:.1f}" y="{ry0:.1f}" width="{rw:.1f}" height="{rh:.1f}" rx="1.5" fill="#131c31" stroke="#60a5fa" stroke-width="1.6"/>')
+                    svg_elems.append(f'<rect class="sch-ic-body" x="{rx0:.1f}" y="{ry0:.1f}" width="{rw:.1f}" height="{rh:.1f}" rx="1"/>')
                 elif ptype == "LINE":
                     x1, y1 = _xform_sch_pt(float(pb.get("startX", 0)), float(pb.get("startY", 0)), cx_up, cy_up, rot, mir)
                     x2, y2 = _xform_sch_pt(float(pb.get("endX", 0)), float(pb.get("endY", 0)), cx_up, cy_up, rot, mir)
                     pxs.extend([x1, x2])
                     pys.extend([y1, y2])
-                    svg_elems.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="#93c5fd" stroke-width="1.6"/>')
+                    svg_elems.append(f'<line class="sch-stroke" x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}"/>')
                 elif ptype == "POLY" and isinstance(pb.get("points"), list):
                     pts_s = []
                     pts_raw = pb["points"]
@@ -329,13 +329,13 @@ def _build_sheet_from_recs(
                             pys.append(py)
                             pts_s.append(f"{px:.1f},{py:.1f}")
                     if pts_s:
-                        svg_elems.append(f'<polyline points="{" ".join(pts_s)}" fill="none" stroke="#93c5fd" stroke-width="1.6"/>')
+                        svg_elems.append(f'<polyline class="sch-stroke" points="{" ".join(pts_s)}" fill="none"/>')
                 elif ptype in ("CIRCLE", "ELLIPSE"):
                     ccx, ccy = _xform_sch_pt(float(pb.get("centerX", 0)), float(pb.get("centerY", 0)), cx_up, cy_up, rot, mir)
                     cr = abs(float(pb.get("radius") or pb.get("radiusX") or 3.0))
                     pxs.extend([ccx - cr, ccx + cr])
                     pys.extend([ccy - cr, ccy + cr])
-                    svg_elems.append(f'<circle cx="{ccx:.1f}" cy="{ccy:.1f}" r="{cr:.1f}" fill="none" stroke="#60a5fa" stroke-width="1.5"/>')
+                    svg_elems.append(f'<circle class="sch-stroke" cx="{ccx:.1f}" cy="{ccy:.1f}" r="{cr:.1f}" fill="none"/>')
 
             for pid, pb in sym["pins"].items():
                 lx0, ly0 = float(pb.get("x", 0)), float(pb.get("y", 0))
@@ -347,7 +347,7 @@ def _build_sheet_from_recs(
                 wx1, wy1 = _xform_sch_pt(lx1, ly1, cx_up, cy_up, rot, mir)
                 pxs.extend([wx0, wx1])
                 pys.extend([wy0, wy1])
-                svg_elems.append(f'<line x1="{wx0:.1f}" y1="{wy0:.1f}" x2="{wx1:.1f}" y2="{wy1:.1f}" stroke="#38bdf8" stroke-width="1.5"/>')
+                svg_elems.append(f'<line class="sch-pin" x1="{wx0:.1f}" y1="{wy0:.1f}" x2="{wx1:.1f}" y2="{wy1:.1f}"/>')
                 pat = sym["pinAttrs"].get(pid, {})
                 p_num = str((pat.get("Pin Number") or {}).get("value") or pb.get("num") or len(pins_list) + 1)
                 p_name = str((pat.get("Pin Name") or {}).get("value") or p_num)
