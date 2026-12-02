@@ -502,6 +502,9 @@ export default function SchematicCanvas({
               })}
 
               {(activeSheet.parts || []).map((pt, ptIdx) => {
+                if (!Number.isFinite(Number(pt?.x)) || !Number.isFinite(Number(pt?.y))) {
+                  return null;
+                }
                 const pwrW = compPower[pt.des] ?? compPower[`X_${pt.des}`] ?? 0;
                 const isHot = pwrW >= 0.8;
                 const isSel = (selectedPartDes && selectedPartDes === pt.des) || boxSelectedDes.includes(pt.des);
@@ -832,7 +835,7 @@ export default function SchematicCanvas({
               onMouseDown={(e) => e.stopPropagation()}
               style={{
                 position: 'absolute',
-                bottom: 8,
+                bottom: sheets.length > 1 ? 34 : 10,
                 left: 10,
                 zIndex: 10,
                 background: 'var(--bg-surface)',

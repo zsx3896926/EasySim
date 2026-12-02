@@ -1,5 +1,6 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CaretDown,
   ChartBar,
   ChartLine,
   DownloadSimple,
@@ -56,13 +57,25 @@ export default function OscilloscopePanel({
   onRunSwitchingCycle,
   simRunning,
 }) {
-  const [mode, setMode] = useState('TRAN'); // TRAN | AC | FFT | EMI | FRA | STEP | MC
+  const [mode, setMode] = useState('TRAN'); // TRAN | AC | FFT | EMI | FRA | STEP | MC | SW_CYCLE
   const [dualAxis, setDualAxis] = useState(true);
   const [acCoupled, setAcCoupled] = useState(false);
+  const [openScopeMenu, setOpenScopeMenu] = useState(null); // null | 'more' | 'tools'
+  const scopeMenuRef = useRef(null);
   const [busTypeSel, setBusTypeSel] = useState('I2C_FAST');
   const [pullupSel, setPullupSel] = useState(4700);
   const [cursorAFrac, setCursorAFrac] = useState(0.28);
   const [cursorBFrac, setCursorBFrac] = useState(0.74);
+
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (scopeMenuRef.current && !scopeMenuRef.current.contains(e.target)) {
+        setOpenScopeMenu(null);
+      }
+    };
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, []);
   const [draggingCursor, setDraggingCursor] = useState(null);
   const [hoverFrac, setHoverFrac] = useState(null);
   const plotRef = useRef(null);
@@ -288,42 +301,83 @@ export default function OscilloscopePanel({
     return { freqs, gMin, gMax, pMin, pMax, hTop, hBot, yBotStart, gainPaths, phasePaths, toX, toYG };
   }, [ac, acProbes, pw, ph, PAD.l, PAD.t]);
 
+  const extraModes = { EMI: '传导 EMI', STEP: '参数扫描', MC: '蒙特卡洛', SW_CYCLE: '开关振铃' };
+  const activeExtraLabel = extraModes[mode] || null;
+
   return (
-    <div className="es-panel">
-      <div className="es-panel-header" style={{ height: 'auto', minHeight: 30, padding: '3px 8px', flexWrap: 'wrap', gap: 5 }}>
-        <div className="es-panel-title" style={{ flexWrap: 'wrap', overflow: 'visible', whiteSpace: 'normal', gap: 4 }}>
-          <WaveSine size={13} color="var(--accent)" weight="bold" style={{ flexShrink: 0 }} />
-          <div className="es-toolbar-inline" style={{ flexWrap: 'wrap', gap: 3 }}>
-            <button type="button" className={`es-chip ${mode === 'TRAN' ? 'active' : ''}`} onClick={() => setMode('TRAN')}>
-              <ChartLine size={11} /> 瞬态
+    <div className="es-panel" style={{ overflow: 'visible' }}>
+      <div className="es-panel-header" ref={scopeMenuRef}>
+        <div className="es-panel-title" style={{ overflow: 'visible', gap: 8 }}>
+          <WaveSine size={14} color="var(--accent)" weight="bold" style={{ flexShrink: 0 }} />
+          <div className="es-toolbar-inline" style={{ gap: 4 }}>
+            <button type="button" className={`es-chip ${mode === 'TRAN' ? 'active' : ''}`} onClick={() => { setMode('TRAN'); setOpenScopeMenu(null); }}>
+              <ChartLine size={12} /> 瞬态
             </button>
-            <button type="button" className={`es-chip ${mode === 'AC' ? 'active' : ''}`} onClick={() => setMode('AC')}>
-              <WaveSine size={11} /> 波特
+            <button type="button" className={`es-chip ${mode === 'AC' ? 'active' : ''}`} onClick={() => { setMode('AC'); setOpenScopeMenu(null); }}>
+              <WaveSine size={12} /> 波特
             </button>
-            <button type="button" className={`es-chip ${mode === 'FFT' ? 'active' : ''}`} onClick={() => setMode('FFT')}>
-              <ChartBar size={11} /> FFT
+            <button type="button" className={`es-chip ${mode === 'FFT' ? 'active' : ''}`} onClick={() => { setMode('FFT'); setOpenScopeMenu(null); }}>
+              <ChartBar size={12} /> FFT
             </button>
-            <button type="button" className={`es-chip ${mode === 'EMI' ? 'active' : ''}`} onClick={() => setMode('EMI')}>
-              <WaveSine size={11} /> 传导EMI
+            <button type="button" className={`es-chip ${mode === 'FRA' ? 'active' : ''}`} onClick={() => { setMode('FRA'); setOpenScopeMenu(null); }}>
+              <ChartLine size={12} /> 环路 FRA
             </button>
-            <button type="button" className={`es-chip ${mode === 'FRA' ? 'active' : ''}`} onClick={() => setMode('FRA')}>
-              <ChartLine size={11} /> 环路FRA
-            </button>
-            <button type="button" className={`es-chip ${mode === 'STEP' ? 'active' : ''}`} onClick={() => setMode('STEP')}>
-              <SlidersHorizontal size={11} /> 扫描
-            </button>
-            <button type="button" className={`es-chip ${mode === 'MC' ? 'active' : ''}`} onClick={() => setMode('MC')}>
-              <ChartBar size={11} /> 蒙卡
-            </button>
-            {swCycleResult?.available && (
-              <button type="button" className={`es-chip ${mode === 'SW_CYCLE' ? 'active' : ''}`} onClick={() => setMode('SW_CYCLE')}>
-                开关振铃
+
+            <div className="es-pop-wrap">
+              <button
+                type="button"
+                className={`es-chip ${activeExtraLabel || openScopeMenu === 'more' ? 'active' : ''}`}
+                onClick={() => setOpenScopeMenu((m) => (m === 'more' ? null : 'more'))}
+              >
+                <SlidersHorizontal size={12} /> {activeExtraLabel || '更多分析'} <CaretDown size={10} />
               </button>
-            )}
+              {openScopeMenu === 'more' && (
+                <div className="es-pop-menu up" style={{ minWidth: 180 }}>
+                  <button
+                    type="button"
+                    className={`es-pop-item ${mode === 'EMI' ? 'active' : ''}`}
+                    onClick={() => { setMode('EMI'); setOpenScopeMenu(null); }}
+                  >
+                    <span>传导 EMI (CISPR 32)</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`es-pop-item ${mode === 'STEP' ? 'active' : ''}`}
+                    onClick={() => { setMode('STEP'); setOpenScopeMenu(null); }}
+                  >
+                    <span>参数扫描 (.STEP)</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`es-pop-item ${mode === 'MC' ? 'active' : ''}`}
+                    onClick={() => { setMode('MC'); setOpenScopeMenu(null); }}
+                  >
+                    <span>蒙特卡洛良率 (.MC)</span>
+                  </button>
+                  {onRunSwitchingCycle && (
+                    <>
+                      <div className="es-pop-sep" />
+                      <button
+                        type="button"
+                        className={`es-pop-item ${mode === 'SW_CYCLE' ? 'active' : ''}`}
+                        disabled={simRunning}
+                        onClick={() => {
+                          onRunSwitchingCycle();
+                          setMode('SW_CYCLE');
+                          setOpenScopeMenu(null);
+                        }}
+                      >
+                        <span>开关周期振铃 (ngspice)</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
-        <div className="es-toolbar-inline" style={{ flexWrap: 'wrap', gap: 3 }}>
+        <div className="es-toolbar-inline" style={{ gap: 6 }}>
           {mode === 'TRAN' && (
             <>
               <button
@@ -344,63 +398,89 @@ export default function OscilloscopePanel({
               </button>
             </>
           )}
-          {baselineSpice && (
-            <button type="button" className="es-chip" onClick={onClearBaseline} title="清除调参前对比虚线">
-              <Eraser size={11} /> 清除基准
-            </button>
-          )}
-          {onCalibrateCsv && (
-            <label className="es-chip" style={{ cursor: 'pointer' }} title="上传实测示波器 CSV，自动反演拟合 ESR / 容值 DC-Bias 与负载">
-              实测 CSV 校准
-              <input
-                type="file"
-                accept=".csv,.txt"
-                style={{ display: 'none' }}
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) onCalibrateCsv(f);
-                  e.target.value = '';
-                }}
-              />
-            </label>
-          )}
-          {onCompareNgspice && (
+
+          <div className="es-pop-wrap">
             <button
               type="button"
-              className={`es-chip ${ngspiceCompare ? 'active' : ''}`}
-              disabled={simRunning}
-              onClick={onCompareNgspice}
-              title={ngspiceInfo?.available ? `调用本地 ${ngspiceInfo.version} 编译内核并行交叉校验当前网表` : '调用 ngspice 编译内核交叉校验'}
+              className={`es-chip ${openScopeMenu === 'tools' || ngspiceCompare ? 'active' : ''}`}
+              onClick={() => setOpenScopeMenu((m) => (m === 'tools' ? null : 'tools'))}
             >
-              <span
-                style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: '50%',
-                  background: ngspiceInfo?.available ? '#16a34a' : '#9ca3af',
-                  display: 'inline-block',
-                }}
-              />
-              ngspice 实核对比
+              <span>工具</span>
+              <CaretDown size={10} />
             </button>
-          )}
-          {onRunSwitchingCycle && (
-            <button
-              type="button"
-              className={`es-chip ${mode === 'SW_CYCLE' ? 'active' : ''}`}
-              disabled={simRunning}
-              onClick={() => {
-                onRunSwitchingCycle();
-                setMode('SW_CYCLE');
-              }}
-              title="运行 ngspice-44.2 同步开关管死区 + 2.8nH PCB 寄生 SW 节点振铃周期瞬态"
-            >
-              开关周期
-            </button>
-          )}
-          <button type="button" className="es-chip" onClick={exportCsv}>
-            <DownloadSimple size={11} /> 导出 CSV
-          </button>
+            {openScopeMenu === 'tools' && (
+              <div className="es-pop-menu right up" style={{ minWidth: 205 }}>
+                {onCompareNgspice && (
+                  <button
+                    type="button"
+                    className={`es-pop-item ${ngspiceCompare ? 'active' : ''}`}
+                    disabled={simRunning}
+                    onClick={() => {
+                      onCompareNgspice();
+                      setOpenScopeMenu(null);
+                    }}
+                    title={ngspiceInfo?.available ? `调用本地 ${ngspiceInfo.version} 编译内核并行交叉校验当前网表` : '调用 ngspice 编译内核交叉校验'}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                      <span
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: '50%',
+                          background: ngspiceInfo?.available ? '#16a34a' : '#9ca3af',
+                          display: 'inline-block',
+                        }}
+                      />
+                      ngspice 实核对比
+                    </span>
+                  </button>
+                )}
+                {onCalibrateCsv && (
+                  <label className="es-pop-item" style={{ cursor: 'pointer' }} title="上传实测示波器 CSV，自动反演拟合 ESR / 容值 DC-Bias 与负载">
+                    <span>实测 CSV 校准...</span>
+                    <input
+                      type="file"
+                      accept=".csv,.txt"
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) onCalibrateCsv(f);
+                        e.target.value = '';
+                        setOpenScopeMenu(null);
+                      }}
+                    />
+                  </label>
+                )}
+                {baselineSpice && (
+                  <button
+                    type="button"
+                    className="es-pop-item"
+                    onClick={() => {
+                      onClearBaseline();
+                      setOpenScopeMenu(null);
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                      <Eraser size={12} /> 清除调参对比虚线
+                    </span>
+                  </button>
+                )}
+                <div className="es-pop-sep" />
+                <button
+                  type="button"
+                  className="es-pop-item"
+                  onClick={() => {
+                    exportCsv();
+                    setOpenScopeMenu(null);
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                    <DownloadSimple size={12} /> 导出波形 CSV
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
