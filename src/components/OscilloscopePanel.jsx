@@ -77,7 +77,7 @@ export default function OscilloscopePanel({
   const hasCurrent = probesToPlot.some((p) => p.startsWith('I('));
   const useSplitAxis = dualAxis && hasVoltage && hasCurrent;
 
-  const PAD = { l: 54, r: useSplitAxis ? 52 : 18, t: 16, b: 25 };
+  const PAD = { l: 64, r: useSplitAxis ? 56 : 18, t: 16, b: 25 };
   const pw = Math.max(80, W - PAD.l - PAD.r);
   const ph = Math.max(60, H - PAD.t - PAD.b);
 
@@ -513,7 +513,11 @@ export default function OscilloscopePanel({
                 <g key={idx}>
                   <line x1={PAD.l} y1={y} x2={W - PAD.r} y2={y} stroke="var(--scope-grid)" strokeWidth="1" />
                   <text x={PAD.l - 6} y={y + 3.5} textAnchor="end" fill="var(--scope-axis)" fontSize="9.5" fontFamily="Consolas">
-                    {acCoupled ? `${(valV * 1000).toFixed(1)}m` : `${valV.toFixed(2)}V`}
+                    {acCoupled
+                      ? Math.abs(valV) >= 1.0
+                        ? `${valV.toFixed(1)}V`
+                        : `${(valV * 1000).toFixed(1)}mV`
+                      : `${valV.toFixed(2)}V`}
                   </text>
                   {useSplitAxis && (
                     <text x={W - PAD.r + 6} y={y + 3.5} textAnchor="start" fill={tranRender.currentColor} fontSize="9.5" fontFamily="Consolas">

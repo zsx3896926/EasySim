@@ -16,10 +16,12 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from engine.cli import dispatch_rpc, run_doctor
-from engine.epro2_writer import export_patched_epro2
-from engine.jlc_si import solve_jlc_signal_integrity
+from engine.datasheet_parser import parse_datasheet_pdf_or_text
+from engine.dvt_runner import run_dvt_suite
+from engine.epro2_writer import compute_eco_diff, export_patched_epro2
+from engine.jlc_si import parse_touchstone_sparam, solve_jlc_signal_integrity
 from engine.jlceda_parser import ingest_jlceda_path
-from engine.lcsc_models import estimate_bom_cost_cny, lookup_lcsc_part
+from engine.lcsc_models import estimate_bom_cost_cny, find_lcsc_alternatives, lookup_lcsc_part
 from engine.optimizer import compute_instant_optimizations, run_pareto_optimization, verify_ai_action
 from engine.pcb_physics import solve_pcb_thermal_and_pdn
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
@@ -357,6 +359,119 @@ R_LOAD MID 0 2k
         self.assertEqual(summary["totalCount"], 3)
         self.assertGreater(summary["totalCostCny"], 1.0)
         self.assertGreater(summary["basicRatioPct"], 50.0)
+
+    def test_17_temp_dependent_spice_and_electro_thermal_loop(self):
+        """Verifies diode Vf thermal shift (-40C vs 85C) and 2-iteration electro-thermal full_run coupling."""
+        net_d = "* Temp Diode Check\nV1 VIN 0 DC 5.0\nR1 VIN OUT 1k\nD1 OUT 0 1N4148\n"
+        r_cold = run_spice_bundle(net_d, analyses=["OP"], temp_c=-40.0)
+        r_hot = run_spice_bundle(net_d, analyses=["OP"], temp_c=85.0)
+        self.assertGreater(r_cold["op"]["nodes"]["OUT"], r_hot["op"]["nodes"]["OUT"])
+
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        ldo = projs["jlc-ldo-3v3-mcu"]
+        full = dispatch_rpc({"action": "full_run", "project": ldo})
+        self.assertTrue(full["electroThermal"]["coupled"])
+        self.assertEqual(full["electroThermal"]["iterations"], 2)
+
+    def test_18_touchstone_s2p_and_vendor_lib_import(self):
+        """Verifies Touchstone .s2p parsing, eye coupling, and external .lib/.subckt vendor injection."""
+        s2p_text = """! Sample 2-port Touchstone
+# GHz S dB R 50
+0.5 -22.0 0.0 -0.4 -15.0 -0.4 -15.0 -22.0 0.0
+1.0 -18.0 0.0 -0.9 -30.0 -0.9 -30.0 -18.0 0.0
+2.5 -10.5 0.0 -2.4 -75.0 -2.4 -75.0 -10.5 0.0
+5.0 -4.2  0.0 -11.8 -150.0 -11.8 -150.0 -4.2 0.0
+8.0 -12.0 0.0 -4.8 -220.0 -4.8 -220.0 -12.0 0.0
+10.0 -15.0 0.0 -5.5 -270.0 -5.5 -270.0 -15.0 0.0
+"""
+        sp = parse_touchstone_sparam(s2p_text, filename="connector.s2p")
+        self.assertEqual(sp["portCount"], 2)
+        self.assertEqual(sp["stubResonanceGhz"], 5.0)
+        si = solve_jlc_signal_integrity(data_rate_mbps=5000.0, custom_sparams=sp)
+        self.assertEqual(si["sParams"]["sourceFile"], "connector.s2p")
+        self.assertGreater(si["results"]["insertionLossDb"], 2.0)
+
+        vlib = "* Vendor Lib\n.SUBCKT TI_DIV A B G\nR_TOP A B 1k\nR_BOT B G 1k\n.ENDS TI_DIV\n"
+        net = "* Using Vendor Subckt\nV1 VIN 0 DC 6.0\nX1 VIN MID 0 TI_DIV\n.OP\n"
+        res = run_spice_bundle(net, analyses=["OP"], vendor_lib=vlib)
+        self.assertAlmostEqual(res["op"]["nodes"]["MID"], 3.0, places=2)
+
+    def test_19_datasheet_pdf_extractor_and_lcsc_alternatives(self):
+        """Verifies datasheet extraction synthesizes runnable SPICE card and LCSC basic alternatives."""
+        ds_text = """
+MP2359 Synchronous Step-Down Buck Converter in SOT-23-6
+Input Voltage: 4.5V to 24V
+Output Current: 1.2A
+Reference Voltage VREF: 0.81V
+Switching Frequency: 1400 kHz
+High-Side MOSFET RDS(on): 240 mOhm
+Thermal Resistance Rtheta_JC: 40 C/W
+"""
+        ds = parse_datasheet_pdf_or_text(text=ds_text, filename="MP2359.pdf")
+        self.assertEqual(ds["mpn"], "MP2359")
+        self.assertEqual(ds["topology"], "BUCK")
+        self.assertIn(".SUBCKT MP2359", ds["spiceModelCard"])
+        self.assertIsNotNone(lookup_lcsc_part(mpn="MP2359"))
+
+        alts = find_lcsc_alternatives([
+            {"des": "U1", "mpn": "TPS54302DDCR", "lcsc": "C209803"},
+            {"des": "C2", "mpn": "GRM21BR61A226ME44L", "lcsc": "C377773"},
+        ])
+        self.assertEqual(len(alts), 2)
+        self.assertLess(alts[0]["deltaCny"], 0.0)
+
+    def test_20_pdn_frequency_impedance_and_ipc2152_ampacity(self):
+        """Verifies Z_PDN(f) profile (1kHz-500MHz), IPC-2152 trace ampacity, and return-path warnings."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        full = dispatch_rpc({"action": "full_run", "project": buck})
+        pdn_z = full["pcbPhysics"]["pdnImpedance"]
+        self.assertGreaterEqual(len(pdn_z["freqHz"]), 40)
+        self.assertGreater(pdn_z["peakZOhm"], 0.0)
+        self.assertGreater(pdn_z["zTargetOhm"], 0.0)
+        self.assertGreater(len(full["pcbPhysics"]["ampacityChecks"]), 0)
+        self.assertIn("maxAllowedA", full["pcbPhysics"]["ampacityChecks"][0])
+
+    def test_21_topology_level_epro2_eco_add_components(self):
+        """Verifies compute_eco_diff + export_patched_epro2 inject added Buck parts into .esch2 NDJSON."""
+        import tempfile
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_epro = Path(tmpdir) / "ldo_orig.epro2"
+            out_epro = Path(tmpdir) / "buck_eco.epro2"
+            esch_lines = [
+                '{"type":"COMPONENT","ticket":1,"id":"c1"}||{"x":100,"y":100,"rotation":0}|',
+                '{"type":"ATTR","ticket":2,"id":"a1"}||{"parentId":"c1","key":"Designator","value":"U1"}|',
+                '{"type":"ATTR","ticket":3,"id":"a2"}||{"parentId":"c1","key":"Value","value":"AMS1117-3.3"}|',
+            ]
+            with zipfile.ZipFile(src_epro, "w") as zf:
+                zf.writestr("project.json", json.dumps({"title": "LdoOrig"}))
+                zf.writestr("SHEET/1.esch2", "\n".join(esch_lines))
+
+            proj = ingest_jlceda_path(src_epro)
+            buck_net = "* ECO Buck Swap\nV1 VIN 0 DC 12\nX_U1 VIN SW 0 FB VIN BUCK_CTRL FREQ=500k RON_HS=0.14\nL1 SW VDD_3V3 4.7u\nR_FB1 VDD_3V3 FB 31.25k\nR_FB2 FB 0 10k\n.OP\n"
+            diff = compute_eco_diff(proj, buck_net, {"copperOz": 2.0}, {})
+            added_des = {p["des"] for p in diff["addedParts"]}
+            self.assertIn("L1", added_des)
+            self.assertIn("R_FB1", added_des)
+
+            exp = export_patched_epro2(proj, buck_net, {"copperOz": 2.0}, {}, output_path=out_epro)
+            self.assertGreaterEqual(exp["injectedCount"], 3)
+            with zipfile.ZipFile(out_epro, "r") as zout:
+                esch_out = zout.read("SHEET/1.esch2").decode("utf-8")
+                self.assertIn('"value":"L1"', esch_out)
+                self.assertIn("EASYSIM_ECO_MANIFEST.json", zout.namelist())
+
+    def test_22_autonomous_dvt_multi_corner_and_load_step(self):
+        """Verifies DVT suite executes -40C/25C/85C corners, load-step droop, and Monte Carlo yield."""
+        projs = {p["id"]: p for p in get_builtin_projects()}
+        buck = projs["jlc-buck-5v3a"]
+        dvt = run_dvt_suite(buck, buck["spiceNetlist"], {"ambientC": 25.0, "convectionH": 12.5, "copperOz": 1.0}, buck["siConfig"], mc_runs=15)
+        self.assertEqual(len(dvt["corners"]), 4)
+        self.assertIn(dvt["verdict"], ("PASS", "CONDITIONAL"))
+        self.assertGreaterEqual(dvt["loadStep"]["droopMv"], 0.0)
+        self.assertGreater(dvt["monteCarloYield"]["yieldPct"], 85.0)
 
 
 if __name__ == "__main__":

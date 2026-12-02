@@ -8,6 +8,8 @@ export default function BomDfmView({
   siResult,
   dfmChecks,
   bomCost = null,
+  bomAlternatives = [],
+  ecoDiff = null,
   onExportEpro2,
   exportBusy = false,
   renderMode = 'full', // 'canvas' | 'inspector' | 'full'
@@ -70,6 +72,11 @@ export default function BomDfmView({
           {bomCost && (
             <span className="es-chip es-chip-pass" title={`BOM 预估总价 ¥${bomCost.totalCostCny}，基础库占比 ${bomCost.basicRatioPct}%`}>
               ¥{Number(bomCost.totalCostCny || 0).toFixed(2)} | 基础库 {Number(bomCost.basicRatioPct || 0).toFixed(0)}%
+            </span>
+          )}
+          {ecoDiff && ecoDiff.totalChanges > 0 && (
+            <span className="es-chip active" title="对比原始 BOM 检测到的参数/拓扑增量变更">
+              ECO: 改 {ecoDiff.modifiedParts?.length || 0} / 增 {ecoDiff.addedParts?.length || 0}
             </span>
           )}
           {onExportEpro2 && (
@@ -150,6 +157,38 @@ export default function BomDfmView({
             })}
           </tbody>
         </table>
+
+        {bomAlternatives?.length > 0 && (
+          <div style={{ padding: '10px 12px', borderTop: '1px solid var(--border)' }}>
+            <div className="es-section-head">立创商城基础库替代与降本建议 ({bomAlternatives.length})</div>
+            <table className="es-table">
+              <thead>
+                <tr>
+                  <th>位号</th>
+                  <th>当前料号</th>
+                  <th>推荐立创替代</th>
+                  <th className="num">单板价差</th>
+                  <th>工程建议</th>
+                </tr>
+              </thead>
+              <tbody>
+                {bomAlternatives.map((alt, i) => (
+                  <tr key={`alt-${i}`}>
+                    <td className="mono" style={{ fontWeight: 700 }}>{alt.des}</td>
+                    <td className="mono">{alt.currentMpn} ({alt.currentLcsc})</td>
+                    <td className="mono" style={{ color: 'var(--pass)', fontWeight: 600 }}>
+                      {alt.altMpn} ({alt.altLcsc}{alt.altBasicPart ? ' 基础库' : ''})
+                    </td>
+                    <td className="mono num" style={{ color: alt.deltaCny <= 0 ? 'var(--pass)' : 'var(--warn)' }}>
+                      {alt.deltaCny <= 0 ? `省 ¥${Math.abs(alt.deltaCny).toFixed(2)}` : `+¥${alt.deltaCny.toFixed(2)}`}
+                    </td>
+                    <td>{alt.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     </div>
   );

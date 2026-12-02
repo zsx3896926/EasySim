@@ -636,6 +636,8 @@ const server = http.createServer(async (req, res) => {
         convectionH: body.convectionH ?? 12.5,
         copperOz: body.copperOz ?? 1.0,
         siConfig: body.siConfig || proj.siConfig,
+        vendorLib: body.vendorLib || null,
+        customSParams: body.customSParams || null,
       });
       sendJson(res, 200, result);
       return;
@@ -757,9 +759,99 @@ const server = http.createServer(async (req, res) => {
         'Content-Type': 'application/zip',
         'Content-Disposition': `attachment; filename="${encodeURIComponent(exp.filename || 'easysim_eco.epro2')}"`,
         'X-Patched-Count': String(exp.patchedCount || 0),
+        'X-Injected-Count': String(exp.injectedCount || 0),
         'Content-Length': String(buf.length),
       });
       res.end(buf);
+      return;
+    }
+
+    if (pathname === '/api/simulate/dvt' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      if (!proj) {
+        sendJson(res, 400, { error: 'Project required for DVT' });
+        return;
+      }
+      const dvt = await physics.call({
+        action: 'run_dvt',
+        project: proj,
+        netlist: body.netlist || proj.spiceNetlist,
+        ambientC: body.ambientC ?? 25.0,
+        convectionH: body.convectionH ?? 12.5,
+        copperOz: body.copperOz ?? 1.0,
+        siConfig: body.siConfig || proj.siConfig,
+        mcRuns: body.mcRuns || 24,
+        vendorLib: body.vendorLib || null,
+      });
+      sendJson(res, 200, dvt);
+      return;
+    }
+
+    if (pathname === '/api/models/parse-datasheet' && req.method === 'POST') {
+      const ctype = String(req.headers['content-type'] || '').toLowerCase();
+      const rawName = decodeURIComponent(req.headers['x-filename'] || 'datasheet.pdf');
+      let result;
+      if (ctype.includes('application/json')) {
+        const body = await readJsonBody(req);
+        result = await physics.call({
+          action: 'parse_datasheet',
+          text: body.text || '',
+          pdfBase64: body.pdfBase64 || '',
+          filename: body.filename || rawName,
+        });
+      } else {
+        const buf = await readBodyBuffer(req);
+        result = await physics.call({
+          action: 'parse_datasheet',
+          pdfBase64: buf.toString('base64'),
+          filename: rawName,
+        });
+      }
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/models/parse-touchstone' && req.method === 'POST') {
+      const ctype = String(req.headers['content-type'] || '').toLowerCase();
+      const rawName = decodeURIComponent(req.headers['x-filename'] || 'channel.s2p');
+      let result;
+      if (ctype.includes('application/json')) {
+        const body = await readJsonBody(req);
+        result = await physics.call({
+          action: 'parse_touchstone',
+          text: body.text || '',
+          filename: body.filename || rawName,
+        });
+      } else {
+        const buf = await readBodyBuffer(req);
+        result = await physics.call({
+          action: 'parse_touchstone',
+          text: buf.toString('utf-8'),
+          filename: rawName,
+        });
+      }
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/eco/diff' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      if (!proj) {
+        sendJson(res, 400, { error: 'Project required for ECO diff' });
+        return;
+      }
+      const diff = await physics.call({
+        action: 'eco_diff',
+        project: proj,
+        netlist: body.netlist || proj.spiceNetlist,
+        ambientC: body.ambientC ?? 25.0,
+        convectionH: body.convectionH ?? 12.5,
+        copperOz: body.copperOz ?? 1.0,
+        siConfig: body.siConfig || proj.siConfig,
+      });
+      sendJson(res, 200, diff);
       return;
     }
 

@@ -10,6 +10,7 @@ Commands:
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import platform
@@ -27,10 +28,12 @@ if str(REPO_ROOT) not in sys.path:
 import numpy as np
 import scipy
 
-from engine.epro2_writer import export_patched_epro2
-from engine.jlc_si import JLC_STACKUPS, run_jlc_dfm_audit, solve_jlc_signal_integrity
+from engine.datasheet_parser import parse_datasheet_pdf_or_text
+from engine.dvt_runner import run_dvt_suite
+from engine.epro2_writer import compute_eco_diff, export_patched_epro2
+from engine.jlc_si import JLC_STACKUPS, parse_touchstone_sparam, run_jlc_dfm_audit, solve_jlc_signal_integrity
 from engine.jlceda_parser import ingest_jlceda_path
-from engine.lcsc_models import estimate_bom_cost_cny
+from engine.lcsc_models import estimate_bom_cost_cny, find_lcsc_alternatives
 from engine.optimizer import compute_instant_optimizations, run_pareto_optimization, verify_ai_action
 from engine.pcb_physics import solve_pcb_thermal_and_pdn
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
@@ -102,7 +105,15 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
         probe = req.get("probeSignal")
         step_cfg = req.get("stepConfig")
         mc_runs = int(req.get("mcRuns") or 0)
-        return run_spice_bundle(netlist, analyses=analyses, probe_signal=probe, step_cfg=step_cfg, mc_runs=mc_runs)
+        return run_spice_bundle(
+            netlist,
+            analyses=analyses,
+            probe_signal=probe,
+            step_cfg=step_cfg,
+            mc_runs=mc_runs,
+            temp_c=float(req.get("tempC", req.get("ambientC", 25.0))),
+            vendor_lib=req.get("vendorLib"),
+        )
 
     if action == "pcb":
         pcb = req.get("pcb") or {}
@@ -125,6 +136,7 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             target_z_ohm=float(req.get("targetZOhm", 90.0)),
             via_transitions=int(req.get("viaTransitions", 0)),
             stub_mm=float(req.get("stubMm", 0.0)),
+            custom_sparams=req.get("customSParams"),
         )
 
     if action == "full_run":
@@ -133,22 +145,54 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
         analyses = req.get("analyses") or ["OP", "TRAN", "AC"]
         mc_runs = int(req.get("mcRuns") or 0)
         step_cfg = req.get("stepConfig")
+        amb_c = float(req.get("ambientC", 25.0))
+        conv_h = float(req.get("convectionH", 12.5))
+        cu_oz = float(req.get("copperOz", 1.0))
+        vendor_lib = req.get("vendorLib")
+
         spice_res = run_spice_bundle(
             netlist,
             analyses=analyses,
             probe_signal=req.get("probeSignal"),
             step_cfg=step_cfg,
             mc_runs=mc_runs,
+            temp_c=amb_c,
+            vendor_lib=vendor_lib,
         )
         op_res = spice_res.get("op", {})
+        pcb_geom = project.get("pcb", {})
         pcb_res = solve_pcb_thermal_and_pdn(
-            project.get("pcb", {}),
+            pcb_geom,
             comp_power_w=op_res.get("componentPowerW", {}),
             comp_current_a=op_res.get("componentCurrentA", {}),
-            ambient_c=float(req.get("ambientC", 25.0)),
-            convection_h=float(req.get("convectionH", 12.5)),
-            copper_oz=float(req.get("copperOz", 1.0)),
+            ambient_c=amb_c,
+            convection_h=conv_h,
+            copper_oz=cu_oz,
         )
+        tj_1 = float(pcb_res["thermal"]["maxJunctionC"])
+        et_info = {"coupled": False, "iterations": 1, "initialTjC": tj_1, "convergedTjC": tj_1, "deltaTjC": 0.0}
+        if tj_1 - amb_c > 25.0:
+            t_si_eff = min(175.0, amb_c + 0.65 * (tj_1 - amb_c))
+            sp_feedback = run_spice_bundle(netlist, analyses=["OP"], temp_c=t_si_eff, vendor_lib=vendor_lib)
+            op_fb = sp_feedback.get("op", {})
+            pcb_fb = solve_pcb_thermal_and_pdn(
+                pcb_geom,
+                comp_power_w=op_fb.get("componentPowerW", {}),
+                comp_current_a=op_fb.get("componentCurrentA", {}),
+                ambient_c=amb_c,
+                convection_h=conv_h,
+                copper_oz=cu_oz,
+            )
+            tj_2 = float(pcb_fb["thermal"]["maxJunctionC"])
+            pcb_res = pcb_fb
+            et_info = {
+                "coupled": True,
+                "iterations": 2,
+                "initialTjC": round(tj_1, 2),
+                "convergedTjC": round(tj_2, 2),
+                "deltaTjC": round(tj_2 - tj_1, 2),
+            }
+
         si_cfg = req.get("siConfig") or project.get("siConfig") or {}
         si_res = solve_jlc_signal_integrity(
             stackup_id=str(si_cfg.get("stackupId", "JLC04161H-7628")),
@@ -161,14 +205,19 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             target_z_ohm=float(si_cfg.get("targetZOhm", 90.0)),
             via_transitions=int(si_cfg.get("viaTransitions", 0)),
             stub_mm=float(si_cfg.get("stubMm", 0.0)),
+            custom_sparams=req.get("customSParams") or si_cfg.get("customSParams"),
         )
         dfm = run_jlc_dfm_audit(project, op_res, pcb_res)
+        pcb_env = {"ambientC": amb_c, "convectionH": conv_h, "copperOz": cu_oz}
         out_full = {
             "spice": spice_res,
             "pcbPhysics": pcb_res,
+            "electroThermal": et_info,
             "si": si_res,
             "dfmChecks": dfm,
             "bomCost": estimate_bom_cost_cny(project.get("bom") or []),
+            "bomAlternatives": find_lcsc_alternatives(project.get("bom") or []),
+            "ecoDiff": compute_eco_diff(project, netlist, pcb_env, si_cfg),
         }
         if not project.get("sheets") or not netlist_matches_sheets(netlist, project.get("sheets", [])):
             out_full["synthesizedSheet"] = synthesize_schematic_from_spice(netlist, project.get("name", "SPICE"))
@@ -228,6 +277,53 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
         }
         base_si = req.get("siConfig") or project.get("siConfig") or {}
         return verify_ai_action(project, action_obj, netlist, base_env, base_si, req.get("currentSim"))
+
+    if action == "run_dvt":
+        project = req.get("project") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        base_env = {
+            "ambientC": float(req.get("ambientC", 25.0)),
+            "convectionH": float(req.get("convectionH", 12.5)),
+            "copperOz": float(req.get("copperOz", 1.0)),
+        }
+        base_si = req.get("siConfig") or project.get("siConfig") or {}
+        return run_dvt_suite(
+            project,
+            netlist,
+            base_env,
+            base_si,
+            mc_runs=int(req.get("mcRuns", 24)),
+            vendor_lib=req.get("vendorLib"),
+        )
+
+    if action == "parse_datasheet":
+        b64 = req.get("pdfBase64") or ""
+        raw_bytes = base64.b64decode(b64) if b64 else None
+        return parse_datasheet_pdf_or_text(
+            raw_bytes=raw_bytes,
+            text=str(req.get("text") or ""),
+            filename=str(req.get("filename") or "datasheet.pdf"),
+        )
+
+    if action == "parse_touchstone":
+        return parse_touchstone_sparam(
+            str(req.get("text") or ""),
+            filename=str(req.get("filename") or "channel.s2p"),
+        )
+
+    if action == "eco_diff":
+        project = req.get("project") or {}
+        netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
+        pcb_env = {
+            "ambientC": float(req.get("ambientC", 25.0)),
+            "convectionH": float(req.get("convectionH", 12.5)),
+            "copperOz": float(req.get("copperOz", 1.0)),
+        }
+        return compute_eco_diff(project, netlist, pcb_env, req.get("siConfig") or {})
+
+    if action == "bom_alternatives":
+        project = req.get("project") or {}
+        return {"alternatives": find_lcsc_alternatives(project.get("bom") or req.get("bom") or [])}
 
     raise ValueError(f"Unknown RPC action: {action}")
 

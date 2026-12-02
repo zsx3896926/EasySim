@@ -64,6 +64,7 @@ export default function PcbPhysicsView({
   onFieldModeChange,
   selectedPartDes = null,
   onSelectPartDes,
+  electroThermal = null,
 }) {
   const [localFieldMode, setLocalFieldMode] = useState('THERMAL');
   const fieldMode = fieldModeProp || localFieldMode;
@@ -81,7 +82,7 @@ export default function PcbPhysicsView({
   const hMm = pcb.hMm || 35;
 
   useEffect(() => {
-    if (renderMode === 'inspector') return;
+    if (renderMode === 'inspector' || fieldMode === 'PDN_Z') return;
     const cvs = canvasRef.current;
     if (!cvs) return;
     const grid = fieldMode === 'THERMAL' ? thermal?.fieldC : pdn?.fieldDropMv;
@@ -162,11 +163,20 @@ export default function PcbPhysicsView({
           </button>
           <button
             type="button"
-            className={`es-chip ${showTracks ? 'active' : ''}`}
-            onClick={() => setShowTracks((v) => !v)}
+            className={`es-chip ${fieldMode === 'PDN_Z' ? 'active' : ''}`}
+            onClick={() => setFieldMode('PDN_Z')}
           >
-            <Stack size={12} /> 铜皮走线叠加
+            <Stack size={12} /> PDN 频域阻抗 Z(f)
           </button>
+          {fieldMode !== 'PDN_Z' && (
+            <button
+              type="button"
+              className={`es-chip ${showTracks ? 'active' : ''}`}
+              onClick={() => setShowTracks((v) => !v)}
+            >
+              <Stack size={12} /> 铜皮走线叠加
+            </button>
+          )}
         </div>
       </div>
 
@@ -175,16 +185,20 @@ export default function PcbPhysicsView({
           flex: 1,
           position: 'relative',
           overflow: 'hidden',
-          backgroundColor: '#101318',
-          backgroundImage: 'radial-gradient(#232934 1px, transparent 1px)',
+          backgroundColor: fieldMode === 'PDN_Z' ? 'var(--scope-bg)' : '#101318',
+          backgroundImage: fieldMode === 'PDN_Z' ? 'none' : 'radial-gradient(#232934 1px, transparent 1px)',
           backgroundSize: '16px 16px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          padding: 24,
+          padding: fieldMode === 'PDN_Z' ? 12 : 24,
           userSelect: 'none',
         }}
       >
+        {fieldMode === 'PDN_Z' ? (
+          <PdnImpedancePlot pdnZ={pcbPhysics?.pdnImpedance} />
+        ) : (
+        <>
         <div
           style={{
             position: 'relative',
@@ -361,17 +375,26 @@ export default function PcbPhysicsView({
               : `${pdn?.maxDropMv?.toFixed(1) ?? 10} mV`}
           </span>
         </div>
+        </>
+        )}
       </div>
     </div>
   );
 
+  const ampChecks = pcbPhysics?.ampacityChecks || [];
+  const retWarnings = pcbPhysics?.returnPathWarnings || [];
+
   const inspectorPane = (
     <div>
       <div className="es-section-head">
-        <span>边界条件与 2.5D 耦合</span>
-        {pcbPhysics?.copperPourCount > 0 && (
+        <span>边界条件与电热耦合</span>
+        {electroThermal?.coupled ? (
+          <span className="es-badge PASS" title={`双向电热自迭代 ${electroThermal.iterations} 轮，温漂修正 ${electroThermal.deltaTjC} °C`}>
+            双向耦合 Δ{electroThermal.deltaTjC >= 0 ? `+${electroThermal.deltaTjC}` : electroThermal.deltaTjC}°C
+          </span>
+        ) : pcbPhysics?.copperPourCount > 0 ? (
           <span className="mono">{pcbPhysics.copperPourCount} 铺铜 / {pcbPhysics.viaCount} 过孔</span>
-        )}
+        ) : null}
       </div>
       <table className="es-prop-table">
         <tbody>
@@ -488,6 +511,49 @@ export default function PcbPhysicsView({
           ))}
         </tbody>
       </table>
+
+      {ampChecks.length > 0 && (
+        <>
+          <div className="es-section-head" style={{ marginTop: 14 }}>IPC-2152 走线载流与温升裕量</div>
+          <table className="es-table" style={{ marginBottom: 10 }}>
+            <thead>
+              <tr>
+                <th>网络</th>
+                <th className="num">实际/上限</th>
+                <th className="num">利用率</th>
+                <th>结论</th>
+              </tr>
+            </thead>
+            <tbody>
+              {ampChecks.slice(0, 6).map((ac, idx) => (
+                <tr key={`amp-${idx}`}>
+                  <td className="mono" style={{ fontWeight: 600 }}>{ac.net}</td>
+                  <td className="mono num">{ac.currentA}A / {ac.maxAllowedA}A</td>
+                  <td className="mono num">{ac.utilizationPct}%</td>
+                  <td><span className={`es-badge ${ac.status}`}>{ac.status}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+
+      {retWarnings.length > 0 && (
+        <>
+          <div className="es-section-head" style={{ marginTop: 10 }}>高速回流路径与换层孔审计</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            {retWarnings.slice(0, 4).map((rw, idx) => (
+              <div key={`rw-${idx}`} className="es-prop-group" style={{ fontSize: 10.5, padding: '6px 8px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 2 }}>
+                  <strong className="mono">{rw.net}</strong>
+                  <span className={`es-badge ${rw.severity === 'WARN' ? 'WARN' : 'PASS'}`}>{rw.severity}</span>
+                </div>
+                <div style={{ color: 'var(--text-secondary)' }}>{rw.issue}</div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 
@@ -499,6 +565,85 @@ export default function PcbPhysicsView({
       <div className="es-insp-scroll" style={{ borderLeft: '1px solid var(--border)' }}>
         {inspectorPane}
       </div>
+    </div>
+  );
+}
+
+function PdnImpedancePlot({ pdnZ }) {
+  if (!pdnZ?.freqHz?.length) {
+    return (
+      <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>暂无 PDN 频域阻抗扫描数据</div>
+    );
+  }
+  const W = 760;
+  const H = 360;
+  const PAD = { l: 64, r: 28, t: 28, b: 36 };
+  const pw = W - PAD.l - PAD.r;
+  const ph = H - PAD.t - PAD.b;
+  const freqs = pdnZ.freqHz;
+  const zVals = pdnZ.zMagOhm;
+  const logF0 = Math.log10(freqs[0]);
+  const logF1 = Math.log10(freqs[freqs.length - 1]);
+  const zMinLog = Math.log10(Math.max(1e-3, Math.min(...zVals, pdnZ.zTargetOhm) * 0.55));
+  const zMaxLog = Math.log10(Math.max(0.5, Math.max(...zVals, pdnZ.zTargetOhm) * 1.8));
+  const toX = (f) => PAD.l + ((Math.log10(f) - logF0) / Math.max(0.1, logF1 - logF0)) * pw;
+  const toY = (z) => PAD.t + (1 - (Math.log10(Math.max(1e-4, z)) - zMinLog) / Math.max(0.1, zMaxLog - zMinLog)) * ph;
+
+  const pathD = zVals.map((z, i) => `${i === 0 ? 'M' : 'L'}${toX(freqs[i]).toFixed(1)},${toY(z).toFixed(1)}`).join(' ');
+  const yTarget = toY(pdnZ.zTargetOhm);
+  const peakIdx = zVals.reduce((best, z, i) => (freqs[i] >= 1e5 && z > zVals[best] ? i : best), 0);
+  const xPeak = toX(freqs[peakIdx]);
+  const yPeak = toY(zVals[peakIdx]);
+  const peakAnchorEnd = xPeak > W - 220;
+
+  return (
+    <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div className="mono" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, padding: '2px 8px', color: 'var(--text-secondary)', gap: 8, flexWrap: 'wrap' }}>
+        <span>PDN 频域目标阻抗 Z_PDN(f) (电源平面 + 电容 ESL/ESR)</span>
+        <span style={{ color: pdnZ.status === 'PASS' ? 'var(--pass)' : pdnZ.status === 'WARN' ? 'var(--warn)' : 'var(--crit)', fontWeight: 700, whiteSpace: 'nowrap' }}>
+          Z_target={pdnZ.zTargetOhm}Ω | 反谐振峰值={pdnZ.peakZOhm}Ω @ {pdnZ.peakFreqMhz}MHz ({pdnZ.status})
+        </span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', flex: 1, minHeight: 0 }}>
+        {[1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 5e8].map((fMark, idx) => (
+          <g key={idx}>
+            <line x1={toX(fMark)} y1={PAD.t} x2={toX(fMark)} y2={H - PAD.b} stroke="var(--scope-grid)" />
+            <text x={toX(fMark)} y={H - 12} textAnchor="middle" fill="var(--scope-axis)" fontSize="10" fontFamily="Consolas">
+              {fMark >= 1e6 ? `${fMark / 1e6}MHz` : `${fMark / 1e3}kHz`}
+            </text>
+          </g>
+        ))}
+        {[0.005, 0.02, 0.05, 0.1, 0.3, 1.0].map((zm, idx) => {
+          const lz = Math.log10(zm);
+          if (lz < zMinLog || lz > zMaxLog) return null;
+          const yy = toY(zm);
+          return (
+            <g key={idx}>
+              <line x1={PAD.l} y1={yy} x2={W - PAD.r} y2={yy} stroke="var(--scope-grid)" />
+              <text x={PAD.l - 6} y={yy + 3.5} textAnchor="end" fill="var(--scope-axis)" fontSize="9.5" fontFamily="Consolas">
+                {zm < 0.1 ? `${(zm * 1000).toFixed(0)}mΩ` : `${zm.toFixed(2)}Ω`}
+              </text>
+            </g>
+          );
+        })}
+        <line x1={PAD.l} y1={yTarget} x2={W - PAD.r} y2={yTarget} stroke="var(--pass)" strokeWidth="1.2" strokeDasharray="5 4" />
+        <text x={W - PAD.r - 6} y={yTarget - 5} textAnchor="end" fill="var(--pass)" fontSize="10" fontFamily="Consolas">
+          Z_target = {pdnZ.zTargetOhm}Ω ({pdnZ.capCount} 颗去耦电容)
+        </text>
+        <path d={pathD} fill="none" stroke="var(--ch1)" strokeWidth="2.2" />
+        <circle cx={xPeak} cy={yPeak} r="4.5" fill="var(--crit)" />
+        <text
+          x={peakAnchorEnd ? xPeak - 8 : xPeak + 8}
+          y={yPeak + 4}
+          textAnchor={peakAnchorEnd ? 'end' : 'start'}
+          fill="var(--crit)"
+          fontSize="10"
+          fontFamily="Consolas"
+          fontWeight="bold"
+        >
+          反谐振尖峰 {pdnZ.peakZOhm}Ω ({pdnZ.peakFreqMhz}MHz)
+        </text>
+      </svg>
     </div>
   );
 }

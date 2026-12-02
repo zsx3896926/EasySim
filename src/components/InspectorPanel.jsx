@@ -64,6 +64,11 @@ export default function InspectorPanel({
   onReSolveSi,
   dfmChecks,
   bomCost,
+  bomAlternatives = [],
+  ecoDiff = null,
+  electroThermal = null,
+  onImportTouchstone,
+  customSParamsName = '',
   onJumpToPcb,
   onSelectPartDes,
   onExportEpro2,
@@ -324,6 +329,7 @@ export default function InspectorPanel({
               onReSolvePcb={onReSolvePcb}
               selectedPartDes={selectedPart?.des || null}
               onSelectPartDes={onSelectPartDes}
+              electroThermal={electroThermal}
               simRunning={simRunning}
             />
           )}
@@ -336,6 +342,8 @@ export default function InspectorPanel({
               onSiConfigChange={onSiConfigChange}
               onReSolveSi={onReSolveSi}
               pcbPhysics={pcbPhysics}
+              onImportTouchstone={onImportTouchstone}
+              customSParamsName={customSParamsName}
               simRunning={simRunning}
             />
           )}
@@ -349,6 +357,8 @@ export default function InspectorPanel({
               siResult={siResult}
               dfmChecks={dfmChecks}
               bomCost={bomCost}
+              bomAlternatives={bomAlternatives}
+              ecoDiff={ecoDiff}
               onExportEpro2={onExportEpro2}
               exportBusy={exportBusy}
             />

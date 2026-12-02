@@ -84,9 +84,13 @@ export default function App() {
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [gatewayModalOpen, setGatewayModalOpen] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
+  const [vendorLib, setVendorLib] = useState('');
+  const [customSParams, setCustomSParams] = useState(null);
+  const [customSParamsName, setCustomSParamsName] = useState('');
+  const [modelStatusMsg, setModelStatusMsg] = useState('');
 
   const runFullSimulation = useCallback(
-    async (proj, netlistOverride, envOverride, siOverride, keepBaseline = false) => {
+    async (proj, netlistOverride, envOverride, siOverride, keepBaseline = false, libOverride = null, sparamOverride = null) => {
       if (!proj) return;
       setSimRunning(true);
       setErrorBanner('');
@@ -105,6 +109,8 @@ export default function App() {
             convectionH: (envOverride ?? pcbEnv).convectionH,
             copperOz: (envOverride ?? pcbEnv).copperOz,
             siConfig: siOverride ?? proj.siConfig ?? siConfig,
+            vendorLib: (libOverride ?? vendorLib) || null,
+            customSParams: sparamOverride ?? customSParams,
           }),
         });
         const data = await resp.json();
@@ -125,7 +131,7 @@ export default function App() {
         setSimRunning(false);
       }
     },
-    [pcbEnv, siConfig, simData]
+    [pcbEnv, siConfig, simData, vendorLib, customSParams]
   );
 
   useEffect(() => {
@@ -171,13 +177,15 @@ export default function App() {
       setSelectedPart(null);
       setBoxSelectMode(false);
       setSubcircuitInfo(null);
+      setCustomSParams(null);
+      setCustomSParamsName('');
       setSchZoom(1.0);
       setNetlist(proj.spiceNetlist || '');
       setActiveProbes(proj.defaultProbes || []);
       setBaselineSpice(null);
       const nextSi = proj.siConfig || siConfig;
       setSiConfig(nextSi);
-      await runFullSimulation(proj, proj.spiceNetlist, pcbEnv, nextSi, false);
+      await runFullSimulation(proj, proj.spiceNetlist, pcbEnv, nextSi, false, null, null);
     },
     [pcbEnv, runFullSimulation, siConfig]
   );
@@ -285,14 +293,15 @@ export default function App() {
     await runFullSimulation(activeProject, netlist, pcbEnv, siConfig, false);
   };
 
-  const handleReSolveSi = async (overrideCfg) => {
+  const handleReSolveSi = async (overrideCfg, overrideSParams = undefined) => {
     const cfg = overrideCfg || siConfig;
+    const spUse = overrideSParams === undefined ? customSParams : overrideSParams;
     setSimRunning(true);
     try {
       const resp = await fetch('/api/simulate/si', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(cfg),
+        body: JSON.stringify({ ...cfg, customSParams: spUse }),
       });
       const si = await resp.json();
       if (!resp.ok) throw new Error(si.error || 'SI solve failed');
@@ -301,6 +310,72 @@ export default function App() {
       setErrorBanner(err.message);
     } finally {
       setSimRunning(false);
+    }
+  };
+
+  const handleImportTouchstone = async (file) => {
+    if (!file) return;
+    setErrorBanner('');
+    try {
+      const txt = await file.text();
+      const resp = await fetch('/api/models/parse-touchstone', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: txt, filename: file.name }),
+      });
+      const sp = await resp.json();
+      if (!resp.ok || !sp.freqGhz?.length) throw new Error(sp.error || 'Touchstone S-parameter parse failed');
+      setCustomSParams(sp);
+      setCustomSParamsName(file.name);
+      setModelStatusMsg(`已导入 ${file.name} (${sp.portCount}端口, ${sp.freqGhz.length}频点)`);
+      await handleReSolveSi(siConfig, sp);
+    } catch (err) {
+      setErrorBanner(`Touchstone 导入失败: ${err.message}`);
+    }
+  };
+
+  const handleImportModelFile = async (file) => {
+    if (!file) return;
+    const low = file.name.toLowerCase();
+    setErrorBanner('');
+    if (low.endsWith('.s2p') || low.endsWith('.s4p') || low.endsWith('.snp')) {
+      await handleImportTouchstone(file);
+      return;
+    }
+    if (low.endsWith('.pdf')) {
+      try {
+        const buf = await file.arrayBuffer();
+        const resp = await fetch('/api/models/parse-datasheet', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/pdf',
+            'X-Filename': encodeURIComponent(file.name),
+          },
+          body: buf,
+        });
+        const ds = await resp.json();
+        if (!resp.ok || !ds.spiceModelCard) throw new Error(ds.error || 'Datasheet extraction failed');
+        const nextLib = `${vendorLib ? `${vendorLib}\n` : ''}${ds.spiceModelCard}`;
+        setVendorLib(nextLib);
+        setModelStatusMsg(`已从 ${file.name} 提取 ${ds.mpn} (${ds.topology}, Rθjc=${ds.extractedSpecs?.rThetaJC}°C/W)`);
+        if (activeProject) {
+          await runFullSimulation(activeProject, netlist, pcbEnv, siConfig, false, nextLib);
+        }
+      } catch (err) {
+        setErrorBanner(`Datasheet 解析失败: ${err.message}`);
+      }
+      return;
+    }
+    try {
+      const txt = await file.text();
+      const nextLib = `${vendorLib ? `${vendorLib}\n` : ''}${txt}`;
+      setVendorLib(nextLib);
+      setModelStatusMsg(`已载入原厂 SPICE 模型库 ${file.name}`);
+      if (activeProject) {
+        await runFullSimulation(activeProject, netlist, pcbEnv, siConfig, false, nextLib);
+      }
+    } catch (err) {
+      setErrorBanner(`模型库读取失败: ${err.message}`);
     }
   };
 
@@ -557,9 +632,10 @@ export default function App() {
       convectionH: pcbEnv.convectionH,
       copperOz: pcbEnv.copperOz,
       siConfig,
+      vendorLib: vendorLib || null,
       currentSim: simData,
     };
-  }, [activeProject, netlist, pcbEnv, siConfig, simData]);
+  }, [activeProject, netlist, pcbEnv, siConfig, vendorLib, simData]);
 
   const op = simData?.spice?.op;
   const th = simData?.pcbPhysics?.thermal;
@@ -1053,6 +1129,7 @@ export default function App() {
               onReSolvePcb={handleReSolvePcb}
               selectedPartDes={selectedPart?.des || null}
               onSelectPartDes={handleSelectPartDes}
+              electroThermal={simData?.electroThermal}
               simRunning={simRunning}
             />
           )}
@@ -1065,6 +1142,8 @@ export default function App() {
               onSiConfigChange={setSiConfig}
               onReSolveSi={handleReSolveSi}
               pcbPhysics={simData?.pcbPhysics}
+              onImportTouchstone={handleImportTouchstone}
+              customSParamsName={customSParamsName}
               simRunning={simRunning}
             />
           )}
@@ -1078,6 +1157,8 @@ export default function App() {
               siResult={simData?.si}
               dfmChecks={simData?.dfmChecks}
               bomCost={simData?.bomCost}
+              bomAlternatives={simData?.bomAlternatives || []}
+              ecoDiff={simData?.ecoDiff || null}
               onExportEpro2={handleExportEpro2}
               exportBusy={epro2ExportBusy}
             />
@@ -1109,6 +1190,11 @@ export default function App() {
             onReSolveSi={handleReSolveSi}
             dfmChecks={simData?.dfmChecks}
             bomCost={simData?.bomCost}
+            bomAlternatives={simData?.bomAlternatives || []}
+            ecoDiff={simData?.ecoDiff || null}
+            electroThermal={simData?.electroThermal || null}
+            onImportTouchstone={handleImportTouchstone}
+            customSParamsName={customSParamsName}
             onJumpToPcb={handleJumpToPcb}
             onSelectPartDes={handleSelectPartDes}
             onExportEpro2={handleExportEpro2}
@@ -1175,6 +1261,8 @@ export default function App() {
         localCandidates={localCandidates}
         onImportFile={handleImportFile}
         onImportPath={handleImportPath}
+        onImportModelFile={handleImportModelFile}
+        modelStatusMsg={modelStatusMsg}
         busy={importBusy}
       />
 

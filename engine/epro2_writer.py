@@ -45,7 +45,105 @@ def _parse_netlist_overrides(netlist_text: str) -> dict[str, dict[str, str]]:
     return overrides
 
 
-def _patch_ndjson_stream(raw_bytes: bytes, overrides: dict[str, dict[str, str]], patched_items: list[dict[str, str]]) -> bytes:
+def compute_eco_diff(
+    project: dict[str, Any],
+    netlist_text: str,
+    pcb_env: dict[str, Any] | None = None,
+    si_cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Computes topological diff (modified, added, removed parts + PCB rules) between project BOM and verified netlist."""
+    pcb_env = pcb_env or {}
+    si_cfg = si_cfg or {}
+    overrides = _parse_netlist_overrides(netlist_text)
+    bom = project.get("bom") or []
+    bom_map = {str(b.get("des", "")).strip().upper(): b for b in bom if b.get("des")}
+
+    modified_parts: list[dict[str, str]] = []
+    added_parts: list[dict[str, str]] = []
+    removed_parts: list[dict[str, str]] = []
+
+    for des, ov in overrides.items():
+        if des.startswith(("R_U", "RLOAD")):
+            continue
+        if des in bom_map:
+            b = bom_map[des]
+            old_v = str(b.get("val", "")).strip()
+            new_v = str(ov.get("value", "")).strip()
+            if old_v and new_v and old_v.lower() != new_v.lower():
+                modified_parts.append({"des": des, "attr": "Value", "before": old_v, "after": new_v})
+            elif "lcsc" in ov and str(b.get("lcsc", "")).upper() != str(ov["lcsc"]).upper():
+                modified_parts.append({"des": des, "attr": "Supplier Part", "before": str(b.get("lcsc", "")), "after": ov["lcsc"]})
+        else:
+            added_parts.append({
+                "des": des,
+                "value": str(ov.get("value", "")),
+                "mpn": str(ov.get("mpn") or ov.get("value", "")),
+                "lcsc": str(ov.get("lcsc", "")),
+            })
+
+    for des, b in bom_map.items():
+        if des[0] in ("R", "C", "L", "D") and overrides and des not in overrides:
+            removed_parts.append({"des": des, "value": str(b.get("val", "")), "mpn": str(b.get("mpn", ""))})
+
+    pcb_rule_changes: list[str] = []
+    cu_oz = float(pcb_env.get("copperOz", 1.0))
+    if abs(cu_oz - 1.0) > 0.15:
+        pcb_rule_changes.append(f"PCB 铜厚调整为 {cu_oz:g} oz")
+    base_si = project.get("siConfig") or {}
+    if si_cfg.get("stackupId") and base_si.get("stackupId") and si_cfg["stackupId"] != base_si["stackupId"]:
+        pcb_rule_changes.append(f"叠层切换: {base_si['stackupId']} -> {si_cfg['stackupId']}")
+    if si_cfg.get("traceWidthMm") and base_si.get("traceWidthMm") and abs(float(si_cfg["traceWidthMm"]) - float(base_si["traceWidthMm"])) >= 0.015:
+        pcb_rule_changes.append(f"线宽调整: {base_si['traceWidthMm']}mm -> {si_cfg['traceWidthMm']}mm")
+
+    return {
+        "modifiedParts": modified_parts,
+        "addedParts": added_parts,
+        "removedParts": removed_parts,
+        "pcbRuleChanges": pcb_rule_changes,
+        "totalChanges": len(modified_parts) + len(added_parts) + len(removed_parts) + len(pcb_rule_changes),
+    }
+
+
+def _build_added_ndjson_records(added_parts: list[dict[str, str]], use_pipe: bool = True) -> bytes:
+    """Generates syntactically valid JLCEDA Pro COMPONENT + ATTR records for newly added ECO components."""
+    chunks: list[str] = []
+    t_counter = 9000
+    for idx, part in enumerate(added_parts):
+        des = part["des"]
+        cid = f"easysim_eco_c_{idx + 1}"
+        x = 920 + idx * 140
+        y = -200 - (idx % 3) * 80
+        attrs = [("Designator", des), ("Value", part["value"])]
+        if part.get("mpn"):
+            attrs.append(("Manufacturer Part", part["mpn"]))
+        if part.get("lcsc"):
+            attrs.append(("Supplier Part", part["lcsc"]))
+
+        recs: list[tuple[dict[str, Any], dict[str, Any]]] = [
+            ({"type": "COMPONENT", "ticket": t_counter, "id": cid}, {"x": x, "y": y, "rotation": 0, "ecoAdded": True})
+        ]
+        t_counter += 1
+        for k_i, (ak, av) in enumerate(attrs):
+            recs.append(({"type": "ATTR", "ticket": t_counter, "id": f"easysim_eco_a_{idx + 1}_{k_i + 1}"}, {"parentId": cid, "key": ak, "value": av}))
+            t_counter += 1
+
+        for h, b in recs:
+            if use_pipe:
+                chunks.append(
+                    f"{json.dumps(h, ensure_ascii=False, separators=(',', ':'))}||{json.dumps(b, ensure_ascii=False, separators=(',', ':'))}|"
+                )
+            else:
+                chunks.append(json.dumps([h, b], ensure_ascii=False, separators=(",", ":")))
+    return ("\n".join(chunks) + "\n").encode("utf-8") if chunks else b""
+
+
+def _patch_ndjson_stream(
+    raw_bytes: bytes,
+    overrides: dict[str, dict[str, str]],
+    patched_items: list[dict[str, str]],
+    added_parts: list[dict[str, str]] | None = None,
+    inject_added: bool = False,
+) -> tuple[bytes, int]:
     """Patches component attributes inside JLCEDA NDJSON (both header||body| and [header,body] formats) preserving BLOB lines byte-for-byte."""
     lines = raw_bytes.splitlines(keepends=True)
     # Pass 1: find component ID -> Designator mapping
@@ -138,7 +236,22 @@ def _patch_ndjson_stream(raw_bytes: bytes, overrides: dict[str, dict[str, str]],
                 out_chunks.append(json.dumps([h, b], ensure_ascii=False, separators=(",", ":")).encode("utf-8") + ending)
         else:
             out_chunks.append(raw_line)
-    return b"".join(out_chunks)
+
+    injected_cnt = 0
+    if inject_added and added_parts:
+        existing_des = set(parent_to_des.values())
+        to_inject = [p for p in added_parts if p["des"] not in existing_des]
+        if to_inject:
+            use_pipe = any(fmt == "pipe" for _, fmt, _, _, _ in records_parsed)
+            added_bytes = _build_added_ndjson_records(to_inject, use_pipe=use_pipe)
+            if out_chunks and not out_chunks[-1].endswith((b"\n", b"\r")):
+                out_chunks.append(b"\n")
+            out_chunks.append(added_bytes)
+            injected_cnt = len(to_inject)
+            for p in to_inject:
+                patched_items.append({"des": p["des"], "attr": "ECO_ADD_COMPONENT", "before": "(none)", "after": p["value"]})
+
+    return b"".join(out_chunks), injected_cnt
 
 
 def export_patched_epro2(
@@ -163,7 +276,10 @@ def export_patched_epro2(
 
             src_candidate = ensure_sample_epro2_bundle(samples_dir)
 
+    eco_diff = compute_eco_diff(project, netlist_text, pcb_env, si_cfg)
     patched_items: list[dict[str, str]] = []
+    injected_total = 0
+    did_inject_sch = False
     out_buf = io.BytesIO()
     with zipfile.ZipFile(src_candidate, "r") as zin, zipfile.ZipFile(out_buf, "w", compression=zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():
@@ -171,8 +287,19 @@ def export_patched_epro2(
                 continue
             raw_data = zin.read(info.filename)
             low_name = info.filename.lower()
-            if overrides and low_name.endswith((".esch2", ".esch", ".epcb2", ".epcb", ".epru")):
-                raw_data = _patch_ndjson_stream(raw_data, overrides, patched_items)
+            is_sch_file = low_name.endswith((".esch2", ".esch", ".epru"))
+            if (overrides or eco_diff["addedParts"]) and low_name.endswith((".esch2", ".esch", ".epcb2", ".epcb", ".epru")):
+                should_inject = is_sch_file and not did_inject_sch and bool(eco_diff["addedParts"])
+                raw_data, inj_c = _patch_ndjson_stream(
+                    raw_data,
+                    overrides,
+                    patched_items,
+                    added_parts=eco_diff["addedParts"],
+                    inject_added=should_inject,
+                )
+                if inj_c > 0:
+                    did_inject_sch = True
+                    injected_total += inj_c
             zout.writestr(info, raw_data)
 
         manifest = {
@@ -187,6 +314,8 @@ def export_patched_epro2(
             },
             "jlcStackup": si_cfg,
             "parameterOverrides": overrides,
+            "ecoDiff": eco_diff,
+            "injectedComponentsCount": injected_total,
             "patchedRecordsCount": len(patched_items),
             "patchedRecords": patched_items[:80],
             "verifiedSpiceNetlist": netlist_text,
@@ -204,6 +333,8 @@ def export_patched_epro2(
         "filename": f"{safe_id}_easysim_eco.epro2",
         "outputPath": str(output_path) if output_path else "",
         "patchedCount": len(patched_items),
+        "injectedCount": injected_total,
+        "ecoDiff": eco_diff,
         "patchedItems": patched_items[:30],
         "sizeBytes": len(zip_bytes),
         "base64Zip": base64.b64encode(zip_bytes).decode("ascii") if output_path is None else "",

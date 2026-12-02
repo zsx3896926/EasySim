@@ -13,6 +13,9 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse import linalg as spla
 
+from engine.lcsc_models import lookup_lcsc_part
+from engine.spice_solver import parse_eng
+
 
 PACKAGE_RTHETA_JC = {
     "SOT-223": 18.0,
@@ -385,6 +388,49 @@ def solve_pcb_thermal_and_pdn(
     ]
     routed_nets_list.sort(key=lambda r: (r["isDiffCandidate"], r["lengthMm"]), reverse=True)
 
+    # 3. PDN Frequency-Domain Target Impedance Profile Z_PDN(f) (1 kHz -> 500 MHz)
+    pdn_impedance = _compute_pdn_impedance_profile(pcb, footprints, total_load_a, copper_oz, layers)
+
+    # 4. IPC-2152 Trace Ampacity Check (Delta-T = 20C external trace limit)
+    ampacity_checks: list[dict[str, Any]] = []
+    for tr_r in track_reports[:14]:
+        a_mils2 = max(1.0, (tr_r["widthMm"] / 0.0254) * (1.378 * copper_oz))
+        i_max_a = 0.048 * (20.0**0.44) * (a_mils2**0.725)
+        util_pct = (tr_r["currentA"] / max(0.05, i_max_a)) * 100.0
+        ampacity_checks.append(
+            {
+                "net": tr_r["net"],
+                "layer": tr_r["layer"],
+                "widthMm": tr_r["widthMm"],
+                "currentA": tr_r["currentA"],
+                "maxAllowedA": round(i_max_a, 2),
+                "utilizationPct": round(util_pct, 1),
+                "ipcTempRiseC": tr_r["ipcTempRiseC"],
+                "status": "CRITICAL" if util_pct > 100.0 else ("WARN" if util_pct > 75.0 else "PASS"),
+            }
+        )
+
+    # 5. High-Speed Return Path & Plane Stitching Audit
+    return_path_warnings: list[dict[str, Any]] = []
+    for rn in routed_nets_list[:16]:
+        if rn["isDiffCandidate"] or rn["lengthMm"] >= 25.0:
+            if layers <= 2 and len(pours) == 0:
+                return_path_warnings.append(
+                    {
+                        "net": rn["net"],
+                        "severity": "WARN",
+                        "issue": f"2层板无大面积 GND 参考铜皮，高速线 ({rn['lengthMm']}mm) 存在回流环路过大风险",
+                    }
+                )
+            elif rn["viaTransitions"] >= 2:
+                return_path_warnings.append(
+                    {
+                        "net": rn["net"],
+                        "severity": "WARN" if len(vias) < 4 else "INFO",
+                        "issue": f"网络跨 {rn['viaTransitions'] + 1} 层换层，需确保换层处紧邻至少 2 颗 GND 回流过孔",
+                    }
+                )
+
     return {
         "gridNx": nx,
         "gridNy": ny,
@@ -397,6 +443,9 @@ def solve_pcb_thermal_and_pdn(
         "copperPourCount": len(pours),
         "viaCount": len(vias),
         "routedNets": routed_nets_list[:20],
+        "pdnImpedance": pdn_impedance,
+        "ampacityChecks": ampacity_checks,
+        "returnPathWarnings": return_path_warnings[:8],
         "thermal": {
             "minBoardC": round(min_temp_c, 2),
             "maxBoardC": round(max_temp_c, 2),
@@ -413,4 +462,73 @@ def solve_pcb_thermal_and_pdn(
             "tracks": track_reports[:18],
         },
         "elapsedMs": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
+def _compute_pdn_impedance_profile(
+    pcb: dict[str, Any],
+    footprints: list[dict[str, Any]],
+    total_load_a: float,
+    copper_oz: float,
+    layers: int,
+) -> dict[str, Any]:
+    """Synthesizes multi-capacitor + VRM + PCB plane Z_PDN(f) impedance from 1 kHz to 500 MHz."""
+    freqs = np.logspace(3.0, 8.7, 56)
+    esl_by_pkg = {"0402": 0.45e-9, "0603": 0.65e-9, "0805": 0.85e-9, "1206": 1.15e-9, "CASE-A": 1.8e-9}
+
+    caps: list[tuple[float, float, float]] = []
+    for fp in footprints:
+        des = str(fp.get("des", "")).upper()
+        if not des.startswith("C"):
+            continue
+        val_raw = str(fp.get("val", "100n")).split("/")[0].strip()
+        c_f = parse_eng(val_raw, 100e-9)
+        if c_f <= 0 or c_f > 0.1:
+            c_f = 100e-9
+        cat = lookup_lcsc_part(str(fp.get("lcsc", "")), str(fp.get("val", "")))
+        esr = float((cat or {}).get("esrOhm", 0.025 if c_f < 1e-6 else 0.015))
+        pkg_u = str(fp.get("pkg", "0603")).upper()
+        esl = 0.85e-9
+        for k_p, v_l in esl_by_pkg.items():
+            if k_p in pkg_u:
+                esl = v_l
+                break
+        caps.append((c_f, esr, esl))
+
+    if not caps:
+        caps = [(22e-6, 0.015, 0.85e-9), (100e-9, 0.025, 0.65e-9)]
+
+    w_mm = max(12.0, float(pcb.get("wMm", 60.0)))
+    h_mm = max(12.0, float(pcb.get("hMm", 45.0)))
+    area_m2 = (w_mm * h_mm) * 1e-6
+    h_dielec_m = 0.12e-3 if layers >= 4 else 1.5e-3
+    c_plane = 8.854e-12 * 4.2 * area_m2 / h_dielec_m
+    l_plane = 0.45e-9 / max(1, layers // 2)
+
+    r_vrm = 0.018 / max(0.8, copper_oz * 0.85)
+    l_vrm = 22.0e-9
+    z_mags: list[float] = []
+    for f in freqs:
+        w = math.tau * float(f)
+        y_tot = 1.0 / complex(r_vrm, w * l_vrm) + 1.0 / complex(0.008, w * l_plane - 1.0 / max(1e-18, w * c_plane))
+        for c_f, esr, esl in caps:
+            z_c = complex(esr, w * esl - 1.0 / max(1e-18, w * c_f))
+            y_tot += 1.0 / z_c
+        z_mags.append(round(1.0 / max(1e-9, abs(y_tot)), 5))
+
+    z_target = round(max(0.035, (0.05 * 3.3) / max(0.35, total_load_a * 0.5)), 4)
+    # Peak impedance above 100 kHz (decoupling anti-resonance window)
+    hi_pairs = [(float(f), z) for f, z in zip(freqs, z_mags) if f >= 1e5]
+    peak_f_hz, peak_z = max(hi_pairs, key=lambda item: item[1]) if hi_pairs else (1e6, max(z_mags))
+    peak_f_mhz = round(peak_f_hz / 1e6, 2)
+    status = "PASS" if peak_z <= z_target * 1.15 else ("WARN" if peak_z <= z_target * 2.5 else "CRITICAL")
+
+    return {
+        "freqHz": [round(float(f), 1) for f in freqs],
+        "zMagOhm": z_mags,
+        "zTargetOhm": z_target,
+        "peakZOhm": round(peak_z, 4),
+        "peakFreqMhz": peak_f_mhz,
+        "capCount": len(caps),
+        "status": status,
     }

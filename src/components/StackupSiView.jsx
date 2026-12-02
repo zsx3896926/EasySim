@@ -8,6 +8,8 @@ export default function StackupSiView({
   onSiConfigChange,
   onReSolveSi,
   pcbPhysics,
+  onImportTouchstone,
+  customSParamsName = '',
   simRunning,
   renderMode = 'full', // 'canvas' | 'inspector' | 'full'
 }) {
@@ -52,11 +54,11 @@ export default function StackupSiView({
   const canvasPane = (
     <div style={{ flex: 1, display: 'grid', gridTemplateRows: '1fr 1fr', minHeight: 0 }}>
       <div className="es-panel" style={{ borderBottom: '1px solid var(--border)' }}>
-        <div className="es-panel-header">
-          <div className="es-panel-title">
+        <div className="es-panel-header" style={{ height: 'auto', minHeight: 34, padding: '4px 10px', flexWrap: 'wrap', gap: 6 }}>
+          <div className="es-panel-title" style={{ flexWrap: 'wrap', overflow: 'visible', whiteSpace: 'normal', gap: 6 }}>
             <Stack size={13} color="var(--accent)" />
-            <span>{upperTab === 'TDR' ? 'TDR 时域反射阻抗连续性 Z(t)' : '高频 S 参数 (S21 插损 / S11 回波损耗)'}</span>
-            <div className="es-toolbar-inline" style={{ marginLeft: 4 }}>
+            <span>{upperTab === 'TDR' ? 'TDR 连续性 Z(t)' : 'S参数 S21/S11'}</span>
+            <div className="es-toolbar-inline">
               <button type="button" className={`es-chip ${upperTab === 'TDR' ? 'active' : ''}`} onClick={() => setUpperTab('TDR')}>
                 TDR Z(t)
               </button>
@@ -64,9 +66,9 @@ export default function StackupSiView({
                 S参数 (S11/S21)
               </button>
             </div>
-            <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 10.5 }}>
+            <span className="mono" style={{ color: 'var(--text-muted)', fontSize: 10.5, whiteSpace: 'nowrap' }}>
               实测={res.zActualOhm}Ω | 目标={res.zTargetOhm}Ω | 偏差={res.mismatchPct}%
-              {sParams?.stubResonanceGhz > 0 ? ` | Stub谐振=${sParams.stubResonanceGhz}GHz` : ''}
+              {sParams?.stubResonanceGhz > 0 ? ` | Stub=${sParams.stubResonanceGhz}GHz` : ''}
             </span>
           </div>
           {res.mismatchPct > 3.0 && (
@@ -274,12 +276,32 @@ export default function StackupSiView({
       <button
         type="button"
         className="es-tbtn es-tbtn-primary"
-        style={{ width: '100%', justifyContent: 'center', marginBottom: 14 }}
+        style={{ width: '100%', justifyContent: 'center', marginBottom: 8 }}
         disabled={simRunning}
         onClick={() => onReSolveSi(siConfig)}
       >
         <Play size={11} weight="fill" /> 重算阻抗、S参数与眼图
       </button>
+
+      {onImportTouchstone && (
+        <label
+          className="es-tbtn es-tbtn-outline"
+          style={{ width: '100%', justifyContent: 'center', marginBottom: 14, cursor: 'pointer' }}
+          title="导入实测 VNA 或连接器/过孔 Touchstone (.s2p / .s4p) S 参数"
+        >
+          {customSParamsName ? `已载入: ${customSParamsName}` : '导入实测 .s2p / .s4p 模型'}
+          <input
+            type="file"
+            accept=".s2p,.s4p,.snp"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onImportTouchstone(f);
+              e.target.value = '';
+            }}
+          />
+        </label>
+      )}
 
       {stackup && (
         <div>

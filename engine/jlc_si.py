@@ -199,6 +199,107 @@ def calc_microstrip_z0(w_mm: float, h_mm: float, t_mm: float, er: float) -> tupl
     return z0, er_eff
 
 
+def parse_touchstone_sparam(text: str, filename: str = "channel.s2p") -> dict[str, Any]:
+    """Parses Touchstone (.s2p / .s4p) S-parameter files supporting HZ/KHZ/MHZ/GHZ and DB/MA/RI formats."""
+    freq_scale_ghz = 1e-9
+    fmt = "MA"
+    z0_ref = 50.0
+    low_fn = filename.lower()
+    port_count = 4 if low_fn.endswith(".s4p") else 2
+
+    tokens_rows: list[float] = []
+    for raw in str(text or "").splitlines():
+        ln = raw.split("!", 1)[0].strip()
+        if not ln:
+            continue
+        if ln.startswith("#"):
+            parts = ln[1:].upper().split()
+            idx = 0
+            while idx < len(parts):
+                tk = parts[idx]
+                if tk == "HZ":
+                    freq_scale_ghz = 1e-9
+                elif tk == "KHZ":
+                    freq_scale_ghz = 1e-6
+                elif tk == "MHZ":
+                    freq_scale_ghz = 1e-3
+                elif tk == "GHZ":
+                    freq_scale_ghz = 1.0
+                elif tk in ("DB", "MA", "RI"):
+                    fmt = tk
+                elif tk == "R" and idx + 1 < len(parts):
+                    try:
+                        z0_ref = float(parts[idx + 1])
+                    except Exception:
+                        pass
+                    idx += 1
+                idx += 1
+            continue
+        if ln.startswith("["):
+            continue
+        for p in ln.split():
+            try:
+                tokens_rows.append(float(p))
+            except Exception:
+                pass
+
+    # Infer port count automatically if ambiguous from first frequency block (>9 floats -> 4-port)
+    row_stride = 1 + 2 * (port_count * port_count)
+    if port_count == 2 and len(tokens_rows) >= 33 and (len(tokens_rows) % 33 == 0 and len(tokens_rows) % 9 != 0):
+        port_count = 4
+        row_stride = 33
+
+    def _to_db(a: float, b: float) -> float:
+        if fmt == "DB":
+            return a
+        if fmt == "MA":
+            return 20.0 * math.log10(max(1e-6, abs(a)))
+        return 20.0 * math.log10(max(1e-6, math.hypot(a, b)))
+
+    freqs_ghz: list[float] = []
+    s11_db: list[float] = []
+    s21_db: list[float] = []
+
+    n_rows = len(tokens_rows) // row_stride
+    for r_i in range(n_rows):
+        blk = tokens_rows[r_i * row_stride : (r_i + 1) * row_stride]
+        f_ghz = blk[0] * freq_scale_ghz
+        # For 2-port: f S11(re,im) S21 S12 S22; for 4-port: f S11 S12 S13 S14 S21 ...
+        if port_count == 2:
+            v11 = _to_db(blk[1], blk[2])
+            v21 = _to_db(blk[3], blk[4])
+        else:
+            v11 = _to_db(blk[1], blk[2])
+            # Port 1->2 transmission is S21 at offset 1 + 2*4 = 9 in 4-port Touchstone matrix
+            v21 = _to_db(blk[9], blk[10])
+        freqs_ghz.append(round(f_ghz, 4))
+        s11_db.append(round(max(-60.0, min(0.0, v11)), 2))
+        s21_db.append(round(max(-60.0, min(0.5, v21)), 2))
+
+    # Downsample cleanly if very dense (>120 points)
+    if len(freqs_ghz) > 120:
+        step = max(1, len(freqs_ghz) // 80)
+        freqs_ghz = freqs_ghz[::step]
+        s11_db = s11_db[::step]
+        s21_db = s21_db[::step]
+
+    notch_ghz = 0.0
+    if len(s21_db) >= 5:
+        min_idx = min(range(len(s21_db)), key=lambda i: s21_db[i])
+        if s21_db[min_idx] <= -8.0 and 0 < min_idx < len(s21_db) - 1:
+            notch_ghz = freqs_ghz[min_idx]
+
+    return {
+        "freqGhz": freqs_ghz,
+        "s21Db": s21_db,
+        "s11Db": s11_db,
+        "z0RefOhm": round(z0_ref, 1),
+        "portCount": port_count,
+        "sourceFile": filename,
+        "stubResonanceGhz": round(notch_ghz, 2),
+    }
+
+
 def solve_jlc_signal_integrity(
     stackup_id: str = "JLC04161H-7628",
     mode: str = "DIFF_MICROSTRIP",  # MICROSTRIP, DIFF_MICROSTRIP, STRIPLINE
@@ -210,6 +311,7 @@ def solve_jlc_signal_integrity(
     target_z_ohm: float = 90.0,
     via_transitions: int = 0,
     stub_mm: float = 0.0,
+    custom_sparams: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     st = JLC_STACKUPS.get(stackup_id, JLC_STACKUPS["JLC04161H-7628"])
@@ -248,6 +350,12 @@ def solve_jlc_signal_integrity(
     alpha_d_db_cm = 0.91 * f_ghz * math.sqrt(er_eff) * tan_d
     alpha_c_db_cm = (0.072 * math.sqrt(f_ghz)) / (max(0.06, trace_w_mm) * z0_se / 50.0)
     total_loss_db = (alpha_d_db_cm + alpha_c_db_cm) * (trace_len_mm / 10.0)
+    if custom_sparams and custom_sparams.get("freqGhz") and custom_sparams.get("s21Db"):
+        f_arr = [float(x) for x in custom_sparams["freqGhz"]]
+        s_arr = [float(x) for x in custom_sparams["s21Db"]]
+        if f_arr:
+            s21_at_nyq = float(np.interp(f_ghz, f_arr, s_arr))
+            total_loss_db = max(0.05, -s21_at_nyq)
 
     # Optimal trace width recommendation for target Z on this JLC stackup (1D secant search)
     best_w = trace_w_mm
@@ -376,7 +484,7 @@ def solve_jlc_signal_integrity(
         "cParasiticPf": round(c_parasitic_pf, 3),
         "viaTransitions": int(via_transitions),
         "stubMm": round(float(stub_mm), 2),
-        "sParams": {
+        "sParams": custom_sparams if (custom_sparams and custom_sparams.get("freqGhz")) else {
             "freqGhz": f_ghz_axis,
             "s21Db": s21_db,
             "s11Db": s11_db,

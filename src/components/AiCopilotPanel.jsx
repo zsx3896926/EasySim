@@ -105,6 +105,7 @@ export default function AiCopilotPanel({
   const [streaming, setStreaming] = useState(false);
   const [optBusy, setOptBusy] = useState(false);
   const [paretoBusy, setParetoBusy] = useState(false);
+  const [dvtBusy, setDvtBusy] = useState(false);
   const [appliedIdx, setAppliedIdx] = useState({});
   const feedRef = useRef(null);
 
@@ -228,6 +229,43 @@ export default function AiCopilotPanel({
     }
   };
 
+  const handleRunDvt = async () => {
+    if (!verifyPayload?.project || dvtBusy || paretoBusy || optBusy || streaming) return;
+    setDvtBusy(true);
+    try {
+      const resp = await fetch('/api/simulate/dvt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(verifyPayload),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'DVT failed');
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          modelUsed: `自主 DVT 压测 (${data.corners?.length || 4} 角点 + 负载阶跃 + MC)`,
+          content: (data.rootCauses || []).join('；'),
+          dvtReport: data,
+        },
+      ]);
+      setTimeout(() => {
+        if (feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight;
+      }, 40);
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          modelUsed: 'ERROR',
+          content: `DVT 多工况压测失败: ${err.message}`,
+        },
+      ]);
+    } finally {
+      setDvtBusy(false);
+    }
+  };
+
   const sendMessage = async (promptText) => {
     const q = (promptText ?? input).trim();
     if (!q || streaming) return;
@@ -325,32 +363,41 @@ export default function AiCopilotPanel({
 
   return (
     <div className="es-ai-wrap">
-      <div className="es-ai-toolbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+      <div className="es-ai-toolbar" style={{ flexWrap: 'wrap', gap: 4 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
           <button
             type="button"
             className="es-tbtn es-tbtn-outline"
-            disabled={optBusy || paretoBusy || streaming || !verifyPayload?.project}
+            disabled={optBusy || paretoBusy || dvtBusy || streaming || !verifyPayload?.project}
             onClick={handleInstantOptimize}
             title="使用本地求解器预演并生成经过物理校验的修改方案"
           >
-            <Lightning size={12} color="var(--warn)" weight="fill" /> {optBusy ? '预演中...' : '物理预演'}
+            <Lightning size={12} color="var(--warn)" weight="fill" /> {optBusy ? '预演' : '预演'}
           </button>
           <button
             type="button"
             className="es-tbtn es-tbtn-outline"
-            disabled={paretoBusy || optBusy || streaming || !verifyPayload?.project}
+            disabled={paretoBusy || optBusy || dvtBusy || streaming || !verifyPayload?.project}
             onClick={handleParetoOptimize}
             title="在成本 / 基础库占比 / 结温 / 纹波间自主搜索帕累托前沿"
           >
-            <ShieldCheck size={12} color="var(--pass)" weight="fill" /> {paretoBusy ? '寻优中...' : '帕累托寻优'}
+            <ShieldCheck size={12} color="var(--pass)" weight="fill" /> {paretoBusy ? '寻优...' : '帕累托'}
+          </button>
+          <button
+            type="button"
+            className="es-tbtn es-tbtn-outline"
+            disabled={dvtBusy || paretoBusy || optBusy || streaming || !verifyPayload?.project}
+            onClick={handleRunDvt}
+            title="自动执行 -40C/25C/85C 高低温角点、+/-10% 输入偏置、负载阶跃与蒙特卡洛良率验证"
+          >
+            {dvtBusy ? '压测中...' : 'DVT 压测'}
           </button>
         </div>
 
         <div className="es-toolbar-inline">
           <select
             className="es-select"
-            style={{ height: 23, padding: '0 5px', fontSize: 10.5, maxWidth: 104 }}
+            style={{ height: 23, padding: '0 4px', fontSize: 10.5, maxWidth: 84 }}
             value={selectedModel}
             onChange={(e) => onSelectModel(e.target.value)}
             title="模型路由"
@@ -506,6 +553,43 @@ export default function AiCopilotPanel({
                         })}
                       </tbody>
                     </table>
+                  </div>
+                </div>
+              )}
+
+              {m.dvtReport && (
+                <div className="es-eco-box" style={{ padding: 6 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                    <span style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+                      DVT 多工况角点签核表 ({m.dvtReport.railName})
+                    </span>
+                    <span className={`es-badge ${m.dvtReport.verdict === 'PASS' ? 'PASS' : m.dvtReport.verdict === 'CONDITIONAL' ? 'WARN' : 'CRITICAL'}`}>
+                      {m.dvtReport.verdict}
+                    </span>
+                  </div>
+                  <table className="es-table" style={{ fontSize: 10, marginBottom: 5 }}>
+                    <thead>
+                      <tr>
+                        <th>角点</th>
+                        <th>主轨</th>
+                        <th>Tj</th>
+                        <th>结论</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(m.dvtReport.corners || []).map((c, ci) => (
+                        <tr key={ci}>
+                          <td>{c.corner}</td>
+                          <td className="mono">{c.railVoltageV}V</td>
+                          <td className="mono">{c.maxTjC}°C</td>
+                          <td><span className={`es-badge ${c.status}`}>{c.status}</span></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <div className="mono" style={{ fontSize: 9.8, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                    <div>阶跃({m.dvtReport.loadStep?.stepCurrentA}A): 跌落 {m.dvtReport.loadStep?.droopMv}mV | 恢复 {m.dvtReport.loadStep?.recoveryUs}us</div>
+                    <div>蒙特卡洛良率 ({m.dvtReport.monteCarloYield?.runs}次): {m.dvtReport.monteCarloYield?.yieldPct}% (极差 {m.dvtReport.monteCarloYield?.spreadMv}mV)</div>
                   </div>
                 </div>
               )}

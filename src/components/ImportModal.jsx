@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { FolderOpen, Key, UploadSimple, X } from '@phosphor-icons/react';
 
-export function ImportModal({ open, onClose, localCandidates, onImportFile, onImportPath, busy }) {
+export function ImportModal({ open, onClose, localCandidates, onImportFile, onImportPath, onImportModelFile, modelStatusMsg = '', busy }) {
   const [customPath, setCustomPath] = useState('');
 
   if (!open) return null;
@@ -72,6 +72,37 @@ export function ImportModal({ open, onClose, localCandidates, onImportFile, onIm
               </button>
             </div>
           </div>
+
+          {onImportModelFile && (
+            <div className="es-prop-group">
+              <div className="es-section-head" style={{ marginBottom: 4 }}>
+                导入原厂模型与器件规格书 (.lib / .mod / .s2p / .s4p / Datasheet .pdf)
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                  自动解析 TI/ADI 原厂 SPICE 模型、Touchstone 通道损耗或 PDF 电气与热阻参数
+                </span>
+                <label className="es-btn es-btn-outline" style={{ cursor: 'pointer', flexShrink: 0 }}>
+                  选择模型 / PDF
+                  <input
+                    type="file"
+                    accept=".lib,.mod,.sub,.s2p,.s4p,.pdf,.txt"
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) onImportModelFile(f);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+              {modelStatusMsg && (
+                <div className="mono" style={{ marginTop: 6, fontSize: 10.5, color: 'var(--pass)' }}>
+                  {modelStatusMsg}
+                </div>
+              )}
+            </div>
+          )}
 
           {localCandidates?.length > 0 && (
             <div>

@@ -250,9 +250,24 @@ LCSC_CATALOG: dict[str, dict[str, Any]] = {
 }
 
 
+DYNAMIC_CATALOG: dict[str, dict[str, Any]] = {}
+
+
+def register_dynamic_part(entry: dict[str, Any]) -> dict[str, Any]:
+    """Registers an extracted Datasheet part at runtime for LCSC/SPICE model lookup."""
+    key = str(entry.get("lcsc") or entry.get("mpn") or "").strip().upper()
+    if not key:
+        key = f"CUSTOM_{len(DYNAMIC_CATALOG) + 1}"
+    item = dict(entry)
+    item.setdefault("lcsc", key)
+    item.setdefault("mpn", key)
+    DYNAMIC_CATALOG[key] = item
+    return item
+
+
 def get_model_defaults_for_spice() -> dict[str, dict[str, Any]]:
     models: dict[str, dict[str, Any]] = {}
-    for entry in LCSC_CATALOG.values():
+    for entry in (*LCSC_CATALOG.values(), *DYNAMIC_CATALOG.values()):
         mname = entry.get("spiceModelName")
         mdef = entry.get("spiceModelDef")
         if mname and isinstance(mdef, dict):
@@ -263,11 +278,13 @@ def get_model_defaults_for_spice() -> dict[str, dict[str, Any]]:
 
 def lookup_lcsc_part(lcsc_code: str = "", mpn: str = "") -> dict[str, Any] | None:
     code = str(lcsc_code or "").strip().upper()
+    if code in DYNAMIC_CATALOG:
+        return dict(DYNAMIC_CATALOG[code])
     if code in LCSC_CATALOG:
         return dict(LCSC_CATALOG[code])
     mpn_u = str(mpn or "").strip().upper()
     if mpn_u:
-        for entry in LCSC_CATALOG.values():
+        for entry in (*DYNAMIC_CATALOG.values(), *LCSC_CATALOG.values()):
             em = str(entry.get("mpn", "")).upper()
             if em and (em in mpn_u or mpn_u in em):
                 return dict(entry)
@@ -338,3 +355,79 @@ def detect_swap_cost_from_netlist(netlist_text: str, base_bom: list[dict[str, An
     res = estimate_bom_cost_cny(base_bom, overrides=overrides)
     res["totalCostCny"] = round(res["totalCostCny"] + extra_cny, 2)
     return res
+
+
+def find_lcsc_alternatives(bom: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Suggests drop-in or JLC SMT Basic-Part cost/thermal upgrades for each BOM item."""
+    alts: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in bom or []:
+        des = str(item.get("des", "")).upper()
+        if not des or des in seen:
+            continue
+        lcsc = str(item.get("lcsc", "")).strip().upper()
+        mpn = str(item.get("mpn") or item.get("val") or "").upper()
+        matched = lookup_lcsc_part(lcsc, mpn)
+        cur_price = float(matched["priceCny"]) if matched else None
+
+        if lcsc == "C209803" or "TPS54302" in mpn:
+            rep = LCSC_CATALOG["C5122557"]
+            alts.append({
+                "des": des,
+                "currentMpn": matched["mpn"] if matched else mpn,
+                "currentLcsc": lcsc or "C209803",
+                "currentPriceCny": round(cur_price or 1.68, 2),
+                "altMpn": rep["mpn"],
+                "altLcsc": rep["lcsc"],
+                "altPriceCny": rep["priceCny"],
+                "altBasicPart": rep["basicPart"],
+                "deltaCny": round(rep["priceCny"] - (cur_price or 1.68), 2),
+                "reason": "替换为立创 SMT 基础库同步降压 (SOT-23-6 兼容)，免扩展库换料费",
+            })
+            seen.add(des)
+        elif lcsc == "C80402" or "OPA333" in mpn:
+            rep = LCSC_CATALOG["C7972"]
+            alts.append({
+                "des": des,
+                "currentMpn": matched["mpn"] if matched else mpn,
+                "currentLcsc": lcsc or "C80402",
+                "currentPriceCny": round(cur_price or 2.15, 2),
+                "altMpn": rep["mpn"],
+                "altLcsc": rep["lcsc"],
+                "altPriceCny": rep["priceCny"],
+                "altBasicPart": rep["basicPart"],
+                "deltaCny": round(rep["priceCny"] - (cur_price or 2.15), 2),
+                "reason": "高精度直流场景外，基础库 LM358DR 可降本约 90%",
+            })
+            seen.add(des)
+        elif lcsc == "C377773" or "GRM21BR61A226" in mpn:
+            rep = LCSC_CATALOG["C45783"]
+            alts.append({
+                "des": des,
+                "currentMpn": matched["mpn"] if matched else mpn,
+                "currentLcsc": lcsc or "C377773",
+                "currentPriceCny": round(cur_price or 0.16, 2),
+                "altMpn": rep["mpn"],
+                "altLcsc": rep["lcsc"],
+                "altPriceCny": rep["priceCny"],
+                "altBasicPart": rep["basicPart"],
+                "deltaCny": round(rep["priceCny"] - (cur_price or 0.16), 2),
+                "reason": "同 0805 22uF 替换为立创基础库 CL21A226MAQNNNE",
+            })
+            seen.add(des)
+        elif "1117" in mpn or lcsc in ("C6186", "C1117"):
+            rep = LCSC_CATALOG["C5122557"]
+            alts.append({
+                "des": des,
+                "currentMpn": matched["mpn"] if matched else mpn,
+                "currentLcsc": lcsc or "C6186",
+                "currentPriceCny": round(cur_price or 0.19, 2),
+                "altMpn": rep["mpn"],
+                "altLcsc": rep["lcsc"],
+                "altPriceCny": rep["priceCny"],
+                "altBasicPart": rep["basicPart"],
+                "deltaCny": round(rep["priceCny"] - (cur_price or 0.19), 2),
+                "reason": "大压差发热时建议改用基础库同步降压，结温可由 >150C 降至 70C 级",
+            })
+            seen.add(des)
+    return alts

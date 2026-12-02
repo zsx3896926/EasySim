@@ -576,8 +576,13 @@ def _pnjlim(vnew: float, vold: float, vt: float, vcrit: float) -> float:
 class MnaCircuitSolver:
     """Solves DC (.OP), Transient (.TRAN), AC (.AC), Parameter Sweep, and Monte Carlo on a parsed SpiceDeck."""
 
-    def __init__(self, deck: SpiceDeck):
+    def __init__(self, deck: SpiceDeck, temp_c: float = 25.0):
         self.deck = deck
+        self.temp_c = float(temp_c)
+        self.temp_k = self.temp_c + 273.15
+        self.vt_thermal = 8.617333262e-5 * self.temp_k
+        self.si_ron_scale = max(0.65, 1.0 + 0.0055 * (self.temp_c - 25.0))
+        self.res_scale = max(0.92, 1.0 + 1.0e-4 * (self.temp_c - 25.0))
         self.node_map: dict[str, int] = {}
         self.idx_to_node: list[str] = []
         self.vbranch_elems: list[Element] = []
@@ -641,7 +646,8 @@ class MnaCircuitSolver:
         for el, nidx, row in zip(self.deck.elements, self._elem_nidx, self._elem_vb_row):
             k = el.kind
             if k == "R":
-                g = 1.0 / max(1e-5, el.value)
+                r_eff = max(1e-5, el.value * self.res_scale)
+                g = 1.0 / r_eff
                 i1, i2 = nidx[0], nidx[1]
                 if i1 >= 0:
                     G[i1, i1] += g
@@ -739,10 +745,10 @@ class MnaCircuitSolver:
         self._stamp_vccs_idx(G, self._ni(n_out_pos), self._ni(n_out_neg), self._ni(n_ctrl_pos), self._ni(n_ctrl_neg), gm)
 
     def _eval_diode(self, vd_new: float, vd_old: float, m: dict[str, Any]) -> tuple[float, float, float]:
-        is_c = float(m.get("IS", 1e-14))
+        is_c = float(m.get("IS", 1e-14)) * (2.0 ** ((self.temp_c - 25.0) / 10.0))
         n_id = float(m.get("N", 1.05))
         bv = float(m.get("BV", 100.0))
-        vt = 0.02585 * n_id
+        vt = max(0.015, self.vt_thermal * n_id)
         vcrit = vt * math.log(max(1.0, vt / (math.sqrt(2.0) * is_c)))
         vd = _pnjlim(vd_new, vd_old, vt, vcrit)
         if vd >= -5.0 * vt:
@@ -761,8 +767,8 @@ class MnaCircuitSolver:
 
     def _eval_mosfet(self, vgs: float, vds: float, m: dict[str, Any]) -> tuple[float, float, float, float]:
         is_p = str(m.get("type", "NMOS")).upper() == "PMOS"
-        kp = float(m.get("KP", 2.0))
-        vto = abs(float(m.get("VTO", 1.3)))
+        kp = float(m.get("KP", 2.0)) * ((self.temp_k / 298.15) ** -1.5)
+        vto = abs(float(m.get("VTO", 1.3))) * max(0.75, 1.0 - 0.0018 * (self.temp_c - 25.0))
         lam = float(m.get("LAMBDA", 0.02))
 
         sg = -1.0 if is_p else 1.0
@@ -856,8 +862,8 @@ class MnaCircuitSolver:
                 vin_n, sw_n, gnd_n, fb_n = el.nodes[:4]
                 vref = float(el.params.get("VREF", 0.8))
                 freq = float(el.params.get("FREQ", 500e3))
-                ron_hs = max(0.01, float(el.params.get("RON_HS", 0.085)))
-                ron_ls = max(0.01, float(el.params.get("RON_LS", 0.045)))
+                ron_hs = max(0.01, float(el.params.get("RON_HS", 0.085)) * self.si_ron_scale)
+                ron_ls = max(0.01, float(el.params.get("RON_LS", 0.045)) * self.si_ron_scale)
                 d_max = min(0.95, float(el.params.get("DUTY_MAX", 0.92)))
                 v_vin = max(0.1, self._v(x, vin_n) - self._v(x, gnd_n))
                 v_fb = self._v(x, fb_n) - self._v(x, gnd_n)
@@ -1032,8 +1038,8 @@ class MnaCircuitSolver:
                     if g_hs < 0:
                         vref = float(el.params.get("VREF", 0.8)) * dc_scale
                         d_max = min(0.95, float(el.params.get("DUTY_MAX", 0.92)))
-                        ron_hs = max(0.01, float(el.params.get("RON_HS", 0.085)))
-                        ron_ls = max(0.01, float(el.params.get("RON_LS", 0.045)))
+                        ron_hs = max(0.01, float(el.params.get("RON_HS", 0.085)) * self.si_ron_scale)
+                        ron_ls = max(0.01, float(el.params.get("RON_LS", 0.045)) * self.si_ron_scale)
                         v_vin = max(0.5, self._v_idx(x, i_vin) - self._v_idx(x, i_gnd))
                         v_fb = self._v_idx(x, i_fb) - self._v_idx(x, i_gnd)
                         th_b = math.tanh(max(-12.0, min(12.0, 22.0 * (vref - v_fb))))
@@ -1056,7 +1062,7 @@ class MnaCircuitSolver:
                     vreg = float(el.params.get("VREG", 3.3)) * dc_scale
                     vdo = float(el.params.get("VDO", 1.1))
                     iq = float(el.params.get("IQ", 4.5e-3)) * dc_scale
-                    rout = max(0.015, float(el.params.get("ROUT", 0.045)))
+                    rout = max(0.015, float(el.params.get("ROUT", 0.045)) * self.si_ron_scale)
                     v_in = self._v_idx(x, i_vin) - self._v_idx(x, i_gnd)
                     v_avail = max(0.0, v_in - vdo)
                     k_sm = 18.0
@@ -1560,6 +1566,20 @@ def cmath_phase(z: complex) -> float:
     return math.atan2(z.imag, z.real)
 
 
+def _merge_vendor_lib(netlist_text: str, vendor_lib: str | None) -> str:
+    if not vendor_lib or not vendor_lib.strip():
+        return netlist_text
+    # Keep only directive/model/subckt/continuation lines from external library cleanly prepended
+    raw_lines = netlist_text.splitlines()
+    title = raw_lines[0] if raw_lines else "* EasySim Circuit"
+    body = "\n".join(raw_lines[1:]) if len(raw_lines) > 1 else ""
+    lib_clean = "\n".join(
+        ln for ln in vendor_lib.splitlines()
+        if ln.strip() and ln.strip().split()[0].upper() not in (".END", ".TRAN", ".AC", ".OP")
+    )
+    return f"{title}\n* --- Vendor SPICE Library ---\n{lib_clean}\n{body}\n"
+
+
 def run_spice_bundle(
     netlist_text: str,
     analyses: list[str] | None = None,
@@ -1567,16 +1587,20 @@ def run_spice_bundle(
     step_cfg: dict[str, Any] | None = None,
     mc_runs: int = 0,
     backend: str = "auto",
+    temp_c: float = 25.0,
+    vendor_lib: str | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
-    deck = parse_spice_netlist(netlist_text)
-    solver = MnaCircuitSolver(deck)
+    merged_net = _merge_vendor_lib(netlist_text, vendor_lib)
+    deck = parse_spice_netlist(merged_net)
+    solver = MnaCircuitSolver(deck, temp_c=temp_c)
     req = {a.upper() for a in (analyses or ["OP", "TRAN", "AC"])}
 
     out: dict[str, Any] = {
         "title": deck.title,
         "elementCount": len(deck.elements),
         "nodeCount": len([n for n in solver.idx_to_node if not n.startswith("__")]),
+        "tempC": round(float(temp_c), 2),
         "solverBackend": "ngspice-hybrid" if (backend == "ngspice" and shutil.which("ngspice")) else "easysim-mna",
     }
 
@@ -1711,6 +1735,7 @@ def run_spice_bundle(
                 "kpiStd": round(float(np.std(k_arr)), 5),
                 "kpiMin": round(float(np.min(k_arr)), 5),
                 "kpiMax": round(float(np.max(k_arr)), 5),
+                "kpiSamples": [round(float(v), 5) for v in k_arr],
                 "histogram": [
                     {"binStart": round(float(edges[i]), 5), "binEnd": round(float(edges[i + 1]), 5), "count": int(counts[i])}
                     for i in range(len(counts))
