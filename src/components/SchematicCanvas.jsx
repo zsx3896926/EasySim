@@ -1,13 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowCounterClockwise,
+  ArrowSquareOut,
   ArrowsOutSimple,
   CaretDown,
   CaretLeft,
   CaretRight,
+  Fire,
+  Lightning,
   MagnifyingGlassMinus,
   MagnifyingGlassPlus,
   Play,
+  X,
 } from '@phosphor-icons/react';
 
 const CHANNEL_COLORS = ['var(--ch1)', 'var(--ch2)', 'var(--ch3)', 'var(--ch4)'];
@@ -44,6 +48,10 @@ export default function SchematicCanvas({
   onRotateSchematicPart,
   onConnectPins,
   onDeleteWire,
+  focusRequest = null,
+  hotspots = [],
+  onLocatePcb = null,
+  onInspectRegulator = null,
 }) {
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [marquee, setMarquee] = useState(null); // { x0, y0, x1, y1 } in SVG coords
@@ -56,7 +64,9 @@ export default function SchematicCanvas({
   const [wireCursor, setWireCursor] = useState(null); // { x, y }
   const [hoveredWireIdx, setHoveredWireIdx] = useState(null);
   const [sheetMenuOpen, setSheetMenuOpen] = useState(false);
+  const [pulsingDes, setPulsingDes] = useState(null);
   const sheetMenuRef = useRef(null);
+  const wrapRef = useRef(null);
   const svgRef = useRef(null);
   const dragRef = useRef(null);
   const boxDragRef = useRef(null);
@@ -307,6 +317,56 @@ export default function SchematicCanvas({
   const fW = vb[2];
   const fH = vb[3];
 
+  useEffect(() => {
+    if (!focusRequest?.des || !activeSheet) return;
+    const targetUp = String(focusRequest.des).toUpperCase();
+    const pt = (activeSheet.parts || []).find((p) => String(p.des).toUpperCase() === targetUp);
+    if (!pt || !Number.isFinite(Number(pt.x)) || !Number.isFinite(Number(pt.y))) return;
+
+    const timer = setTimeout(() => {
+      const wrap = wrapRef.current;
+      const cw = wrap?.clientWidth || 860;
+      const ch = wrap?.clientHeight || 460;
+      const baseScale = Math.min(cw / Math.max(1, fW), ch / Math.max(1, fH));
+      const targetZoom = 2.0;
+      const cx = Number(pt.x) + Number(pt.w || 30) * 0.5;
+      const cy = Number(pt.y) + Number(pt.h || 20) * 0.5;
+      const dx = (cx - (fX + fW * 0.5)) * baseScale;
+      const dy = (cy - (fY + fH * 0.5)) * baseScale;
+      if (onZoomChange) onZoomChange(targetZoom);
+      setPan({ x: Math.round(-targetZoom * dx), y: Math.round(-targetZoom * dy) });
+      setPulsingDes(pt.des);
+    }, 60);
+
+    const clearTimer = setTimeout(() => setPulsingDes(null), 3200);
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(clearTimer);
+    };
+  }, [focusRequest, activeSheet, fX, fY, fW, fH, onZoomChange]);
+
+  const selectedQuickInfo = useMemo(() => {
+    if (!selectedPartDes || !project) return null;
+    const up = String(selectedPartDes).toUpperCase();
+    const bomItem = (project.bom || []).find((b) => String(b.des).toUpperCase() === up) || null;
+    const sheetPart = (activeSheet?.parts || []).find((p) => String(p.des).toUpperCase() === up) || null;
+    if (!bomItem && !sheetPart) return null;
+    const hs = (hotspots || []).find((h) => String(h.des).toUpperCase() === up) || null;
+    const pwr = compPower[selectedPartDes] ?? compPower[`X_${selectedPartDes}`] ?? 0;
+    const isReg = /^U\d+/i.test(selectedPartDes) || Boolean(hs && hs.tJunctionC > 45);
+    return {
+      des: sheetPart?.des || bomItem?.des || selectedPartDes,
+      val: sheetPart?.val || bomItem?.mpn || bomItem?.val || '',
+      mpn: bomItem?.mpn || '',
+      pkg: bomItem?.pkg || '',
+      lcsc: bomItem?.lcsc || '',
+      powerMw: Number((pwr * 1000).toFixed(1)),
+      tjC: hs ? Number(hs.tJunctionC) : null,
+      status: hs?.status || 'PASS',
+      isReg,
+    };
+  }, [selectedPartDes, project, activeSheet, hotspots, compPower]);
+
   if (mode === 'netlist') {
     return (
       <div className="es-panel" style={{ flex: 1, minHeight: 0 }}>
@@ -344,6 +404,7 @@ export default function SchematicCanvas({
       {activeSheet ? (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 }}>
           <div
+            ref={wrapRef}
             className="es-canvas-wrap"
             onWheel={handleWheel}
             onMouseDown={handleMouseDown}
@@ -854,6 +915,24 @@ export default function SchematicCanvas({
                 );
               })}
 
+              {pulsingDes && (() => {
+                const pt = (activeSheet.parts || []).find((p) => p.des === pulsingDes);
+                if (!pt || !Number.isFinite(Number(pt.x)) || !Number.isFinite(Number(pt.y))) return null;
+                return (
+                  <rect
+                    className="es-focus-ring"
+                    x={Number(pt.x) - 10}
+                    y={Number(pt.y) - 10}
+                    width={Number(pt.w || 30) + 20}
+                    height={Number(pt.h || 20) + 20}
+                    rx="6"
+                    fill="rgba(0, 102, 255, 0.08)"
+                    stroke="var(--accent)"
+                    pointerEvents="none"
+                  />
+                );
+              })()}
+
               {marquee && (
                 <rect
                   x={Math.min(marquee.x0, marquee.x1)}
@@ -868,6 +947,90 @@ export default function SchematicCanvas({
               )}
             </svg>
           </div>
+
+          {/* Lightweight Floating Component Quick-Card */}
+          {selectedQuickInfo && !quickEdit && (
+            <div
+              className="es-quick-card"
+              onClick={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                  <span className="mono" style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--accent)' }}>
+                    {selectedQuickInfo.des}
+                  </span>
+                  {selectedQuickInfo.lcsc && (
+                    <a
+                      href={`https://so.szlcsc.com/global.html?k=${encodeURIComponent(selectedQuickInfo.lcsc)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="es-chip"
+                      style={{ height: 21, padding: '0 7px', fontSize: 10.5, textDecoration: 'none' }}
+                    >
+                      {selectedQuickInfo.lcsc} <ArrowSquareOut size={10} />
+                    </a>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="es-icon-flat"
+                  onClick={() => onSelectPart && onSelectPart(null)}
+                  title="关闭悬浮卡"
+                  aria-label="关闭悬浮卡"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+
+              <div style={{ fontSize: 12, color: 'var(--text-primary)', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {selectedQuickInfo.mpn || selectedQuickInfo.val}
+                {selectedQuickInfo.pkg ? ` (${selectedQuickInfo.pkg})` : ''}
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 11.5 }} className="mono">
+                <span style={{ color: 'var(--text-secondary)' }}>功耗 {selectedQuickInfo.powerMw} mW</span>
+                {selectedQuickInfo.tjC !== null && (
+                  <span style={{ color: selectedQuickInfo.status === 'PASS' ? 'var(--pass)' : selectedQuickInfo.status === 'WARN' ? 'var(--warn)' : 'var(--crit)', fontWeight: 600 }}>
+                    结温 {selectedQuickInfo.tjC.toFixed(1)}°C
+                  </span>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                {onQuickEditPart && (
+                  <button
+                    type="button"
+                    className="es-btn-subtle"
+                    style={{ borderRadius: 999 }}
+                    onClick={() => setQuickEdit({ des: selectedQuickInfo.des, val: selectedQuickInfo.val })}
+                  >
+                    改值重仿
+                  </button>
+                )}
+                {onLocatePcb && (
+                  <button
+                    type="button"
+                    className="es-btn-subtle"
+                    style={{ borderRadius: 999 }}
+                    onClick={() => onLocatePcb(selectedQuickInfo.des)}
+                  >
+                    <Fire size={12} color="var(--crit)" /> 热图定位
+                  </button>
+                )}
+                {onInspectRegulator && selectedQuickInfo.isReg && (
+                  <button
+                    type="button"
+                    className="es-btn-subtle"
+                    style={{ borderRadius: 999 }}
+                    onClick={() => onInspectRegulator({ des: selectedQuickInfo.des })}
+                  >
+                    <Lightning size={12} color="var(--accent)" /> 环路体检
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {quickEdit && (
             <div

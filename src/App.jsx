@@ -14,6 +14,7 @@ import {
   Eye,
   Fire,
   Lightning,
+  MagnifyingGlass,
   MagnifyingGlassMinus,
   MagnifyingGlassPlus,
   Moon,
@@ -25,11 +26,13 @@ import {
   Stack,
   Sun,
   UploadSimple,
+  X,
 } from '@phosphor-icons/react';
 import SchematicCanvas from './components/SchematicCanvas.jsx';
 import OscilloscopePanel from './components/OscilloscopePanel.jsx';
 import ProjectTree from './components/ProjectTree.jsx';
 import InspectorPanel from './components/InspectorPanel.jsx';
+import { CommandPalette } from './components/CommandPalette.jsx';
 
 const PcbPhysicsView = lazy(() => import('./components/PcbPhysicsView.jsx'));
 const StackupSiView = lazy(() => import('./components/StackupSiView.jsx'));
@@ -119,6 +122,18 @@ export default function App() {
   const [bridgeToast, setBridgeToast] = useState('');
   const [undoStack, setUndoStack] = useState([]);
   const [redoStack, setRedoStack] = useState([]);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [focusRequest, setFocusRequest] = useState(null);
+  const [toast, setToast] = useState(null);
+  const toastTimerRef = useRef(null);
+
+  const showToast = useCallback((nextToast) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast(nextToast);
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+    }, 7500);
+  }, []);
 
   const runFullSimulation = useCallback(
     async (
@@ -206,6 +221,11 @@ export default function App() {
       splitDragRef.current = false;
     };
     const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+        return;
+      }
       if (e.key === 'F5') {
         e.preventDefault();
         if (activeProject && !simRunning) {
@@ -573,7 +593,8 @@ export default function App() {
     setPcbEnv(prevEntry.pcbEnv);
     setSiConfig(prevEntry.siConfig);
     await runFullSimulation(prevEntry.project, prevEntry.netlist, prevEntry.pcbEnv, prevEntry.siConfig, true);
-  }, [activeProject, netlist, pcbEnv, runFullSimulation, siConfig, simRunning, undoStack]);
+    showToast({ title: '已撤销上一次改板操作', detail: '工程参数与仿真基线已恢复', canUndo: false });
+  }, [activeProject, netlist, pcbEnv, runFullSimulation, showToast, siConfig, simRunning, undoStack]);
 
   const handleRedo = useCallback(async () => {
     if (!redoStack.length || simRunning) return;
@@ -700,6 +721,7 @@ export default function App() {
     setNetlist(nextNet);
     setActiveProject(nextProj);
     await runFullSimulation(nextProj, nextNet, pcbEnv, siConfig, true);
+    showToast({ title: `已更新 ${des} 参数为 ${newValStr}`, detail: 'SPICE 与热场已重算', canUndo: true });
   };
 
   const handleMoveFootprint = async (des, xMm, yMm) => {
@@ -716,6 +738,11 @@ export default function App() {
     };
     setActiveProject(nextProj);
     await runFullSimulation(nextProj, netlist, pcbEnv, siConfig, true);
+    showToast({
+      title: `已移动 ${des} 至 (${xMm}, ${yMm}) mm`,
+      detail: '热场与电热耦合已重算',
+      canUndo: true,
+    });
   };
 
   const handleAddThermalVia = async (xMm, yMm) => {
@@ -730,6 +757,11 @@ export default function App() {
     };
     setActiveProject(nextProj);
     await runFullSimulation(nextProj, netlist, pcbEnv, siConfig, true);
+    showToast({
+      title: `已在 (${xMm}, ${yMm}) mm 添加热过孔`,
+      detail: '三维散热网格已重算',
+      canUndo: true,
+    });
   };
 
   const handleCalibrateThermal = async (targetDes, measuredTempC) => {
@@ -835,6 +867,7 @@ export default function App() {
     setNetlist(nextNet);
     setActiveProject(nextProj);
     await runFullSimulation(nextProj, nextNet, pcbEnv, siConfig, true);
+    showToast({ title: `已添加器件 ${des}`, detail: '网表、原理图与仿真已同步', canUndo: true });
   };
 
   const handleDeleteComponent = async (des) => {
@@ -861,6 +894,7 @@ export default function App() {
     setNetlist(nextNet);
     setActiveProject(nextProj);
     await runFullSimulation(nextProj, nextNet, pcbEnv, siConfig, true);
+    showToast({ title: `已移除器件 ${des}`, detail: '网表与 BOM 已更新', canUndo: true });
   };
 
   const handleAddCopperPour = async (pourRect) => {
@@ -875,6 +909,11 @@ export default function App() {
     };
     setActiveProject(nextProj);
     await runFullSimulation(nextProj, netlist, pcbEnv, siConfig, true);
+    showToast({
+      title: '已新增局部散热铜皮',
+      detail: '热扩散与 PDN 压降已重算',
+      canUndo: true,
+    });
   };
 
   const handleMoveSchematicPart = (des, dx, dy) => {
@@ -1430,6 +1469,21 @@ export default function App() {
     setActiveProject(sol.patchedProject);
     setConstrainedEco((prev) => (prev ? { ...prev, appliedId: sol.id, appliedTitle: sol.title } : prev));
     await runFullSimulation(sol.patchedProject, netlist, pcbEnv, siConfig, true);
+    const baseTj = constrainedEco?.baselineMetrics?.tJunctionC;
+    const newTj = sol?.metrics?.tJunctionC;
+    const tjMsg = typeof baseTj === 'number' && typeof newTj === 'number'
+      ? `结温 ${baseTj.toFixed(1)}°C -> ${newTj.toFixed(1)}°C`
+      : '已完成全板联仿验证';
+    showToast({
+      title: `已应用方案 [${sol.id}]`,
+      detail: tjMsg,
+      canUndo: true,
+      actionLabel: '查看热图',
+      onAction: () => {
+        if (constrainedEco?.targetDes) handleLocateTarget(constrainedEco.targetDes, 'PCB');
+        else setWorkspaceTab('PCB_PHYS');
+      },
+    });
     try {
       const seqResp = await fetch('/api/simulate/power-sequencing', {
         method: 'POST',
@@ -1606,6 +1660,11 @@ export default function App() {
     };
     setActiveProject(nextProj);
     await runFullSimulation(nextProj, netlist, pcbEnv, siConfig, true);
+    showToast({
+      title: `已替换 ${alt.des} 为 ${alt.altMpn}`,
+      detail: `立创基础库 ${alt.altLcsc}`,
+      canUndo: true,
+    });
   };
 
   const handleUpdateTrackWidth = async (netName, widthMm) => {
@@ -1622,6 +1681,11 @@ export default function App() {
     };
     setActiveProject(nextProj);
     await runFullSimulation(nextProj, netlist, pcbEnv, siConfig, true);
+    showToast({
+      title: `已加宽 ${netName} 走线至 ${Number(widthMm).toFixed(2)} mm`,
+      detail: 'PDN 压降与温升已重算',
+      canUndo: true,
+    });
   };
 
   const handleRunTdFra = async () => {
@@ -1804,19 +1868,34 @@ export default function App() {
   const handleLocateTarget = useCallback(
     (targetDes, mode = 'SCH') => {
       if (!targetDes) return;
-      if (mode === 'PCB') {
+      const mUpper = String(mode || 'SCH').toUpperCase();
+      if (mUpper === 'PCB') {
         handleJumpToPcb(targetDes);
         return;
       }
-      if (mode === 'SUB') {
+      if (mUpper === 'SUB') {
         handleInspectRegulator({ des: targetDes });
         return;
       }
-      handleSelectPartDes(targetDes);
+      const sheetsList = activeProject?.sheets || [];
+      let foundIdx = 0;
+      let foundPart = null;
+      const targetUp = String(targetDes).toUpperCase();
+      for (let i = 0; i < sheetsList.length; i += 1) {
+        const hit = (sheetsList[i].parts || []).find((p) => String(p.des).toUpperCase() === targetUp);
+        if (hit) {
+          foundIdx = i;
+          foundPart = hit;
+          break;
+        }
+      }
+      setActiveSheetIdx(foundIdx);
+      setSelectedPart(foundPart || { des: targetDes });
       setSchMode('schematic');
       setWorkspaceTab('SCH_SPICE');
+      setFocusRequest({ des: targetDes, seq: Date.now() });
     },
-    [handleJumpToPcb, handleSelectPartDes]
+    [activeProject, handleJumpToPcb]
   );
 
   const handleExportEpro2 = async () => {
@@ -2071,6 +2150,19 @@ export default function App() {
         </div>
 
         <div className="es-topbar-right">
+          <button
+            type="button"
+            className="es-cmd-trigger"
+            onClick={() => setCmdOpen(true)}
+            title="全局检索器件、电源轨、图纸与快捷指令 (Ctrl+K)"
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <MagnifyingGlass size={13} />
+              <span>搜索器件 / 命令...</span>
+            </span>
+            <span className="es-kbd">Ctrl K</span>
+          </button>
+
           <button
             type="button"
             className="es-run-cta"
@@ -2573,6 +2665,10 @@ export default function App() {
                   onRotateSchematicPart={handleRotateSchematicPart}
                   onConnectPins={handleConnectPins}
                   onDeleteWire={handleDeleteWire}
+                  focusRequest={focusRequest}
+                  hotspots={th?.hotspots || []}
+                  onLocatePcb={(des) => handleLocateTarget(des, 'PCB')}
+                  onInspectRegulator={handleInspectRegulator}
                 />
                 <div
                   className="es-split-handle"
@@ -2586,6 +2682,7 @@ export default function App() {
                   baselineSpice={baselineSpice}
                   onClearBaseline={() => setBaselineSpice(null)}
                   activeProbes={activeProbes}
+                  onToggleProbe={handleToggleProbe}
                   onRunSweep={handleRunSweep}
                   onRunMonteCarlo={handleRunMonteCarlo}
                   emiResult={simData?.emi}
@@ -2637,6 +2734,10 @@ export default function App() {
                 onRotateSchematicPart={handleRotateSchematicPart}
                 onConnectPins={handleConnectPins}
                 onDeleteWire={handleDeleteWire}
+                focusRequest={focusRequest}
+                hotspots={th?.hotspots || []}
+                onLocatePcb={(des) => handleLocateTarget(des, 'PCB')}
+                onInspectRegulator={handleInspectRegulator}
               />
             )
           )}
@@ -2902,6 +3003,71 @@ export default function App() {
             onSaveGateway={handleSaveGateway}
           />
         </Suspense>
+      )}
+
+      <CommandPalette
+        open={cmdOpen}
+        onClose={() => setCmdOpen(false)}
+        project={activeProject}
+        simData={simData}
+        theme={theme}
+        onLocatePart={handleLocateTarget}
+        onNavigateTab={setWorkspaceTab}
+        onOpenSheet={(idx) => {
+          setWorkspaceTab('SCH_SPICE');
+          setSchMode('schematic');
+          setActiveSheetIdx(idx);
+        }}
+        onRunSim={() => activeProject && !simRunning && runFullSimulation(activeProject, netlist, pcbEnv, siConfig, true)}
+        onOpenImport={() => setImportModalOpen(true)}
+        onExportEpro2={handleExportEpro2}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onOpenAi={() => {
+          setShowInspector(true);
+          setInspectorTab('ai');
+        }}
+      />
+
+      {toast && (
+        <div className="es-toast-bar" role="status">
+          <span style={{ fontWeight: 600 }}>{toast.title}</span>
+          {toast.detail && (
+            <span className="mono" style={{ color: '#cbd5e1', fontSize: 11.5 }}>{toast.detail}</span>
+          )}
+          {toast.actionLabel && toast.onAction && (
+            <button
+              type="button"
+              className="es-toast-btn primary"
+              onClick={() => {
+                toast.onAction();
+                setToast(null);
+              }}
+            >
+              {toast.actionLabel}
+            </button>
+          )}
+          {toast.canUndo && undoStack.length > 0 && (
+            <button
+              type="button"
+              className="es-toast-btn"
+              onClick={() => {
+                handleUndo();
+                setToast(null);
+              }}
+            >
+              一键撤销
+            </button>
+          )}
+          <button
+            type="button"
+            className="es-toast-btn"
+            style={{ width: 24, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+            onClick={() => setToast(null)}
+            aria-label="关闭提示"
+          >
+            <X size={12} />
+          </button>
+        </div>
       )}
     </div>
   );

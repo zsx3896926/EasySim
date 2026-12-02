@@ -36,6 +36,7 @@ export default function OscilloscopePanel({
   baselineSpice,
   onClearBaseline,
   activeProbes,
+  onToggleProbe = null,
   onRunSweep,
   onRunMonteCarlo,
   emiResult = null,
@@ -60,7 +61,8 @@ export default function OscilloscopePanel({
   const [mode, setMode] = useState('TRAN'); // TRAN | AC | FFT | EMI | FRA | STEP | MC | SW_CYCLE
   const [dualAxis, setDualAxis] = useState(true);
   const [acCoupled, setAcCoupled] = useState(false);
-  const [openScopeMenu, setOpenScopeMenu] = useState(null); // null | 'more' | 'tools'
+  const [openScopeMenu, setOpenScopeMenu] = useState(null); // null | 'more' | 'tools' | 'probes'
+  const [probeQuery, setProbeQuery] = useState('');
   const scopeMenuRef = useRef(null);
   const [busTypeSel, setBusTypeSel] = useState('I2C_FAST');
   const [pullupSel, setPullupSel] = useState(4700);
@@ -93,8 +95,10 @@ export default function OscilloscopePanel({
   const sweep = spiceResult?.sweep;
   const mc = spiceResult?.monteCarlo;
 
+  const availTranTraces = useMemo(() => Object.keys(tran?.traces || {}), [tran]);
+
   const probesToPlot = useMemo(() => {
-    const avail = Object.keys(tran?.traces || {});
+    const avail = availTranTraces;
     const isActiveTrace = (sig) => {
       const m = tran?.metrics?.[sig];
       if (m && (Math.abs(m.avgSteady || 0) >= 1e-3 || (m.vppRipple || 0) >= 1e-4)) return true;
@@ -106,14 +110,35 @@ export default function OscilloscopePanel({
       }
       return false;
     };
+    const sigKey = (sig) => {
+      const m = tran?.metrics?.[sig] || {};
+      const arr = tran?.traces?.[sig] || [];
+      const sample = arr.length ? arr[Math.floor(arr.length * 0.5)] : 0;
+      return `${Math.round((m.avgSteady ?? sample) * 1000)}:${Math.round((m.vppRipple || 0) * 1000)}:${Math.round(m.freqHz || 0)}`;
+    };
+    const dedupePick = (list, limit) => {
+      const picked = [];
+      const seenKeys = new Set();
+      for (const sig of list) {
+        const k = sigKey(sig);
+        if (seenKeys.has(k)) continue;
+        seenKeys.add(k);
+        picked.push(sig);
+        if (picked.length >= limit) break;
+      }
+      return picked.length > 0 ? picked : list.slice(0, limit);
+    };
     const matched = activeProbes.filter((p) => avail.includes(p));
     if (matched.length > 0 && matched.some(isActiveTrace)) {
-      return matched.slice(0, 4);
+      const uniqueMatched = dedupePick(matched.filter(isActiveTrace), 4);
+      if (uniqueMatched.length >= 2 || avail.length <= 2) return uniqueMatched;
+      const extraDistinct = dedupePick([...uniqueMatched, ...avail.filter(isActiveTrace)], 3);
+      return extraDistinct;
     }
     const lively = avail.filter(isActiveTrace);
-    if (lively.length > 0) return lively.slice(0, 3);
+    if (lively.length > 0) return dedupePick(lively, 3);
     return matched.length > 0 ? matched.slice(0, 4) : avail.slice(0, 2);
-  }, [tran, activeProbes]);
+  }, [tran, availTranTraces, activeProbes]);
 
   const allFlatZero = useMemo(() => {
     if (!probesToPlot.length || !tran?.traces) return false;
@@ -407,6 +432,63 @@ export default function OscilloscopePanel({
         </div>
 
         <div className="es-toolbar-inline" style={{ gap: 6 }}>
+          {onToggleProbe && availTranTraces.length > 0 && (
+            <div className="es-pop-wrap">
+              <button
+                type="button"
+                className={`es-chip ${openScopeMenu === 'probes' ? 'active' : ''}`}
+                onClick={() => {
+                  setProbeQuery('');
+                  setOpenScopeMenu((m) => (m === 'probes' ? null : 'probes'));
+                }}
+                title="一键勾选全板任意节点电压或器件电流探针"
+              >
+                + 探针 ({probesToPlot.length})
+              </button>
+              {openScopeMenu === 'probes' && (
+                <div className="es-pop-menu right up" style={{ minWidth: 256, maxHeight: 300, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {availTranTraces.length > 6 && (
+                    <div style={{ padding: '2px 4px 4px' }}>
+                      <input
+                        className="es-input"
+                        style={{ width: '100%', height: 26, fontSize: 11.5 }}
+                        placeholder="筛选节点或电流探针..."
+                        value={probeQuery}
+                        onChange={(e) => setProbeQuery(e.target.value)}
+                      />
+                    </div>
+                  )}
+                  <div style={{ overflowY: 'auto', maxHeight: 230 }}>
+                    {availTranTraces
+                      .filter((sig) => !probeQuery.trim() || sig.toLowerCase().includes(probeQuery.trim().toLowerCase()))
+                      .map((sig) => {
+                        const isPicked = activeProbes.includes(sig) || probesToPlot.includes(sig);
+                        const m = tran?.metrics?.[sig];
+                        const valStr = m ? `${(m.avgSteady || 0).toFixed(2)}${sig.startsWith('I(') ? 'A' : 'V'}` : '';
+                        return (
+                          <button
+                            key={sig}
+                            type="button"
+                            className={`es-pop-item ${isPicked ? 'active' : ''}`}
+                            onClick={() => onToggleProbe(sig)}
+                          >
+                            <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {isPicked ? '✓ ' : ''}{sig}
+                            </span>
+                            {valStr && (
+                              <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                                {valStr}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {mode === 'TRAN' && (
             <>
               <button

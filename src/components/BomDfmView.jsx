@@ -199,8 +199,36 @@ export default function BomDfmView({
     : [];
 
   const tjDelta = baselineSnapshot ? curMetrics.maxTjC - Number(baselineSnapshot.maxTjC) : 0;
+  const pmDelta = baselineSnapshot ? curMetrics.phaseMarginDeg - Number(baselineSnapshot.phaseMarginDeg) : 0;
+  const bomDelta = baselineSnapshot ? curMetrics.bomCostCny - Number(baselineSnapshot.bomCostCny) : 0;
   const pendingCount = (autoFixResult?.pendingDecisions || []).filter((p) => !p.resolvedChoice).length;
   const findingCount = consistency?.findings?.length || 0;
+
+  const exportJlcBomCsv = () => {
+    if (!project) return;
+    const grouped = new Map();
+    for (const item of bom) {
+      const comment = String(item.mpn || item.val || 'PART').trim();
+      const fp = String(item.pkg || '0603').trim();
+      const lcsc = String(item.lcsc || '').trim();
+      const key = `${comment}||${fp}||${lcsc}`;
+      const existing = grouped.get(key) || { comment, fp, lcsc, designators: [] };
+      if (item.des) existing.designators.push(String(item.des).trim());
+      grouped.set(key, existing);
+    }
+    const csvEsc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = ['Comment,Designator,Footprint,LCSC Part #'];
+    for (const g of grouped.values()) {
+      rows.push([csvEsc(g.comment), csvEsc(g.designators.join(',')), csvEsc(g.fp), csvEsc(g.lcsc)].join(','));
+    }
+    const blob = new Blob([`\uFEFF${rows.join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(project.id || 'easysim').replace(/[^a-zA-Z0-9_-]/g, '_')}_jlc_smt_bom.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const exportHtmlReport = () => {
     if (!project) return;
@@ -382,6 +410,58 @@ export default function BomDfmView({
     [dfmChecks]
   );
 
+  const readinessGates = useMemo(() => {
+    const basicPct = Number(bomCost?.basicRatioPct || 0);
+    const siMis = Math.abs(Number(curMetrics.siMismatchPct || 0));
+    const confScore = Number(confidence?.score || 0);
+    const loopOk = allRegAudit
+      ? allRegAudit.criticalCount === 0 && allRegAudit.warnCount === 0
+      : curMetrics.phaseMarginDeg >= 45;
+    const loopWarn = allRegAudit
+      ? allRegAudit.criticalCount === 0 && allRegAudit.warnCount > 0
+      : curMetrics.phaseMarginDeg >= 30 && curMetrics.phaseMarginDeg < 45;
+
+    return [
+      {
+        id: 'thermal',
+        label: '热降额安全',
+        status: curMetrics.maxTjC <= 95 ? 'PASS' : curMetrics.maxTjC <= 105 ? 'WARN' : 'CRITICAL',
+        detail: `${curMetrics.maxTjC.toFixed(1)}°C`,
+        onClick: () => onNavigateTab && onNavigateTab('PCB_PHYS'),
+      },
+      {
+        id: 'loop',
+        label: '环路稳定裕度',
+        status: loopOk ? 'PASS' : loopWarn ? 'WARN' : 'CRITICAL',
+        detail: allRegAudit ? `${allRegAudit.passCount}/${allRegAudit.regulators?.length || 0}` : `${curMetrics.phaseMarginDeg.toFixed(1)}°`,
+        onClick: () => setSubTab('power'),
+      },
+      {
+        id: 'si',
+        label: '层叠阻抗匹配',
+        status: siMis <= 5 ? 'PASS' : siMis <= 10 ? 'WARN' : 'CRITICAL',
+        detail: `${siMis.toFixed(1)}% 偏差`,
+        onClick: () => onNavigateTab && onNavigateTab('JLC_SI'),
+      },
+      {
+        id: 'bom',
+        label: '立创基础库覆盖',
+        status: basicPct >= 75 ? 'PASS' : 'WARN',
+        detail: `${basicPct.toFixed(0)}%`,
+        onClick: () => setSubTab('bom'),
+      },
+      {
+        id: 'conf',
+        label: '仿真可信度',
+        status: confScore >= 70 ? 'PASS' : confScore >= 50 ? 'WARN' : 'CRITICAL',
+        detail: `${confScore}/100`,
+        onClick: () => setSubTab('autofix'),
+      },
+    ];
+  }, [bomCost, curMetrics, confidence, allRegAudit, onNavigateTab]);
+
+  const readyPassCount = readinessGates.filter((g) => g.status === 'PASS').length;
+
   const heroHeadline = alertChecks.length === 0
     ? '整板热耗、电源完整性、阻抗与可制造性核查全部通过，可直接归档或导出贴片。'
     : `检出 ${alertChecks.length} 项待核查风险，最高结温 ${curMetrics.maxTjC.toFixed(1)} °C，可一键定位画布或使用下方 AI 约束改板优化。`;
@@ -430,6 +510,9 @@ export default function BomDfmView({
                   <DownloadSimple size={14} /> {exportBusy ? '导出中...' : '导出 .epro2'}
                 </button>
               )}
+              <button type="button" className="es-btn-subtle" style={{ borderRadius: 999, height: 30, padding: '0 12px' }} onClick={exportJlcBomCsv} title="按嘉立创 SMT 标准格式导出合并后的立创 C 编号配单表">
+                导出 SMT BOM (.csv)
+              </button>
               <button type="button" className="es-btn-subtle" style={{ borderRadius: 999, height: 30, padding: '0 12px' }} onClick={exportSignoffReport}>
                 导出 .md
               </button>
@@ -458,7 +541,14 @@ export default function BomDfmView({
                   {curMetrics.maxTjC <= 95 ? '安全余量' : curMetrics.maxTjC <= 105 ? '降额预警' : '过温告警'}
                 </span>
               </div>
-              <div className="es-kpi-num">{curMetrics.maxTjC.toFixed(1)} °C</div>
+              <div className="es-kpi-num" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span>{curMetrics.maxTjC.toFixed(1)} °C</span>
+                {baselineSnapshot && Math.abs(tjDelta) >= 0.05 && (
+                  <span className={`es-delta-tag ${tjDelta < 0 ? 'good' : 'bad'}`}>
+                    {tjDelta > 0 ? '+' : ''}{tjDelta.toFixed(1)}°C
+                  </span>
+                )}
+              </div>
               <div className="es-kpi-sub">
                 {baselineSnapshot && Math.abs(tjDelta) >= 0.05
                   ? `较基线 ${tjDelta > 0 ? '+' : ''}${tjDelta.toFixed(2)} °C`
@@ -489,8 +579,13 @@ export default function BomDfmView({
                   {allRegAudit ? `${allRegAudit.passCount}/${allRegAudit.regulators?.length || 0} PASS` : `PM ${curMetrics.phaseMarginDeg.toFixed(1)}°`}
                 </span>
               </div>
-              <div className="es-kpi-num">
-                {allRegAudit ? `${allRegAudit.regulators?.length || 0} 路` : `${curMetrics.phaseMarginDeg.toFixed(1)}°`}
+              <div className="es-kpi-num" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span>{allRegAudit ? `${allRegAudit.regulators?.length || 0} 路` : `${curMetrics.phaseMarginDeg.toFixed(1)}°`}</span>
+                {baselineSnapshot && Math.abs(pmDelta) >= 0.1 && (
+                  <span className={`es-delta-tag ${pmDelta > 0 ? 'good' : 'bad'}`}>
+                    {pmDelta > 0 ? '+' : ''}{pmDelta.toFixed(1)}°
+                  </span>
+                )}
               </div>
               <div className="es-kpi-sub">
                 {allRegAudit
@@ -527,7 +622,14 @@ export default function BomDfmView({
                 <span>BOM 总价</span>
                 <span className="es-badge PASS">{Number(bomCost?.basicRatioPct || 0).toFixed(0)}% 基础库</span>
               </div>
-              <div className="es-kpi-num">¥{curMetrics.bomCostCny.toFixed(2)}</div>
+              <div className="es-kpi-num" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span>¥{curMetrics.bomCostCny.toFixed(2)}</span>
+                {baselineSnapshot && Math.abs(bomDelta) >= 0.02 && (
+                  <span className={`es-delta-tag ${bomDelta <= 0 ? 'good' : 'neu'}`}>
+                    {bomDelta > 0 ? '+' : '-'}¥{Math.abs(bomDelta).toFixed(2)}
+                  </span>
+                )}
+              </div>
               <div className="es-kpi-sub">
                 共 {bom.length} 颗器件{bomAlternatives?.length ? ` / 可降本 ${bomAlternatives.length} 项` : ''}
               </div>
@@ -557,7 +659,7 @@ export default function BomDfmView({
                     onClick={() => {
                       if (/热|结温|Tj/i.test(`${chk.category}${chk.title}`)) {
                         const hot = hotspots[0]?.des || '';
-                        if (onLocateTarget && hot) onLocateTarget('pcb', hot);
+                        if (onLocateTarget && hot) onLocateTarget(hot, 'PCB');
                         else if (onNavigateTab) onNavigateTab('PCB_PHYS');
                       } else if (/阻抗|眼图|SI/i.test(`${chk.category}${chk.title}`)) {
                         if (onNavigateTab) onNavigateTab('JLC_SI');
@@ -582,6 +684,48 @@ export default function BomDfmView({
               ))}
             </div>
           )}
+
+          {/* Pre-Fab Tapeout Readiness Checklist */}
+          <section className="es-readiness-card">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>
+                  打样投板就绪度自检
+                </span>
+                <span className={`es-badge ${readyPassCount === readinessGates.length ? 'PASS' : readyPassCount >= 3 ? 'WARN' : 'CRITICAL'}`}>
+                  {readyPassCount}/{readinessGates.length} 项达标
+                </span>
+              </div>
+              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                点击任一项直接进入对应排查或优化页面
+              </span>
+            </div>
+            <div className="es-readiness-bar">
+              <div className="es-readiness-fill" style={{ width: `${Math.round((readyPassCount / readinessGates.length) * 100)}%` }} />
+            </div>
+            <div className="es-readiness-items">
+              {readinessGates.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  className="es-readiness-pill"
+                  onClick={g.onClick}
+                >
+                  <span
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: '50%',
+                      background: g.status === 'PASS' ? 'var(--pass)' : g.status === 'WARN' ? 'var(--warn)' : 'var(--crit)',
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span>{g.label}</span>
+                  <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{g.detail}</span>
+                </button>
+              ))}
+            </div>
+          </section>
 
         {/* Clean Segmented Sub-Tabs */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -1661,13 +1805,24 @@ export default function BomDfmView({
                     显示 {filteredBom.length} / {bom.length} 颗器件 | 预估总价 ¥{Number(bomCost?.totalCostCny || 0).toFixed(2)} | 基础库 {Number(bomCost?.basicRatioPct || 0).toFixed(0)}%
                   </div>
                 </div>
-                <input
-                  type="search"
-                  className="es-search-input"
-                  placeholder="按位号、参数、MPN 或 C 号搜索..."
-                  value={bomQuery}
-                  onChange={(e) => setBomQuery(e.target.value)}
-                />
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <input
+                    type="search"
+                    className="es-search-input"
+                    placeholder="按位号、参数、MPN 或 C 号搜索..."
+                    value={bomQuery}
+                    onChange={(e) => setBomQuery(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="es-btn"
+                    style={{ borderRadius: 999 }}
+                    onClick={exportJlcBomCsv}
+                    title="导出可直接导入嘉立创下单助手的 SMT 标准 BOM CSV"
+                  >
+                    <DownloadSimple size={14} /> 导出立创 SMT BOM (.csv)
+                  </button>
+                </div>
               </div>
 
               <div className="es-table-wrap" style={{ maxHeight: 520, overflowY: 'auto' }}>
