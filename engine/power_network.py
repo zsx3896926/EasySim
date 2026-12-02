@@ -23,6 +23,86 @@ VREF_TABLE: dict[str, float] = {
     "LM2596": 1.23,
 }
 
+REG_PARAMS: dict[str, dict[str, Any]] = {
+    "TPS54560": {
+        "sync": False,
+        "rHsOhm": 0.09,
+        "rLsOhm": 0.0,
+        "fswHz": 600e3,
+        "iqA": 0.000146,
+        "trTfNs": 10.0,
+        "vfDiode": 0.45,
+        "source": "TI TPS54560 datasheet (non-sync, Rds(on)=90mOhm, 600kHz)",
+    },
+    "TPS54302": {
+        "sync": True,
+        "rHsOhm": 0.098,
+        "rLsOhm": 0.06,
+        "fswHz": 400e3,
+        "iqA": 0.000045,
+        "trTfNs": 8.0,
+        "vfDiode": 0.0,
+        "source": "TI TPS54302 datasheet (sync, HS=98mOhm/LS=60mOhm, 400kHz)",
+    },
+    "MP2315": {
+        "sync": True,
+        "rHsOhm": 0.09,
+        "rLsOhm": 0.04,
+        "fswHz": 500e3,
+        "iqA": 0.00055,
+        "trTfNs": 20.0,
+        "vfDiode": 0.0,
+        "source": "MPS MP2315 datasheet (sync, HS=90mOhm/LS=40mOhm, 500kHz)",
+    },
+    "SY8089": {
+        "sync": True,
+        "rHsOhm": 0.11,
+        "rLsOhm": 0.08,
+        "fswHz": 1.5e6,
+        "iqA": 0.000055,
+        "trTfNs": 6.0,
+        "vfDiode": 0.0,
+        "source": "Silergy SY8089A approx datasheet (sync, 110/80mOhm, 1.5MHz)",
+    },
+}
+
+DEFAULT_BUCK_PARAMS: dict[str, Any] = {
+    "sync": True,
+    "rHsOhm": 0.10,
+    "rLsOhm": 0.08,
+    "fswHz": 500e3,
+    "iqA": 0.0005,
+    "trTfNs": 15.0,
+    "vfDiode": 0.0,
+    "source": "Generic Buck approx (HS=100mOhm/LS=80mOhm, 500kHz)",
+}
+
+
+def _lookup_reg_params(
+    mpn: str,
+    des: str = "",
+    user_overrides: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    u_mpn = (mpn or "").upper()
+    matched_key = ""
+    base = dict(DEFAULT_BUCK_PARAMS)
+    for key, val in REG_PARAMS.items():
+        if key in u_mpn:
+            matched_key = key
+            base = dict(val)
+            break
+    if user_overrides:
+        ov = None
+        for cand in (des, mpn, matched_key):
+            if cand and cand in user_overrides and isinstance(user_overrides[cand], dict):
+                ov = user_overrides[cand]
+                break
+        if ov is not None:
+            for k, v in ov.items():
+                base[k] = v
+            base["source"] = str(ov.get("source") or "user")
+    return base
+
 
 def parse_resistance(val: str | None) -> float | None:
     """Parses resistance strings like 120kΩ, 22.1k, 4R7, 0Ω, 10K, 1M, 100 ohm into Ohms."""
@@ -175,6 +255,7 @@ def solve_power_network(
     power_tree: dict[str, Any] | None,
     rail_loads_w: dict[str, float] | None = None,
     root_voltages: dict[str, float] | None = None,
+    regulator_params: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
     Computes regulator output setpoints (divider/Vref/fixed/tracking) and propagates
@@ -264,6 +345,8 @@ def solve_power_network(
             "loadW": load_w,
             "loadSource": load_src,
             "dcr": dcr,
+            "regParams": _lookup_reg_params(mpn, des, regulator_params),
+            "lossModel": {},
             "stage": rail_stage_map.get(tr, 1),
             "pInW": 0.0,
             "pOutW": 0.0,
@@ -313,9 +396,44 @@ def solve_power_network(
             p_out = reg["loadW"] + downstream_pin.get(reg["toRail"], 0.0)
             i_out = p_out / v_out
             if reg["topology"] in ("BUCK", "PMIC"):
-                p_loss = 0.01 * v_in * i_out + (i_out ** 2) * (0.10 + reg["dcr"]) + 0.002 * v_in
+                rp = reg["regParams"]
+                duty = max(0.02, min(0.98, v_out / max(0.5, v_in)))
+                r_hs = float(rp.get("rHsOhm", 0.10))
+                r_ls = float(rp.get("rLsOhm", 0.08))
+                fsw = float(rp.get("fswHz", 500e3))
+                iq = float(rp.get("iqA", 0.0005))
+                tr_tf = float(rp.get("trTfNs", 15.0))
+                vf = float(rp.get("vfDiode", 0.45))
+                is_sync = bool(rp.get("sync", True))
+                conduction_w = (i_out ** 2) * (duty * r_hs + (1.0 - duty) * r_ls + reg["dcr"])
+                diode_w = (1.0 - duty) * i_out * vf if not is_sync else 0.0
+                switching_w = 0.5 * v_in * i_out * (tr_tf * 1e-9) * fsw * 2.0
+                quiescent_w = iq * v_in
+                p_loss = conduction_w + diode_w + switching_w + quiescent_w
+                reg["lossModel"] = {
+                    "source": str(rp.get("source") or "datasheet"),
+                    "conductionW": round(conduction_w, 4),
+                    "switchingW": round(switching_w, 4),
+                    "diodeW": round(diode_w, 4),
+                    "quiescentW": round(quiescent_w, 4),
+                }
             else:
-                p_loss = max(0.0, v_in - v_out) * i_out + 0.005 * v_in
+                conduction_w = max(0.0, v_in - v_out) * i_out
+                iq = 0.005 if "1117" in reg["mpn"].upper() else 0.001
+                quiescent_w = iq * v_in
+                p_loss = conduction_w + quiescent_w
+                ldo_src = (
+                    "LDO 1117 datasheet approx (Iq=5mA)"
+                    if "1117" in reg["mpn"].upper()
+                    else "LDO/Tracking linear pass approx (Iq=1mA)"
+                )
+                reg["lossModel"] = {
+                    "source": ldo_src,
+                    "conductionW": round(conduction_w, 4),
+                    "switchingW": 0.0,
+                    "diodeW": 0.0,
+                    "quiescentW": round(quiescent_w, 4),
+                }
             p_in = p_out + p_loss
             eff = (p_out / p_in) if p_in > 1e-9 else 0.0
             if abs(reg["pInW"] - p_in) > 1e-4:
@@ -358,6 +476,7 @@ def solve_power_network(
             "efficiency": r["efficiency"],
             "loadSource": r["loadSource"],
             "dropout": r["dropout"],
+            "lossModel": r["lossModel"],
         }
         for r in sorted(reg_specs, key=lambda x: (x["stage"], x["des"]))
     ]
@@ -365,7 +484,7 @@ def solve_power_network(
     assumptions = [
         "根电源输入默认采信网络命名标称电压 (如 VIN_12V=12V)，未考虑上游适配器带载跌落",
         "数字 SoC/FPGA/存储负载功耗采用型号/BOM 查表估值，非实测电源轨电流",
-        "Buck 损耗采用简化开关损耗(1%)+导通(100mOhm+DCR)+静态(2mA*Vin)公式，未含轻载 PFM 跳频系数",
+        "Buck 损耗采用器件手册 Rds(on)/电感 DCR 导通损耗、开关损耗(0.5*Vin*Iout*(tr+tf)*2*Fsw)、非同步二极管及静态电流计算，暂未含轻载 PFM 跳频与温升反馈耦合",
     ]
     return {
         "rails": rails_out,

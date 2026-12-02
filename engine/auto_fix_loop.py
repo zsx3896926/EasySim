@@ -147,6 +147,60 @@ def _evaluate_power_state(
     return {"pt": pt, "pn": pn, "seq": seq, "findings": findings, "needsHuman": needs_human}
 
 
+def _propose_pending_decision(
+    finding: dict[str, Any],
+    project: dict[str, Any],
+    netlist: str,
+    timing: dict[str, float],
+) -> dict[str, Any]:
+    div = finding.get("divider") or {}
+    vref = float(finding["vref"])
+    v_target = float(finding["vName"])
+    r_top_des = str(div["topDes"])
+    r_bot = float(div["botOhm"])
+    r_top_new = max(100.0, r_bot * (v_target / vref - 1.0))
+    to_str = _snap_e96_str(r_top_new)
+    old_val = f"{div.get('topOhm')}Ohm"
+    chg = {"type": "resistorValue", "des": r_top_des, "from": old_val, "to": to_str}
+
+    cand_proj, _ = apply_fix_changes(project, timing, [chg])
+    pt_p = extract_power_tree(cand_proj, netlist)
+    pn_p = solve_power_network(cand_proj, pt_p) if pt_p.get("edges") else {}
+    reg_match = next((r for r in (pn_p.get("regulators") or []) if r.get("des") == finding.get("regDes")), None)
+    r_new_ohm = parse_resistance(to_str) or r_top_new
+    preview_v = float(reg_match["vSet"]) if reg_match else round(vref * (1.0 + r_new_ohm / r_bot), 3)
+
+    return {
+        "findingId": finding["key"],
+        "regDes": finding.get("regDes"),
+        "toRail": finding.get("toRail"),
+        "vName": v_target,
+        "vSet": float(finding.get("vSet") or 0.0),
+        "vref": vref,
+        "divider": div,
+        "message": finding["message"],
+        "reason": "反馈分压反推电压与网络命名不符（疑似，可能为阻值误标、网络标错或 IC 后缀 Vref 差异），默认不自动改阻值，请人工选择方案",
+        "options": [
+            {
+                "id": "A",
+                "label": f"修改上分压 {r_top_des}: {old_val} -> {to_str} (公式预览 {preview_v}V)",
+                "previewVSet": preview_v,
+                "changes": [chg],
+            },
+            {
+                "id": "B",
+                "label": f"保持当前阻值，确认网络名 {finding.get('toRail')} 标错（仅记录人工核查，不改图）",
+                "changes": [],
+            },
+            {
+                "id": "C",
+                "label": f"核查 IC 规格书后缀 Vref 是否有误（当前按 Vref={vref}V 计算）",
+                "changes": [],
+            },
+        ],
+    }
+
+
 def _propose_rule_fix(
     findings: list[dict[str, Any]],
     seq: dict[str, Any],
@@ -157,17 +211,6 @@ def _propose_rule_fix(
     for f in findings:
         if f["key"] in skip_keys or not f.get("fixable"):
             continue
-        if f["id"] == "CONSIST-FB-SETPOINT":
-            div = f["divider"]
-            vref = float(f["vref"])
-            v_target = float(f["vName"])
-            r_bot = float(div["botOhm"])
-            r_top_new = max(100.0, r_bot * (v_target / vref - 1.0))
-            to_str = _snap_e96_str(r_top_new)
-            old_val = f"{div.get('topOhm')}Ohm"
-            chg = {"type": "resistorValue", "des": div["topDes"], "from": old_val, "to": to_str}
-            return f, chg, f"按目标 {v_target}V 与 Vref={vref}V 将上分压 {div['topDes']} 调为 E96 阻值 {to_str}"
-
         if f["id"] in ("SEQ-INPUT-READY", "SEQ-PARENT-ORDER", "SEQ-GPIO-AFTER-MCU"):
             # Compute worst-case required enable timing per GPIO EN net across all rails sharing it
             net_needed: dict[str, float] = {}
@@ -233,6 +276,8 @@ def verify_fix_proposal(
     )
     accepted = bool(changes) and resolved and no_regression
 
+    only_resistors = bool(changes) and all(str(c.get("type") or "") == "resistorValue" for c in changes)
+    verification_kind = "formula" if only_resistors else "transientResim"
     reason = (
         "重算复核通过：目标告警已消除且未引入新 FAIL/CRITICAL 问题"
         if accepted
@@ -241,6 +286,7 @@ def verify_fix_proposal(
     return {
         "round": round_idx,
         "proposer": proposer,
+        "verificationKind": verification_kind,
         "findingId": ", ".join(target_finding_ids or ["GENERAL"]),
         "change": changes,
         "before": [f["message"] for f in base_state["findings"][:4]],
@@ -293,6 +339,7 @@ def run_auto_fix_loop(
         iterations.append({
             "round": rnd,
             "proposer": "rule",
+            "verificationKind": "transientResim" if chg.get("type") == "enableTiming" else "formula",
             "findingId": target_f["key"],
             "change": chg,
             "before": target_f["message"],
@@ -311,9 +358,15 @@ def run_auto_fix_loop(
         else:
             skip_keys.add(target_f["key"])
 
+    pending_decisions: list[dict[str, Any]] = []
+    for f in cur_state["findings"]:
+        if f["id"] == "CONSIST-FB-SETPOINT" and f.get("fixable"):
+            pending_decisions.append(_propose_pending_decision(f, work_proj, netlist, work_timing))
+
     return {
         "iterations": iterations,
         "appliedChanges": applied_changes,
+        "pendingDecisions": pending_decisions,
         "patchedProject": work_proj if resistor_changed else None,
         "enableTimingMs": work_timing,
         "remainingFindings": cur_state["findings"],

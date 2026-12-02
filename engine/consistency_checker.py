@@ -113,7 +113,7 @@ def run_consistency_checks(full: dict[str, Any], project: dict[str, Any] | None 
                 "domain": "powerNetwork",
                 "message": f"稳压器 {reg.get('des')} ({reg.get('toRail')}) 反馈分压设定电压与网络命名不符（疑似，需人工确认 Vref 与阻值）",
                 "evidence": f"{div.get('topDes','Rtop')}={div.get('topOhm')}Ohm/{div.get('botDes','Rbot')}={div.get('botOhm')}Ohm, Vref={reg.get('vref')}V -> 计算={v_set}V vs 命名={v_name}V",
-                "suggestion": "核查该芯片真实 Vref（可能存在不同后缀版本）及分压电阻标注；若确为误配可通过 AI 自动修复试算新阻值",
+                "suggestion": "核查该芯片真实 Vref（可能存在不同后缀版本）、原理图网络标签与分压电阻标注；可在 AI 闭环面板待确认项中手动选择 A/B/C 处理方案",
             })
         if reg.get("dropout"):
             findings.append({

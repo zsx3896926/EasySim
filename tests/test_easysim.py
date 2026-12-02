@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sys
 import tempfile
 import unittest
@@ -17,7 +18,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from engine.autonomous_agent import run_zero_violation_agent
-from engine.auto_fix_loop import apply_fix_changes, run_auto_fix_loop
+from engine.auto_fix_loop import apply_fix_changes, run_auto_fix_loop, verify_fix_proposal
 from engine.benchmark import run_benchmark_suite
 from engine.cli import dispatch_rpc, run_doctor
 from engine.consistency_checker import check_sequencing_result
@@ -1353,18 +1354,137 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
         self.assertEqual(new_r1_bom, "105k")
         self.assertEqual(timing["EN_TEST"], 7.5)
 
-    def test_80_auto_fix_loop_verifies_u109_divider_fix(self):
-        """Verifies run_auto_fix_loop accepts E96 top resistor change on U109 bringing vSet within 2% of 1.35V."""
+    def test_80_auto_fix_loop_emits_pending_and_verifies_human_u109(self):
+        """Verifies FB mismatch moves to pendingDecisions and verify_fix_proposal(..., proposer='human') passes for U109."""
         real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
         if not real_12l.is_file():
             self.skipTest("QuadVision 12L board fixture missing")
         qproj = ingest_jlceda_path(real_12l)
         res = run_auto_fix_loop(qproj, qproj["spiceNetlist"])
-        self.assertIsNotNone(res.get("patchedProject"))
-        self.assertTrue(any(it["accepted"] and "U109" in it["findingId"] for it in res["iterations"]))
-        pn_after = solve_power_network(res["patchedProject"], extract_power_tree(res["patchedProject"], qproj["spiceNetlist"]))
+        self.assertIsNone(res.get("patchedProject"))
+        pending = {p["findingId"]: p for p in res.get("pendingDecisions", [])}
+        self.assertIn("CONSIST-FB-SETPOINT:U109", pending)
+        opt_a = next(o for o in pending["CONSIST-FB-SETPOINT:U109"]["options"] if o["id"] == "A")
+        self.assertLess(abs(float(opt_a["previewVSet"]) - 1.35) / 1.35, 0.02)
+        v_res = verify_fix_proposal(
+            qproj,
+            qproj["spiceNetlist"],
+            res.get("enableTimingMs"),
+            opt_a["changes"],
+            target_finding_ids=["CONSIST-FB-SETPOINT:U109"],
+            proposer="human",
+            round_idx=1,
+        )
+        self.assertTrue(v_res["accepted"])
+        self.assertEqual(v_res["proposer"], "human")
+        self.assertEqual(v_res["verificationKind"], "formula")
+        self.assertIsNotNone(v_res.get("patchedProject"))
+        pn_after = solve_power_network(v_res["patchedProject"], extract_power_tree(v_res["patchedProject"], qproj["spiceNetlist"]))
         u109_after = next(r for r in pn_after["regulators"] if r["des"] == "U109")
         self.assertLess(abs(u109_after["vSet"] - 1.35) / 1.35, 0.02)
+
+    def test_81_tracking_vtt_excluded_from_input_ready(self):
+        """Verifies tracking VTT rail is validated by SEQ-DDR-VTT-TRACK and excluded from SEQ-INPUT-READY."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        pt = extract_power_tree(qproj, qproj["spiceNetlist"])
+        pn = solve_power_network(qproj, pt)
+        seq = simulate_power_sequencing(pt, project=qproj, power_network=pn)
+        chks = {c["id"]: c for c in seq["checks"]}
+        self.assertEqual(chks["SEQ-INPUT-READY"]["status"], "PASS")
+        self.assertIn("VTT", chks["SEQ-INPUT-READY"]["detail"])
+        self.assertEqual(chks["SEQ-DDR-VTT-TRACK"]["status"], "PASS")
+
+    def test_82_buck_datasheet_loss_model_range(self):
+        """Verifies datasheet-parameter sync buck model produces 85%-97% efficiency for 12V->3.3V @ 1A."""
+        proj = {
+            "id": "syn-tps54302",
+            "sheets": [],
+            "spiceNetlist": "* test\nV1 VIN_12V 0 DC 12\nL1 SW V3V3 10u DCR=0.03\n.OP\n",
+        }
+        pt = {
+            "rails": [
+                {"name": "VIN_12V", "stage": 0},
+                {"name": "V3V3", "stage": 1},
+            ],
+            "edges": [
+                {
+                    "des": "U1",
+                    "mpn": "TPS54302",
+                    "topology": "BUCK",
+                    "fromRail": "VIN_12V",
+                    "toRail": "V3V3",
+                    "fromV": 12.0,
+                    "toV": 3.3,
+                    "bridgeDes": ["L1"],
+                    "estPowerW": 3.3,
+                }
+            ],
+        }
+        pn = solve_power_network(proj, pt)
+        reg = pn["regulators"][0]
+        self.assertGreaterEqual(reg["efficiency"], 0.85)
+        self.assertLessEqual(reg["efficiency"], 0.97)
+        self.assertIn("TPS54302", reg["lossModel"]["source"])
+        self.assertGreater(reg["lossModel"]["conductionW"], 0.0)
+        self.assertGreater(reg["lossModel"]["switchingW"], 0.0)
+
+    def test_83_quadvision_u105_datasheet_efficiency(self):
+        """Verifies QuadVision U105 (MP2315) achieves realistic datasheet efficiency in 0.70..0.92."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        pt = extract_power_tree(qproj, qproj["spiceNetlist"])
+        pn = solve_power_network(qproj, pt)
+        u105 = next(r for r in pn["regulators"] if r["des"] == "U105")
+        self.assertGreaterEqual(u105["efficiency"], 0.70)
+        self.assertLessEqual(u105["efficiency"], 0.92)
+        self.assertIn("MP2315", u105["lossModel"]["source"])
+
+    def test_84_per_sheet_anonymous_net_isolation(self):
+        """Verifies anonymous nets use per-sheet N<ss><nnnn> naming and do not merge across sheets."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        u102_pins = [
+            pin
+            for sh in qproj["sheets"]
+            for part in sh.get("parts", [])
+            if part.get("des") == "U102"
+            for pin in part.get("pins", [])
+        ]
+        fb_net = next(pin["net"] for pin in u102_pins if "FB" in (pin.get("name") or "").upper())
+        self.assertRegex(fb_net, r"^N\d{6}$")
+        sheets_on_fb = {
+            i
+            for i, sh in enumerate(qproj["sheets"])
+            for part in sh.get("parts", [])
+            for pin in part.get("pins", [])
+            if pin.get("net") == fb_net
+        }
+        self.assertEqual(sheets_on_fb, {0})
+
+    def test_85_regulator_params_user_override(self):
+        """Verifies user regulator_params overrides datasheet defaults and tags lossModel source='user'."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        pt = extract_power_tree(qproj, qproj["spiceNetlist"])
+        pn_base = solve_power_network(qproj, pt)
+        u105_base = next(r for r in pn_base["regulators"] if r["des"] == "U105")
+        pn_user = solve_power_network(
+            qproj,
+            pt,
+            regulator_params={"U105": {"rHsOhm": 0.02, "rLsOhm": 0.015, "fswHz": 300e3, "trTfNs": 8.0}},
+        )
+        u105_user = next(r for r in pn_user["regulators"] if r["des"] == "U105")
+        self.assertEqual(u105_user["lossModel"]["source"], "user")
+        self.assertLess(u105_user["pLossW"], u105_base["pLossW"])
 
 
 if __name__ == "__main__":

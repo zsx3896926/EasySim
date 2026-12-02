@@ -28,6 +28,7 @@ export default function BomDfmView({
   autoFixResult = null,
   onRunAutoFix = null,
   onApplyAutoFix = null,
+  onApplyPendingDecision = null,
   simRunning = false,
   onResetBaseline = null,
   onReplaceBomPart = null,
@@ -399,43 +400,94 @@ export default function BomDfmView({
                   )}
                 </div>
                 {autoFixResult.iterations?.length > 0 ? (
-                  <table className="es-table" style={{ fontSize: 10, marginBottom: 4 }}>
-                    <thead>
-                      <tr>
-                        <th>轮次</th>
-                        <th>提出者</th>
-                        <th>告警</th>
-                        <th>修改</th>
-                        <th>复核</th>
-                        <th>原因</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {autoFixResult.iterations.map((it, idx) => (
-                        <tr key={`afx-${idx}`}>
-                          <td className="mono">{it.round}</td>
-                          <td className="mono">{it.proposer}</td>
-                          <td className="mono">{it.findingId}</td>
-                          <td className="mono">
-                            {Array.isArray(it.change)
-                              ? it.change.map((c) => (c.type === 'resistorValue' ? `${c.des}->${c.to}` : `${c.net}=${c.ms}ms`)).join(', ')
-                              : it.change?.type === 'resistorValue'
-                                ? `${it.change.des}: ${it.change.from}->${it.change.to}`
-                                : `${it.change?.net}: ${it.change?.from}->${it.change?.to}ms`}
-                          </td>
-                          <td>
-                            <span className={`es-badge ${it.accepted ? 'PASS' : 'CRITICAL'}`}>
-                              {it.accepted ? 'ACCEPTED' : 'REJECTED'}
-                            </span>
-                          </td>
-                          <td style={{ color: 'var(--text-secondary)' }}>{it.reason}</td>
+                  <div style={{ overflowX: 'auto', marginBottom: 4 }}>
+                    <table className="es-table" style={{ fontSize: 10 }}>
+                      <thead>
+                        <tr>
+                          <th>轮次</th>
+                          <th>提出者</th>
+                          <th>验证类型</th>
+                          <th>告警</th>
+                          <th>修改</th>
+                          <th>复核</th>
+                          <th>原因</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {autoFixResult.iterations.map((it, idx) => (
+                          <tr key={`afx-${idx}`}>
+                            <td className="mono">{it.round}</td>
+                            <td className="mono">{it.proposer}</td>
+                            <td className="mono">
+                              {it.verificationKind === 'formula'
+                                ? '公式重算'
+                                : it.verificationKind === 'transientResim'
+                                  ? '瞬态重仿'
+                                  : '--'}
+                            </td>
+                            <td className="mono">{it.findingId}</td>
+                            <td className="mono">
+                              {Array.isArray(it.change)
+                                ? it.change.map((c) => (c.type === 'resistorValue' ? `${c.des}->${c.to}` : `${c.net}=${c.ms}ms`)).join(', ')
+                                : it.change?.type === 'resistorValue'
+                                  ? `${it.change.des}: ${it.change.from}->${it.change.to}`
+                                  : `${it.change?.net}: ${it.change?.from}->${it.change?.to}ms`}
+                            </td>
+                            <td>
+                              <span className={`es-badge ${it.accepted ? 'PASS' : 'CRITICAL'}`}>
+                                {it.accepted ? 'ACCEPTED' : 'REJECTED'}
+                              </span>
+                            </td>
+                            <td style={{ color: 'var(--text-secondary)', whiteSpace: 'normal', minWidth: 140 }}>{it.reason}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 ) : (
                   <div className="mono" style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>
-                    未发现可由规则或阻值/延时调整解决的问题。
+                    未发现可由确定性时序规则直接调整的问题。
+                  </div>
+                )}
+                {autoFixResult.pendingDecisions?.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, marginBottom: 6 }}>
+                    <div className="mono" style={{ fontSize: 10, fontWeight: 700, color: 'var(--warn)' }}>
+                      {`待人工确认决策 (待选 ${autoFixResult.pendingDecisions.filter((p) => !p.resolvedChoice).length}/${autoFixResult.pendingDecisions.length} 项，默认不自动改图):`}
+                    </div>
+                    {autoFixResult.pendingDecisions.map((pd) => (
+                      <div
+                        key={`pd-${pd.findingId}`}
+                        style={{ padding: 6, border: '1px solid var(--border)', borderRadius: 3, background: 'var(--bg-surface)' }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                          <span className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+                            {pd.findingId}: {pd.message}
+                          </span>
+                          {pd.resolvedChoice && (
+                            <span className={`es-badge ${pd.resolvedChoice.accepted === false ? 'CRITICAL' : 'PASS'}`}>
+                              已选 {pd.resolvedChoice.optionId}
+                            </span>
+                          )}
+                        </div>
+                        {pd.reason && (
+                          <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>{pd.reason}</div>
+                        )}
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 5 }}>
+                          {(pd.options || []).map((opt) => (
+                            <button
+                              key={`pd-${pd.findingId}-${opt.id}`}
+                              type="button"
+                              className="es-chip"
+                              disabled={simRunning || Boolean(pd.resolvedChoice)}
+                              onClick={() => onApplyPendingDecision && onApplyPendingDecision(pd, opt)}
+                              style={{ fontSize: 10 }}
+                            >
+                              {opt.id}: {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
                 {autoFixResult.needsHuman?.length > 0 && (
@@ -780,7 +832,16 @@ export default function BomDfmView({
                       <td className="mono num">{rg.vName}V</td>
                       <td className="mono num">{rg.iOutA}A</td>
                       <td className="mono num">{rg.pInW}W</td>
-                      <td className="mono num">{rg.pLossW}W</td>
+                      <td
+                        className="mono num"
+                        title={
+                          rg.lossModel
+                            ? `${rg.lossModel.source} | cond=${rg.lossModel.conductionW}W sw=${rg.lossModel.switchingW}W diode=${rg.lossModel.diodeW}W iq=${rg.lossModel.quiescentW}W`
+                            : undefined
+                        }
+                      >
+                        {rg.pLossW}W
+                      </td>
                       <td className="mono num">{(rg.efficiency * 100).toFixed(1)}%</td>
                       <td className="mono">{rg.loadSource}</td>
                     </tr>

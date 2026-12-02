@@ -1355,6 +1355,105 @@ export default function App() {
     }
   };
 
+  const handleApplyPendingDecision = async (decision, option) => {
+    if (!activeProject || !decision || !option) return;
+    const changes = Array.isArray(option.changes) ? option.changes : [];
+    if (changes.length === 0) {
+      setAutoFixResult((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          pendingDecisions: (prev.pendingDecisions || []).map((pd) =>
+            pd.findingId === decision.findingId
+              ? { ...pd, resolvedChoice: { optionId: option.id, label: option.label, accepted: true } }
+              : pd
+          ),
+        };
+      });
+      return;
+    }
+
+    setErrorBanner('');
+    setSimRunning(true);
+    try {
+      const resp = await fetch('/api/ai/verify-fix', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: activeProject,
+          netlist,
+          enableTimingMs,
+          changes,
+          targetFindingIds: [decision.findingId],
+          proposer: 'human',
+          round: (autoFixResult?.iterations?.length || 0) + 1,
+        }),
+      });
+      const vRes = await resp.json();
+      if (!resp.ok) throw new Error(vRes.error || 'Verify fix failed');
+
+      const nextProj = vRes.patchedProject || activeProject;
+      const nextTiming = vRes.enableTimingMs || enableTimingMs;
+      if (vRes.accepted && vRes.patchedProject) {
+        pushUndoSnapshot(activeProject, netlist, pcbEnv, siConfig);
+        setActiveProject(vRes.patchedProject);
+      }
+      if (vRes.accepted && vRes.enableTimingMs) {
+        setEnableTimingMs(vRes.enableTimingMs);
+      }
+      setAutoFixResult((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          iterations: [
+            ...(prev.iterations || []),
+            {
+              round: vRes.round,
+              proposer: 'human',
+              verificationKind: vRes.verificationKind || 'formula',
+              findingId: vRes.findingId,
+              change: vRes.change,
+              before: vRes.before,
+              after: vRes.after,
+              accepted: vRes.accepted,
+              reason: vRes.reason,
+            },
+          ],
+          appliedChanges: vRes.accepted ? [...(prev.appliedChanges || []), ...changes] : prev.appliedChanges,
+          remainingFindings: vRes.remainingFindings || prev.remainingFindings,
+          pendingDecisions: (prev.pendingDecisions || []).map((pd) =>
+            pd.findingId === decision.findingId
+              ? { ...pd, resolvedChoice: { optionId: option.id, label: option.label, accepted: vRes.accepted } }
+              : pd
+          ),
+        };
+      });
+      if (vRes.accepted) {
+        await runFullSimulation(nextProj, netlist, pcbEnv, siConfig, true);
+        try {
+          const seqResp = await fetch('/api/simulate/power-sequencing', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              project: nextProj,
+              netlist,
+              enableTimingMs: nextTiming,
+            }),
+          });
+          if (seqResp.ok) {
+            setPowerSequencing(await seqResp.json());
+          }
+        } catch {
+          // Non-fatal follow-up refresh
+        }
+      }
+    } catch (err) {
+      setErrorBanner(`人工确认修复失败: ${err.message}`);
+    } finally {
+      setSimRunning(false);
+    }
+  };
+
   const handleReplaceBomPart = async (alt) => {
     if (!activeProject || !alt?.des) return;
     pushUndoSnapshot(activeProject, netlist, pcbEnv, siConfig);
@@ -2354,6 +2453,7 @@ export default function App() {
                 autoFixResult={autoFixResult}
                 onRunAutoFix={handleRunAutoFix}
                 onApplyAutoFix={handleApplyAutoFix}
+                onApplyPendingDecision={handleApplyPendingDecision}
                 simRunning={simRunning}
                 onReplaceBomPart={handleReplaceBomPart}
                 onResetBaseline={() =>

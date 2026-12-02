@@ -1404,11 +1404,15 @@ const server = http.createServer(async (req, res) => {
         maxIter: 4,
       });
 
+      const pendingIds = new Set((loopRes.pendingDecisions || []).map((p) => p.findingId));
       const actionable = (loopRes.remainingFindings || []).filter(
-        (f) => f.severity === 'CRITICAL' || f.severity === 'WARN' || f.severity === 'FAIL'
+        (f) =>
+          (f.severity === 'CRITICAL' || f.severity === 'WARN' || f.severity === 'FAIL') &&
+          f.id !== 'CONSIST-FB-SETPOINT' &&
+          !pendingIds.has(f.key)
       );
       let llmStatus = gatewayState.key ? 'skipped' : 'unavailable';
-      let combined = { ...loopRes, llmStatus };
+      let combined = { ...loopRes, pendingDecisions: [...(loopRes.pendingDecisions || [])], llmStatus };
 
       if (gatewayState.key && actionable.length > 0) {
         const ptForLlm = await physics.call({ action: 'power_network', project: proj, netlist: netText }).catch(() => ({}));
@@ -1416,42 +1420,89 @@ const server = http.createServer(async (req, res) => {
         if (!proposal || proposal.length === 0) {
           combined.llmStatus = 'no-proposal';
         } else {
-          const baseProj = loopRes.patchedProject || proj;
-          const vRes = await physics.call({
-            action: 'verify_fix_proposal',
-            project: baseProj,
-            netlist: netText,
-            enableTimingMs: loopRes.enableTimingMs || body.enableTimingMs || null,
-            changes: proposal,
-            targetFindingIds: actionable.map((f) => f.key || f.id),
-            proposer: 'llm',
-            round: (loopRes.iterations?.length || 0) + 1,
-          });
-          combined.iterations = [
-            ...(loopRes.iterations || []),
-            {
-              round: vRes.round,
+          const resistorProposals = proposal.filter((c) => c?.type === 'resistorValue');
+          const timingProposals = proposal.filter((c) => c?.type !== 'resistorValue');
+          if (resistorProposals.length > 0) {
+            combined.pendingDecisions.push({
+              findingId: 'LLM-RESISTOR-PROPOSAL',
+              message: `LLM 建议调整分压电阻 (${resistorProposals.map((c) => `${c.des}->${c.to}`).join(', ')})`,
+              reason: '电阻值修改涉及实际物料/Vref 核实，默认不自动写入，请人工确认后重算',
+              options: [
+                {
+                  id: 'A',
+                  label: `应用 LLM 建议 (${resistorProposals.map((c) => `${c.des}=${c.to}`).join(', ')})`,
+                  changes: resistorProposals,
+                },
+                {
+                  id: 'B',
+                  label: '忽略该电阻修改建议，保留原图待查',
+                  changes: [],
+                },
+              ],
+            });
+          }
+          if (timingProposals.length > 0) {
+            const baseProj = loopRes.patchedProject || proj;
+            const vRes = await physics.call({
+              action: 'verify_fix_proposal',
+              project: baseProj,
+              netlist: netText,
+              enableTimingMs: loopRes.enableTimingMs || body.enableTimingMs || null,
+              changes: timingProposals,
+              targetFindingIds: actionable.map((f) => f.key || f.id),
               proposer: 'llm',
-              findingId: vRes.findingId,
-              change: vRes.change,
-              before: vRes.before,
-              after: vRes.after,
-              accepted: vRes.accepted,
-              reason: vRes.reason,
-            },
-          ];
-          if (vRes.accepted) {
-            combined.llmStatus = 'verified';
-            combined.appliedChanges = [...(loopRes.appliedChanges || []), ...proposal];
-            if (vRes.patchedProject) combined.patchedProject = vRes.patchedProject;
-            combined.enableTimingMs = vRes.enableTimingMs || combined.enableTimingMs;
-            combined.remainingFindings = vRes.remainingFindings || combined.remainingFindings;
+              round: (loopRes.iterations?.length || 0) + 1,
+            });
+            combined.iterations = [
+              ...(loopRes.iterations || []),
+              {
+                round: vRes.round,
+                proposer: 'llm',
+                verificationKind: vRes.verificationKind || 'transientResim',
+                findingId: vRes.findingId,
+                change: vRes.change,
+                before: vRes.before,
+                after: vRes.after,
+                accepted: vRes.accepted,
+                reason: vRes.reason,
+              },
+            ];
+            if (vRes.accepted) {
+              combined.llmStatus = 'verified';
+              combined.appliedChanges = [...(loopRes.appliedChanges || []), ...timingProposals];
+              if (vRes.patchedProject) combined.patchedProject = vRes.patchedProject;
+              combined.enableTimingMs = vRes.enableTimingMs || combined.enableTimingMs;
+              combined.remainingFindings = vRes.remainingFindings || combined.remainingFindings;
+            } else {
+              combined.llmStatus = 'rejected';
+            }
           } else {
-            combined.llmStatus = 'rejected';
+            combined.llmStatus = 'pending-human';
           }
         }
       }
       sendJson(res, 200, combined);
+      return;
+    }
+
+    if (pathname === '/api/ai/verify-fix' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const proj = body.project || projectStore.get(body.projectId);
+      if (!proj) {
+        sendJson(res, 400, { error: 'Project required for verify-fix' });
+        return;
+      }
+      const result = await physics.call({
+        action: 'verify_fix_proposal',
+        project: proj,
+        netlist: body.netlist || proj.spiceNetlist || '',
+        enableTimingMs: body.enableTimingMs || null,
+        changes: body.changes || [],
+        targetFindingIds: body.targetFindingIds || [],
+        proposer: body.proposer || 'human',
+        round: body.round ?? 1,
+      });
+      sendJson(res, 200, result);
       return;
     }
 

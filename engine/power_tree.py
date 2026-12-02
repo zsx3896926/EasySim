@@ -1062,6 +1062,8 @@ def simulate_power_sequencing(
         by_name = {r["name"]: r for r in rails_out}
         ready_errs: list[str] = []
         for r in rails_out:
+            if r.get("isTracking"):
+                continue
             pr = r.get("parentRail")
             if pr and pr in by_name:
                 par_r = by_name[pr]
@@ -1076,7 +1078,11 @@ def simulate_power_sequencing(
         checks.append({
             "id": "SEQ-INPUT-READY",
             "status": "FAIL" if ready_errs else "PASS",
-            "detail": (f"前级输入未就绪: {', '.join(ready_errs)}" if ready_errs else "全部子级电源仅在母线供电 >=70% 后启动上升"),
+            "detail": (
+                f"前级输入未就绪: {', '.join(ready_errs)}"
+                if ready_errs
+                else "全部子级电源仅在母线供电 >=70% 后启动上升（跟踪型 VTT 由 SEQ-DDR-VTT-TRACK 单独校验）"
+            ),
         })
 
         gpio_errs: list[str] = []

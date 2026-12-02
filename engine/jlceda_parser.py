@@ -394,7 +394,7 @@ def _build_sheet_from_recs(
             else:
                 name_to_root[key] = r
 
-    # Assign auto names N001, N002... to unnamed nets
+    # Assign per-sheet unique auto names N<sheet_idx:02d><seq:04d> to unnamed nets
     auto_seq = 1
     root_final_name: dict[int, str] = {}
     for i in range(len(uf.pts)):
@@ -402,7 +402,7 @@ def _build_sheet_from_recs(
         if r not in root_final_name:
             nm = uf.net_names.get(r, "")
             if not nm:
-                nm = f"N{auto_seq:03d}"
+                nm = f"N{sheet_idx:02d}{auto_seq:04d}"
                 auto_seq += 1
             root_final_name[r] = nm
 

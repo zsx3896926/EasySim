@@ -215,7 +215,7 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
                 }
         op_res = spice_res.get("op", {})
         pt = extract_power_tree(project, netlist, op_res.get("nodes"))
-        pn = solve_power_network(project, pt, req.get("railLoadsW"), req.get("rootVoltages")) if pt.get("edges") else None
+        pn = solve_power_network(project, pt, req.get("railLoadsW"), req.get("rootVoltages"), req.get("regulatorParams")) if pt.get("edges") else None
 
         def _merge_pn_powers(base_pw: dict[str, Any]) -> tuple[dict[str, float], dict[str, str]]:
             eff = {str(k): float(v) for k, v in (base_pw or {}).items()}
@@ -637,7 +637,7 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
         if op_nodes is None and netlist:
             op_nodes = run_spice_bundle(netlist, analyses=["OP"]).get("op", {}).get("nodes")
         pt = req.get("powerTree") or extract_power_tree(project, netlist, op_nodes=op_nodes)
-        return solve_power_network(project, pt, req.get("railLoadsW"), req.get("rootVoltages"))
+        return solve_power_network(project, pt, req.get("railLoadsW"), req.get("rootVoltages"), req.get("regulatorParams"))
 
     if action == "power_sequencing":
         project = req.get("project") or {}
