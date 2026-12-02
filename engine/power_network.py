@@ -256,6 +256,7 @@ def solve_power_network(
     rail_loads_w: dict[str, float] | None = None,
     root_voltages: dict[str, float] | None = None,
     regulator_params: dict[str, dict[str, Any]] | None = None,
+    reg_temps_c: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """
     Computes regulator output setpoints (divider/Vref/fixed/tracking) and propagates
@@ -389,23 +390,28 @@ def solve_power_network(
         for reg in reg_specs:
             downstream_pin[reg["fromRail"]] += reg["pInW"]
 
-        # Recompute currents & losses bottom-up
+        # Recompute currents & losses bottom-up (with Tj temperature derating on Rds(on) & Cu DCR)
+        temps_map = {str(k).upper(): float(v) for k, v in (reg_temps_c or {}).items()}
         for reg in reg_specs:
             v_out = max(0.15, float(rails_out.get(reg["toRail"], {}).get("voltageV") or reg["vSet"]))
             v_in = float(reg["vIn"])
             p_out = reg["loadW"] + downstream_pin.get(reg["toRail"], 0.0)
             i_out = p_out / v_out
+            tj_c = temps_map.get(str(reg["des"]).upper(), 25.0)
+            si_scale = max(0.75, 1.0 + 0.0045 * (tj_c - 25.0))
+            cu_scale = max(0.75, 1.0 + 0.00393 * (tj_c - 25.0))
             if reg["topology"] in ("BUCK", "PMIC"):
                 rp = reg["regParams"]
                 duty = max(0.02, min(0.98, v_out / max(0.5, v_in)))
-                r_hs = float(rp.get("rHsOhm", 0.10))
-                r_ls = float(rp.get("rLsOhm", 0.08))
+                r_hs = float(rp.get("rHsOhm", 0.10)) * si_scale
+                r_ls = float(rp.get("rLsOhm", 0.08)) * si_scale
+                dcr_eff = float(reg["dcr"]) * cu_scale
                 fsw = float(rp.get("fswHz", 500e3))
                 iq = float(rp.get("iqA", 0.0005))
                 tr_tf = float(rp.get("trTfNs", 15.0))
                 vf = float(rp.get("vfDiode", 0.45))
                 is_sync = bool(rp.get("sync", True))
-                conduction_w = (i_out ** 2) * (duty * r_hs + (1.0 - duty) * r_ls + reg["dcr"])
+                conduction_w = (i_out ** 2) * (duty * r_hs + (1.0 - duty) * r_ls + dcr_eff)
                 diode_w = (1.0 - duty) * i_out * vf if not is_sync else 0.0
                 switching_w = 0.5 * v_in * i_out * (tr_tf * 1e-9) * fsw * 2.0
                 quiescent_w = iq * v_in
@@ -416,6 +422,8 @@ def solve_power_network(
                     "switchingW": round(switching_w, 4),
                     "diodeW": round(diode_w, 4),
                     "quiescentW": round(quiescent_w, 4),
+                    "tJunctionUsedC": round(tj_c, 2),
+                    "tempScaleRds": round(si_scale, 4),
                 }
             else:
                 conduction_w = max(0.0, v_in - v_out) * i_out
@@ -433,6 +441,8 @@ def solve_power_network(
                     "switchingW": 0.0,
                     "diodeW": 0.0,
                     "quiescentW": round(quiescent_w, 4),
+                    "tJunctionUsedC": round(tj_c, 2),
+                    "tempScaleRds": 1.0,
                 }
             p_in = p_out + p_loss
             eff = (p_out / p_in) if p_in > 1e-9 else 0.0
@@ -481,10 +491,19 @@ def solve_power_network(
         for r in sorted(reg_specs, key=lambda x: (x["stage"], x["des"]))
     ]
 
+    user_cnt = sum(1 for r in reg_out if r["loadSource"] == "user")
     assumptions = [
         "根电源输入默认采信网络命名标称电压 (如 VIN_12V=12V)，未考虑上游适配器带载跌落",
-        "数字 SoC/FPGA/存储负载功耗采用型号/BOM 查表估值，非实测电源轨电流",
-        "Buck 损耗采用器件手册 Rds(on)/电感 DCR 导通损耗、开关损耗(0.5*Vin*Iout*(tr+tf)*2*Fsw)、非同步二极管及静态电流计算，暂未含轻载 PFM 跳频与温升反馈耦合",
+        (
+            f"已由用户导入功耗表覆盖 {user_cnt}/{len(reg_out)} 路电源轨负载；其余路采用型号/BOM 查表估值"
+            if user_cnt > 0
+            else "数字 SoC/FPGA/存储负载功耗采用型号/BOM 查表估值，非实测电源轨电流"
+        ),
+        (
+            "Buck 损耗采用器件手册 Rds(on)(Tj)/铜箔 DCR(Tj) 温漂反馈耦合、开关时间及静态电流计算，暂未含轻载 PFM 跳频"
+            if reg_temps_c
+            else "Buck 损耗采用器件手册 Rds(on)/电感 DCR 导通损耗、开关损耗(0.5*Vin*Iout*(tr+tf)*2*Fsw)、非同步二极管及静态电流计算，暂未含轻载 PFM 跳频"
+        ),
     ]
     return {
         "rails": rails_out,
@@ -498,4 +517,77 @@ def solve_power_network(
             f"电源网络求解 {len(reg_out)} 路稳压器: 根输入 {root_input_w:.2f}W = "
             f"负载 {total_load_w:.2f}W + 稳压损耗 {total_loss_w:.2f}W (能量误差 {bal_err_pct:.3f}%)"
         ),
+    }
+
+
+def parse_workload_profile(raw_text: str) -> dict[str, Any]:
+    """
+    Parses external rail load power & optional firmware EN timing CSV/TSV or JSON.
+    CSV columns: rail, power_w [, enable_net, enable_ms]
+    JSON shape: { "railLoadsW": {...}, "enableTimingMs": {...}, "rootVoltages": {...} }
+    """
+    import json
+
+    txt = str(raw_text or "").strip()
+    rail_loads: dict[str, float] = {}
+    enable_timing: dict[str, float] = {}
+    root_voltages: dict[str, float] = {}
+
+    if not txt:
+        return {"railLoadsW": {}, "enableTimingMs": {}, "rootVoltages": {}, "parsedRails": 0, "parsedTimings": 0}
+
+    if txt.startswith("{"):
+        obj = json.loads(txt)
+        for k, v in (obj.get("railLoadsW") or {}).items():
+            try:
+                val = float(v)
+                if val >= 0.0:
+                    rail_loads[str(k).strip()] = round(val, 4)
+            except (TypeError, ValueError):
+                pass
+        for k, v in (obj.get("enableTimingMs") or {}).items():
+            try:
+                val = float(v)
+                if val >= 0.0:
+                    enable_timing[str(k).strip()] = round(val, 3)
+            except (TypeError, ValueError):
+                pass
+        for k, v in (obj.get("rootVoltages") or {}).items():
+            try:
+                val = float(v)
+                if val > 0.0:
+                    root_voltages[str(k).strip()] = round(val, 4)
+            except (TypeError, ValueError):
+                pass
+    else:
+        for raw_ln in txt.splitlines():
+            ln = raw_ln.strip()
+            if not ln or ln.startswith("#"):
+                continue
+            cols = [c.strip() for c in re.split(r"[,;\t]+", ln)]
+            if len(cols) < 2:
+                continue
+            rail = cols[0]
+            if rail.lower() in ("rail", "railname", "net", "powerrail", "电源轨"):
+                continue
+            try:
+                pw = float(re.sub(r"w$", "", cols[1], flags=re.IGNORECASE).strip())
+                if rail and pw >= 0.0:
+                    rail_loads[rail] = round(pw, 4)
+            except ValueError:
+                pass
+            if len(cols) >= 4 and cols[2] and cols[3]:
+                try:
+                    ms = float(re.sub(r"ms$", "", cols[3], flags=re.IGNORECASE).strip())
+                    if ms >= 0.0:
+                        enable_timing[cols[2]] = round(ms, 3)
+                except ValueError:
+                    pass
+
+    return {
+        "railLoadsW": rail_loads,
+        "enableTimingMs": enable_timing,
+        "rootVoltages": root_voltages,
+        "parsedRails": len(rail_loads),
+        "parsedTimings": len(enable_timing),
     }

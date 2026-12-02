@@ -106,6 +106,7 @@ export default function App() {
   const [pdnCavity, setPdnCavity] = useState(null);
   const [benchmarkResult, setBenchmarkResult] = useState(null);
   const [enableTimingMs, setEnableTimingMs] = useState({});
+  const [railLoadsW, setRailLoadsW] = useState({});
   const [autoFixResult, setAutoFixResult] = useState(null);
   const [vaultModels, setVaultModels] = useState([]);
   const [bridgeStatus, setBridgeStatus] = useState(null);
@@ -114,13 +115,23 @@ export default function App() {
   const [redoStack, setRedoStack] = useState([]);
 
   const runFullSimulation = useCallback(
-    async (proj, netlistOverride, envOverride, siOverride, keepBaseline = false, libOverride = null, sparamOverride = null) => {
+    async (
+      proj,
+      netlistOverride,
+      envOverride,
+      siOverride,
+      keepBaseline = false,
+      libOverride = null,
+      sparamOverride = null,
+      railLoadsOverride = null
+    ) => {
       if (!proj) return;
       setSimRunning(true);
       setErrorBanner('');
       if (keepBaseline && simData?.spice) {
         setBaselineSpice(simData.spice);
       }
+      const effRailLoads = railLoadsOverride ?? railLoadsW;
       try {
         const resp = await fetch('/api/simulate/full', {
           method: 'POST',
@@ -135,6 +146,7 @@ export default function App() {
             siConfig: siOverride ?? proj.siConfig ?? siConfig,
             vendorLib: (libOverride ?? vendorLib) || null,
             customSParams: sparamOverride ?? customSParams,
+            railLoadsW: Object.keys(effRailLoads || {}).length > 0 ? effRailLoads : null,
           }),
         });
         const data = await resp.json();
@@ -166,7 +178,7 @@ export default function App() {
         setSimRunning(false);
       }
     },
-    [pcbEnv, siConfig, simData, vendorLib, customSParams]
+    [pcbEnv, siConfig, simData, vendorLib, customSParams, railLoadsW]
   );
 
   useEffect(() => {
@@ -225,6 +237,7 @@ export default function App() {
       setPowerSequencing(null);
       setPdnCavity(null);
       setEnableTimingMs({});
+      setRailLoadsW({});
       setAutoFixResult(null);
       setUndoStack([]);
       setRedoStack([]);
@@ -235,7 +248,7 @@ export default function App() {
       setBaselineSnapshot(null);
       const nextSi = proj.siConfig || siConfig;
       setSiConfig(nextSi);
-      await runFullSimulation(proj, proj.spiceNetlist, pcbEnv, nextSi, false, null, null);
+      await runFullSimulation(proj, proj.spiceNetlist, pcbEnv, nextSi, false, null, null, {});
     },
     [pcbEnv, runFullSimulation, siConfig]
   );
@@ -1131,6 +1144,7 @@ export default function App() {
           project: activeProject,
           netlist: savedFullNetlist,
           regulatorDes: edge.des,
+          railLoadsW: Object.keys(railLoadsW || {}).length > 0 ? railLoadsW : null,
         }),
       });
       const data = await resp.json();
@@ -1301,6 +1315,50 @@ export default function App() {
     const v = Number(ms);
     if (!Number.isFinite(v)) return;
     setEnableTimingMs((prev) => ({ ...prev, [net]: v }));
+  };
+
+  const handleImportWorkload = async (rawText) => {
+    if (!activeProject) return;
+    setErrorBanner('');
+    setSimRunning(true);
+    try {
+      const resp = await fetch('/api/project/import-workload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: rawText || '' }),
+      });
+      const parsed = await resp.json();
+      if (!resp.ok) throw new Error(parsed.error || 'Workload import failed');
+      const nextLoads = { ...railLoadsW, ...(parsed.railLoadsW || {}) };
+      const nextTiming = { ...enableTimingMs, ...(parsed.enableTimingMs || {}) };
+      setRailLoadsW(nextLoads);
+      setEnableTimingMs(nextTiming);
+      await runFullSimulation(activeProject, netlist, pcbEnv, siConfig, true, null, null, nextLoads);
+      try {
+        const seqResp = await fetch('/api/simulate/power-sequencing', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            project: activeProject,
+            netlist,
+            enableTimingMs: nextTiming,
+          }),
+        });
+        if (seqResp.ok) setPowerSequencing(await seqResp.json());
+      } catch {
+        // Non-fatal follow-up refresh
+      }
+    } catch (err) {
+      setErrorBanner(`功耗/时序表导入失败: ${err.message}`);
+    } finally {
+      setSimRunning(false);
+    }
+  };
+
+  const handleResetWorkload = async () => {
+    if (!activeProject) return;
+    setRailLoadsW({});
+    await runFullSimulation(activeProject, netlist, pcbEnv, siConfig, true, null, null, {});
   };
 
   const handleRunAutoFix = async () => {
@@ -2454,6 +2512,10 @@ export default function App() {
                 onRunAutoFix={handleRunAutoFix}
                 onApplyAutoFix={handleApplyAutoFix}
                 onApplyPendingDecision={handleApplyPendingDecision}
+                railLoadsW={railLoadsW}
+                onImportWorkload={handleImportWorkload}
+                onResetWorkload={handleResetWorkload}
+                onInspectRegulator={handleInspectRegulator}
                 simRunning={simRunning}
                 onReplaceBomPart={handleReplaceBomPart}
                 onResetBaseline={() =>

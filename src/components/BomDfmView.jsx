@@ -29,6 +29,10 @@ export default function BomDfmView({
   onRunAutoFix = null,
   onApplyAutoFix = null,
   onApplyPendingDecision = null,
+  railLoadsW = {},
+  onImportWorkload = null,
+  onResetWorkload = null,
+  onInspectRegulator = null,
   simRunning = false,
   onResetBaseline = null,
   onReplaceBomPart = null,
@@ -41,6 +45,8 @@ export default function BomDfmView({
   const [measVal, setMeasVal] = useState('');
   const [measUnit, setMeasUnit] = useState('V');
   const [measTol, setMeasTol] = useState('3');
+  const [wlOpen, setWlOpen] = useState(false);
+  const [wlText, setWlText] = useState('');
   const bom = project?.bom || [];
   const powerMap = spiceOp?.componentPowerW || {};
   const hotspots = pcbPhysics?.thermal?.hotspots || [];
@@ -312,32 +318,34 @@ export default function BomDfmView({
             </div>
 
             {confidence?.items?.length > 0 && (
-              <table className="es-table" style={{ fontSize: 10.5, marginBottom: 6 }}>
-                <thead>
-                  <tr>
-                    <th>领域</th>
-                    <th>等级</th>
-                    <th>误差范围</th>
-                    <th>估算输入</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {confidence.items.map((it) => (
-                    <tr key={`conf-${it.domain}`}>
-                      <td style={{ fontWeight: 600 }}>{it.label || it.domain}</td>
-                      <td>
-                        <span className={`es-badge ${it.level === 'HIGH' ? 'PASS' : it.level === 'MEDIUM' ? 'WARN' : 'CRITICAL'}`}>
-                          {it.level} ({it.score})
-                        </span>
-                      </td>
-                      <td className="mono" style={{ color: 'var(--text-secondary)' }}>{it.errorBand}</td>
-                      <td style={{ color: 'var(--text-muted)' }}>
-                        {it.estimatedInputs?.length ? it.estimatedInputs.join('; ') : (it.note || '无')}
-                      </td>
+              <div style={{ overflowX: 'auto', marginBottom: 6 }}>
+                <table className="es-table" style={{ fontSize: 10.5 }}>
+                  <thead>
+                    <tr>
+                      <th>领域</th>
+                      <th>等级</th>
+                      <th>误差范围</th>
+                      <th>估算输入</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {confidence.items.map((it) => (
+                      <tr key={`conf-${it.domain}`}>
+                        <td style={{ fontWeight: 600 }}>{it.label || it.domain}</td>
+                        <td>
+                          <span className={`es-badge ${it.level === 'HIGH' ? 'PASS' : it.level === 'MEDIUM' ? 'WARN' : 'CRITICAL'}`}>
+                            {it.level} ({it.score})
+                          </span>
+                        </td>
+                        <td className="mono" style={{ color: 'var(--text-secondary)' }}>{it.errorBand}</td>
+                        <td style={{ color: 'var(--text-muted)', whiteSpace: 'normal', minWidth: 160 }}>
+                          {it.estimatedInputs?.length ? it.estimatedInputs.join('; ') : (it.note || '无')}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
 
             {consistency?.findings && (
@@ -789,66 +797,147 @@ export default function BomDfmView({
 
         {powerNetwork?.regulators?.length > 0 && (
           <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', background: 'var(--bg-surface)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
               <div className="es-section-head" style={{ marginBottom: 0 }}>
                 电源网络计算 ({powerNetwork.regulators.length} 路稳压器)
               </div>
-              <span className={`es-badge ${powerNetwork.energyBalanceErrPct <= 0.5 ? 'PASS' : 'CRITICAL'}`}>
-                能量误差 {powerNetwork.energyBalanceErrPct}%
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                {onImportWorkload && (
+                  <button
+                    type="button"
+                    className={`es-chip ${wlOpen ? 'active' : ''}`}
+                    disabled={simRunning}
+                    onClick={() => setWlOpen((o) => !o)}
+                  >
+                    导入功耗/时序表
+                  </button>
+                )}
+                {onResetWorkload && Object.keys(railLoadsW || {}).length > 0 && (
+                  <button
+                    type="button"
+                    className="es-chip"
+                    disabled={simRunning}
+                    onClick={onResetWorkload}
+                  >
+                    清除导入 ({Object.keys(railLoadsW).length})
+                  </button>
+                )}
+                <span className={`es-badge ${powerNetwork.energyBalanceErrPct <= 0.5 ? 'PASS' : 'CRITICAL'}`}>
+                  能量误差 {powerNetwork.energyBalanceErrPct}%
+                </span>
+              </div>
             </div>
+            {wlOpen && onImportWorkload && (
+              <div style={{ marginBottom: 6, padding: 6, border: '1px solid var(--border)', borderRadius: 4, background: 'var(--bg-subtle)' }}>
+                <div className="mono" style={{ fontSize: 10, color: 'var(--text-secondary)', marginBottom: 4 }}>
+                  支持 CSV (rail,power_w[,enable_net,enable_ms]) 或 JSON (railLoadsW / enableTimingMs)，覆盖查表估值并同步更新可信度：
+                </div>
+                <textarea
+                  className="es-input mono"
+                  rows={3}
+                  style={{ width: '100%', fontSize: 10, padding: 5, fontFamily: 'monospace', height: 58 }}
+                  placeholder={'rail,power_w\nVCCINT_1V0_FPGA,3.2\nVDD_0V9_SOC,2.4'}
+                  value={wlText}
+                  onChange={(e) => setWlText(e.target.value)}
+                />
+                <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+                  <button
+                    type="button"
+                    className="es-chip"
+                    onClick={() => {
+                      const rows = ['rail,power_w'];
+                      (powerNetwork.regulators || []).slice(0, 6).forEach((rg) => {
+                        if (rg.toRail) rows.push(`${rg.toRail},${Number((rg.pOutW || 0.5) * 1.1).toFixed(2)}`);
+                      });
+                      setWlText(rows.join('\n'));
+                    }}
+                  >
+                    填入示例
+                  </button>
+                  <button
+                    type="button"
+                    className="es-btn"
+                    disabled={simRunning || !wlText.trim()}
+                    onClick={async () => {
+                      await onImportWorkload(wlText);
+                      setWlOpen(false);
+                    }}
+                  >
+                    应用并重仿
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-secondary)', marginBottom: 6 }}>
               {powerNetwork.summary}
             </div>
-            <table className="es-table" style={{ fontSize: 10, marginBottom: 5 }}>
-              <thead>
-                <tr>
-                  <th>位号</th>
-                  <th>型号</th>
-                  <th>输入 -&gt; 输出</th>
-                  <th className="num">设定电压</th>
-                  <th className="num">命名电压</th>
-                  <th className="num">Iout</th>
-                  <th className="num">Pin</th>
-                  <th className="num">损耗</th>
-                  <th className="num">效率</th>
-                  <th>负载来源</th>
-                </tr>
-              </thead>
-              <tbody>
-                {powerNetwork.regulators.map((rg) => {
-                  const mismatch = rg.vName > 0.2 && Math.abs(rg.vSet - rg.vName) / rg.vName > 0.05;
-                  return (
-                    <tr
-                      key={`pn-${rg.des}`}
-                      style={mismatch ? { background: 'rgba(245, 158, 11, 0.14)' } : undefined}
-                    >
-                      <td className="mono" style={{ fontWeight: 700 }}>{rg.des}</td>
-                      <td className="mono">{rg.mpn}</td>
-                      <td className="mono">{rg.fromRail} -&gt; {rg.toRail}</td>
-                      <td className="mono num" style={mismatch ? { color: 'var(--warn)', fontWeight: 700 } : undefined}>
-                        {rg.vSet}V ({rg.vSetSource})
-                      </td>
-                      <td className="mono num">{rg.vName}V</td>
-                      <td className="mono num">{rg.iOutA}A</td>
-                      <td className="mono num">{rg.pInW}W</td>
-                      <td
-                        className="mono num"
-                        title={
-                          rg.lossModel
-                            ? `${rg.lossModel.source} | cond=${rg.lossModel.conductionW}W sw=${rg.lossModel.switchingW}W diode=${rg.lossModel.diodeW}W iq=${rg.lossModel.quiescentW}W`
-                            : undefined
-                        }
+            <div style={{ overflowX: 'auto', marginBottom: 5 }}>
+              <table className="es-table" style={{ fontSize: 10 }}>
+                <thead>
+                  <tr>
+                    <th>位号</th>
+                    <th>型号</th>
+                    <th>输入 -&gt; 输出</th>
+                    <th className="num">设定电压</th>
+                    <th className="num">命名电压</th>
+                    <th className="num">Iout</th>
+                    <th className="num">Pin</th>
+                    <th className="num">损耗</th>
+                    <th className="num">效率</th>
+                    <th>负载来源</th>
+                    <th>子电路</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {powerNetwork.regulators.map((rg) => {
+                    const mismatch = rg.vName > 0.2 && Math.abs(rg.vSet - rg.vName) / rg.vName > 0.05;
+                    return (
+                      <tr
+                        key={`pn-${rg.des}`}
+                        style={mismatch ? { background: 'rgba(245, 158, 11, 0.14)' } : undefined}
                       >
-                        {rg.pLossW}W
-                      </td>
-                      <td className="mono num">{(rg.efficiency * 100).toFixed(1)}%</td>
-                      <td className="mono">{rg.loadSource}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                        <td className="mono" style={{ fontWeight: 700 }}>{rg.des}</td>
+                        <td className="mono">{rg.mpn}</td>
+                        <td className="mono">{rg.fromRail} -&gt; {rg.toRail}</td>
+                        <td className="mono num" style={mismatch ? { color: 'var(--warn)', fontWeight: 700 } : undefined}>
+                          {rg.vSet}V ({rg.vSetSource})
+                        </td>
+                        <td className="mono num">{rg.vName}V</td>
+                        <td className="mono num">{rg.iOutA}A</td>
+                        <td className="mono num">{rg.pInW}W</td>
+                        <td
+                          className="mono num"
+                          title={
+                            rg.lossModel
+                              ? `${rg.lossModel.source} | cond=${rg.lossModel.conductionW}W sw=${rg.lossModel.switchingW}W diode=${rg.lossModel.diodeW}W iq=${rg.lossModel.quiescentW}W${rg.lossModel.tJunctionUsedC > 25 ? ` | Tj=${rg.lossModel.tJunctionUsedC}C (${rg.lossModel.tempScaleRds}x)` : ''}`
+                              : undefined
+                          }
+                        >
+                          {rg.pLossW}W
+                        </td>
+                        <td className="mono num">{(rg.efficiency * 100).toFixed(1)}%</td>
+                        <td className="mono" style={rg.loadSource === 'user' ? { color: 'var(--pass)', fontWeight: 700 } : undefined}>
+                          {rg.loadSource}
+                        </td>
+                        <td>
+                          {onInspectRegulator && (
+                            <button
+                              type="button"
+                              className="es-chip"
+                              style={{ fontSize: 9.5, padding: '1px 5px' }}
+                              disabled={simRunning}
+                              onClick={() => onInspectRegulator(rg)}
+                            >
+                              子电路环路
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
             {powerNetwork.assumptions?.length > 0 && (
               <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
                 计算假设: {powerNetwork.assumptions.join(' | ')}

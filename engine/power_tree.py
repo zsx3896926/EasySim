@@ -552,89 +552,22 @@ def extract_regulator_subcircuit(
     project: dict[str, Any],
     reg_des: str,
     netlist_text: str = "",
+    rail_loads_w: dict[str, float] | None = None,
+    include_load_step: bool = True,
 ) -> dict[str, Any]:
     """
-    Auto-extracts an isolated, runnable SPICE subcircuit + schematic view for a single regulator
-    (e.g. U102 TPS54560 or U109 SY8089), resolving its inductor bridge, FB divider, decoupling caps,
-    and workload-matched RLOAD so engineers can run instant per-rail signoff on massive multi-sheet boards.
+    Delegates single-regulator real passive extraction + ngspice AC Middlebrook loop
+    & load-step simulation to engine.regulator_subcircuit.
     """
-    ptree = extract_power_tree(project, netlist_text=netlist_text)
-    edge = next((e for e in ptree["edges"] if e["des"].upper() == reg_des.upper()), None)
-    if edge is None and ptree["edges"]:
-        edge = ptree["edges"][0]
-    if edge is None:
-        raise ValueError(f"未在工程中找到稳压器 {reg_des}")
+    from engine.regulator_subcircuit import extract_and_simulate_regulator
 
-    in_rail = re.sub(r"[^A-Za-z0-9_]", "_", edge["fromRail"]) or "VIN"
-    out_rail = re.sub(r"[^A-Za-z0-9_]", "_", edge["toRail"]) or "VOUT"
-    if in_rail == out_rail:
-        out_rail = f"{out_rail}_OUT"
-    vin_v = max(1.8, float(edge["fromV"]))
-    vout_v = max(0.55, min(vin_v - 0.1, float(edge["toV"])))
-    r_load = max(0.35, round(vout_v / max(0.25, float(edge["estLoadA"])), 3))
-    des_clean = re.sub(r"[^A-Za-z0-9_]", "_", edge["des"])
-
-    # Collect passive L / C value hints from BOM/sheets when present
-    bom_map = {str(b.get("des", "")).upper(): b for b in (project.get("bom") or [])}
-    l_val = "4.7u"
-    if edge.get("bridgeDes"):
-        b0 = bom_map.get(edge["bridgeDes"][0].upper(), {})
-        if "100" in str(b0.get("val", "")):
-            l_val = "10u"
-        elif "2R2" in str(b0.get("val", "")).upper():
-            l_val = "2.2u"
-
-    if edge["topology"] == "LDO":
-        vdo = 1.1 if "1117" in edge["mpn"].upper() else 0.25
-        net_lines = [
-            f"* Single-Regulator Auto Subcircuit: {edge['des']} ({edge['mpn']}) {in_rail}->{out_rail}",
-            f"V_IN {in_rail} 0 DC {vin_v:g} AC 1 PULSE(0 {vin_v:g} 5u 30u 30u 10m 20m) RSER=0.05",
-            f"C_IN {in_rail} 0 10u ESR=0.015 TOL=0.10",
-            f"X_{des_clean} {in_rail} 0 {out_rail} LDO VREG={vout_v:g} VDO={vdo:g} ROUT=0.045 IQ=4m",
-            f"C_OUT {out_rail} 0 22u ESR=0.010 TOL=0.10",
-            f"RLOAD {out_rail} 0 {r_load:g} TOL=0.02",
-            ".TRAN 2u 900u",
-            ".AC DEC 30 100 5Meg",
-        ]
-        probes = [f"V({in_rail})", f"V({out_rail})"]
-    else:
-        vref = 0.80 if vout_v >= 1.0 else 0.50
-        r2_k = 10.0
-        r1_k = round(max(1.0, r2_k * (vout_v / vref - 1.0)), 2)
-        duty = round(max(0.08, min(0.88, vout_v / vin_v)), 3)
-        sw_node = f"SW_{des_clean}"
-        fb_node = f"FB_{des_clean}"
-        l_des = re.sub(r"[^A-Za-z0-9_]", "_", edge["bridgeDes"][0]) if edge.get("bridgeDes") else f"L_{des_clean}"
-        if not l_des.upper().startswith("L"):
-            l_des = f"L_{l_des}"
-        net_lines = [
-            f"* Single-Regulator Auto Subcircuit: {edge['des']} ({edge['mpn']}) {in_rail}->{out_rail}",
-            f"V_IN {in_rail} 0 DC {vin_v:g} AC 1 PULSE(0 {vin_v:g} 5u 30u 30u 10m 20m) RSER=0.04",
-            f"C_IN {in_rail} 0 22u ESR=0.015 TOL=0.10",
-            f"X_{des_clean} {in_rail} {sw_node} 0 {fb_node} {in_rail} BUCK_CTRL VREF={vref:g} FREQ=500k DUTY={duty:g} TSS=120u RON_HS=0.075 RON_LS=0.040",
-            f"{l_des} {sw_node} {out_rail} {l_val} DCR=0.030 TOL=0.15",
-            f"R_FB1 {out_rail} {fb_node} {r1_k:g}k TOL=0.01",
-            f"R_FB2 {fb_node} 0 {r2_k:g}k TOL=0.01",
-            f"C_OUT {out_rail} 0 44u ESR=0.008 TOL=0.10",
-            f"RLOAD {out_rail} 0 {r_load:g} TOL=0.02",
-            ".TRAN 2u 900u",
-            ".AC DEC 30 100 5Meg",
-        ]
-        probes = [f"V({in_rail})", f"V({out_rail})", f"I({l_des})"]
-
-    net_str = "\n".join(net_lines) + "\n"
-    spice_res = run_spice_bundle(net_str, analyses=["OP", "TRAN", "AC"])
-    sub_sheet = synthesize_schematic_from_spice(net_str, f"{edge['des']} ({edge['toRail']})")
-    return {
-        "regulator": edge,
-        "netlist": net_str,
-        "defaultProbes": probes,
-        "subSheet": sub_sheet,
-        "spice": spice_res,
-        "selectedDesignators": [edge["des"], *(edge.get("bridgeDes") or [])],
-        "boundaryNets": [in_rail, out_rail],
-        "summary": f"已穿透抽取 {edge['des']} ({edge['mpn']}): {edge['fromRail']}({vin_v:g}V) -> {edge['toRail']}({vout_v:g}V, 负载 {edge['estLoadA']}A) 并完成独立联仿",
-    }
+    return extract_and_simulate_regulator(
+        project,
+        reg_des,
+        netlist_text=netlist_text,
+        rail_loads_w=rail_loads_w,
+        include_load_step=include_load_step,
+    )
 
 
 def parse_capacitance(val: str | None) -> float | None:

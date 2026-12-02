@@ -51,7 +51,7 @@ from engine.optimizer import compute_instant_optimizations, run_pareto_optimizat
 from engine.pcb_crosstalk import analyze_pcb_crosstalk
 from engine.pcb_physics import solve_pcb_thermal_and_pdn, solve_pcb_transient_thermal
 from engine.pdn_cavity import solve_pdn_cavity_resonance
-from engine.power_network import solve_power_network
+from engine.power_network import parse_workload_profile, solve_power_network
 from engine.power_tree import extract_power_tree, extract_regulator_subcircuit, simulate_power_sequencing
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
 from engine.schematic_synth import netlist_matches_sheets, synthesize_schematic_from_spice
@@ -246,6 +246,20 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             t_si_eff = min(175.0, amb_c + 0.65 * (tj_1 - amb_c))
             sp_feedback = run_spice_bundle(netlist, analyses=["OP"], temp_c=t_si_eff, vendor_lib=vendor_lib)
             op_fb = sp_feedback.get("op", {})
+            reg_temps_fb = {
+                str(h["des"]): float(h["tJunctionC"])
+                for h in (pcb_res.get("thermal", {}).get("hotspots") or [])
+                if h.get("des") and h.get("tJunctionC") is not None
+            }
+            if pt.get("edges"):
+                pn = solve_power_network(
+                    project,
+                    pt,
+                    req.get("railLoadsW"),
+                    req.get("rootVoltages"),
+                    req.get("regulatorParams"),
+                    reg_temps_c=reg_temps_fb,
+                )
             comp_pw_fb, pw_tags_fb = _merge_pn_powers(op_fb.get("componentPowerW", {}))
             pcb_fb = solve_pcb_thermal_and_pdn(
                 pcb_geom,
@@ -260,6 +274,7 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             pcb_res = pcb_fb
             et_info = {
                 "coupled": True,
+                "powerNetworkCoupled": bool(pn),
                 "iterations": 2,
                 "initialTjC": round(tj_1, 2),
                 "convergedTjC": round(tj_2, 2),
@@ -299,6 +314,33 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
         dfm = run_jlc_dfm_audit(project, op_res, pcb_res)
         pcb_env = {"ambientC": amb_c, "convectionH": conv_h, "copperOz": cu_oz}
         et_info["tsdTripped"] = bool(op_res.get("tsdTripped", False))
+        loop_stab = None
+        cand_regs = [
+            r for r in ((pn or {}).get("regulators") or []) if r.get("topology") in ("BUCK", "PMIC")
+        ]
+        if cand_regs:
+            cand_regs.sort(key=lambda r: -float(r.get("pOutW") or 0.0))
+            top_reg_des = str(cand_regs[0]["des"])
+        elif pt.get("edges"):
+            buck_edges = [e for e in pt["edges"] if str(e.get("topology") or "").upper() in ("BUCK", "PMIC")]
+            top_reg_des = str((buck_edges or pt["edges"])[0]["des"])
+        else:
+            top_reg_des = ""
+        if top_reg_des:
+            try:
+                sub_loop = extract_regulator_subcircuit(
+                    project,
+                    top_reg_des,
+                    netlist_text=netlist,
+                    rail_loads_w=req.get("railLoadsW"),
+                    include_load_step=True,
+                )
+                loop_stab = sub_loop.get("loopStability")
+            except Exception:
+                loop_stab = None
+        if not loop_stab:
+            loop_stab = compute_loop_stability(netlist)
+
         out_full = {
             "spice": spice_res,
             "pcbPhysics": pcb_res,
@@ -318,7 +360,7 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
                 data_rate_mbps=float(si_cfg.get("dataRateMbps", 480.0)),
             ),
             "emi": compute_conducted_emi(spice_res.get("tran", {}), netlist),
-            "loopStability": compute_loop_stability(netlist),
+            "loopStability": loop_stab,
             "busTiming": analyze_digital_bus_timing(project, netlist),
             "domains": slice_project_domains(project, netlist),
             "powerTree": pt,
@@ -626,9 +668,17 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
         project = req.get("project") or {}
         netlist = str(req.get("netlist") or project.get("spiceNetlist") or "")
         reg_des = str(req.get("regulatorDes") or req.get("des") or "")
-        res = extract_regulator_subcircuit(project, reg_des, netlist_text=netlist)
-        res["loopStability"] = compute_loop_stability(res["netlist"])
+        res = extract_regulator_subcircuit(
+            project,
+            reg_des,
+            netlist_text=netlist,
+            rail_loads_w=req.get("railLoadsW"),
+            include_load_step=True,
+        )
         return res
+
+    if action == "parse_workload_profile":
+        return parse_workload_profile(str(req.get("text") or ""))
 
     if action == "power_network":
         project = req.get("project") or {}

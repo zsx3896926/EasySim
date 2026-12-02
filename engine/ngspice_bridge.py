@@ -462,14 +462,18 @@ def run_ngspice_batch(
 
         env = os.environ.copy()
         env["PATH"] = str(exe.parent) + os.pathsep + env.get("PATH", "")
+        env["OMP_NUM_THREADS"] = "1"
+        cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         try:
             proc = subprocess.run(
                 [str(exe), "-n", "-b", str(cir_path)],
                 cwd=str(exe.parent),
                 env=env,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=timeout_s,
+                creationflags=cflags,
                 check=False,
             )
         except Exception:

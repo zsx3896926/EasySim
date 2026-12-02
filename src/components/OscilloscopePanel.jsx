@@ -584,6 +584,16 @@ export default function OscilloscopePanel({
             {loopStability ? (
               <>
                 <span className={`es-badge ${loopStability.status}`}>{loopStability.status}</span>
+                {loopStability.regulatorDes && (
+                  <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
+                    [{loopStability.regulatorDes}]
+                  </span>
+                )}
+                {loopStability.solverBackend && (
+                  <span className="es-badge PASS" style={{ fontSize: 9.5 }}>
+                    {loopStability.solverBackend.startsWith('ngspice') ? 'ngspice-AC' : '解析环路'}
+                  </span>
+                )}
                 <span>拓扑={loopStability.topology}</span>
                 <span>穿越频率 f_c={fmtFreq(loopStability.crossoverHz)}</span>
                 <span style={{ color: loopStability.phaseMarginDeg >= 45 ? 'var(--pass)' : 'var(--warn)', fontWeight: 700 }}>
@@ -591,6 +601,11 @@ export default function OscilloscopePanel({
                 </span>
                 <span>增益裕度 GM={loopStability.gainMarginDb} dB</span>
                 <span style={{ color: 'var(--text-muted)' }}>f_LC={fmtFreq(loopStability.fLcHz)}</span>
+                {loopStability.loadStep?.supported && (
+                  <span style={{ color: loopStability.loadStep.pass ? 'var(--pass)' : 'var(--warn)' }}>
+                    阶跃跌落 {loopStability.loadStep.droopMv}mV ({loopStability.loadStep.droopPct}%) / 过冲 {loopStability.loadStep.overshootMv}mV / 恢复 {loopStability.loadStep.settlingTimeUs}us
+                  </span>
+                )}
                 {onRunTdFra && (
                   <button
                     type="button"

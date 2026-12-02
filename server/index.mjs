@@ -1009,6 +1009,9 @@ const server = http.createServer(async (req, res) => {
         siConfig: body.siConfig || proj.siConfig,
         vendorLib: body.vendorLib || null,
         customSParams: body.customSParams || null,
+        railLoadsW: body.railLoadsW || null,
+        rootVoltages: body.rootVoltages || null,
+        regulatorParams: body.regulatorParams || null,
         solverEngine: body.solverEngine || 'easysim-mna',
       });
       sendJson(res, 200, result);
@@ -1586,6 +1589,7 @@ const server = http.createServer(async (req, res) => {
         project: proj,
         netlist: body.netlist || proj.spiceNetlist || '',
         regulatorDes: body.regulatorDes || body.des || '',
+        railLoadsW: body.railLoadsW || null,
       });
       sendJson(res, 200, result);
       return;
@@ -1601,6 +1605,17 @@ const server = http.createServer(async (req, res) => {
         powerTree: body.powerTree || null,
         railLoadsW: body.railLoadsW || null,
         rootVoltages: body.rootVoltages || null,
+        regulatorParams: body.regulatorParams || null,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/project/import-workload' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = await physics.call({
+        action: 'parse_workload_profile',
+        text: body.text || '',
       });
       sendJson(res, 200, result);
       return;

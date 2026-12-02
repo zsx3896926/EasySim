@@ -40,7 +40,7 @@ from engine.optimizer import compute_instant_optimizations, run_pareto_optimizat
 from engine.pcb_crosstalk import analyze_pcb_crosstalk
 from engine.pcb_physics import solve_pcb_thermal_and_pdn, solve_pcb_transient_thermal
 from engine.pdn_cavity import solve_pdn_cavity_resonance
-from engine.power_network import parse_resistance, solve_power_network
+from engine.power_network import parse_resistance, parse_workload_profile, solve_power_network
 from engine.power_tree import _is_power_net, analyze_enable_sources, estimate_ic_workload_power_w, extract_power_tree, extract_regulator_subcircuit, simulate_power_sequencing
 from engine.presets import ensure_sample_epro2_bundle, get_builtin_projects
 from engine.schematic_synth import synthesize_schematic_from_spice
@@ -1485,6 +1485,94 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
         u105_user = next(r for r in pn_user["regulators"] if r["des"] == "U105")
         self.assertEqual(u105_user["lossModel"]["source"], "user")
         self.assertLess(u105_user["pLossW"], u105_base["pLossW"])
+
+    def test_86_real_regulator_subcircuit_extracts_quadvision_passives(self):
+        """Verifies real L104/Cout/FB extraction and ngspice AC Middlebrook + load-step on QuadVision U105."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        sub = extract_regulator_subcircuit(qproj, "U105")
+        ep = sub["extractedPassives"]
+        self.assertIsNotNone(ep["inductor"])
+        self.assertEqual(ep["inductor"]["des"], "L104")
+        self.assertAlmostEqual(ep["inductor"]["lH"], 2.2e-6, delta=0.2e-6)
+        cout_des = {c["des"] for c in ep["cOutList"]}
+        self.assertIn("C121", cout_des)
+        self.assertGreater(ep["cOutTotalF"], 40e-6)
+        self.assertEqual(ep["divider"]["topDes"], "R112")
+        ls = sub["loopStability"]
+        self.assertGreater(ls["phaseMarginDeg"], 35.0)
+        if find_ngspice_binary() is not None:
+            self.assertEqual(ls["solverBackend"], "ngspice-44.2-ac-middlebrook")
+        st = sub["loadStep"]
+        self.assertTrue(st["supported"])
+        self.assertGreater(st["droopMv"], 0.0)
+        self.assertAlmostEqual(st["vSteadyV"], 0.965, delta=0.05)
+
+    def test_87_full_run_uses_real_regulator_loop_stability(self):
+        """Verifies full_run couples real extracted Buck subcircuit loopStability instead of generic 16.2deg proxy."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        out = dispatch_rpc({"action": "full_run", "project": qproj})
+        ls = out["loopStability"]
+        self.assertIn(ls.get("regulatorDes"), ("U102", "U105"))
+        self.assertGreater(ls["phaseMarginDeg"], 35.0)
+        self.assertTrue((ls.get("loadStep") or {}).get("supported"))
+        if find_ngspice_binary() is not None:
+            self.assertEqual(ls["solverBackend"], "ngspice-44.2-ac-middlebrook")
+
+    def test_88_electro_thermal_rds_temp_coupling(self):
+        """Verifies Rds(on)(Tj) & Cu DCR(Tj) temp scaling increases U105 loss at 100C and full_run couples powerNetwork."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        pt = extract_power_tree(qproj, qproj["spiceNetlist"])
+        pn_25 = solve_power_network(qproj, pt, reg_temps_c={"U105": 25.0})
+        pn_100 = solve_power_network(qproj, pt, reg_temps_c={"U105": 100.0})
+        u105_25 = next(r for r in pn_25["regulators"] if r["des"] == "U105")
+        u105_100 = next(r for r in pn_100["regulators"] if r["des"] == "U105")
+        self.assertGreater(u105_100["lossModel"]["tempScaleRds"], 1.30)
+        self.assertGreater(u105_100["pLossW"], u105_25["pLossW"])
+        out = dispatch_rpc({"action": "full_run", "project": qproj})
+        self.assertTrue(out["electroThermal"].get("powerNetworkCoupled"))
+        u105_full = next(r for r in out["powerNetwork"]["regulators"] if r["des"] == "U105")
+        self.assertGreater(u105_full["lossModel"].get("tJunctionUsedC", 25.0), 50.0)
+
+    def test_89_parse_workload_profile_csv_and_json(self):
+        """Verifies parse_workload_profile handles CSV with optional EN timings and JSON payloads."""
+        csv_txt = "# power profile\nrail,power_w,en_net,en_ms\nVCCINT_1V0_FPGA,3.2W,EN_1V0_FPGA,7.5ms\nVDD_0V9_SOC,2.1\n"
+        parsed_csv = parse_workload_profile(csv_txt)
+        self.assertEqual(parsed_csv["railLoadsW"]["VCCINT_1V0_FPGA"], 3.2)
+        self.assertEqual(parsed_csv["railLoadsW"]["VDD_0V9_SOC"], 2.1)
+        self.assertEqual(parsed_csv["enableTimingMs"]["EN_1V0_FPGA"], 7.5)
+        json_txt = json.dumps({"railLoadsW": {"VCC_3V3_SYS": 0.9}, "enableTimingMs": {"EN_3V3_SYS": 6.5}})
+        parsed_json = parse_workload_profile(json_txt)
+        self.assertEqual(parsed_json["railLoadsW"]["VCC_3V3_SYS"], 0.9)
+        self.assertEqual(parsed_json["enableTimingMs"]["EN_3V3_SYS"], 6.5)
+
+    def test_90_user_workload_import_updates_power_network_and_confidence(self):
+        """Verifies passing user railLoadsW overrides loadSource='user' and improves simulation confidence score."""
+        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
+        if not real_12l.is_file():
+            self.skipTest("QuadVision 12L board fixture missing")
+        qproj = ingest_jlceda_path(real_12l)
+        base_out = dispatch_rpc({"action": "full_run", "project": qproj})
+        user_loads = {
+            "VCCINT_1V0_FPGA": 3.1,
+            "VDD_0V9_SOC": 2.3,
+            "VCC_5V0_SYS": 1.2,
+            "VCC_3V3_SYS": 0.6,
+            "VCC_1V8_SYS": 0.7,
+            "VDD_1V35_DDR3L": 1.1,
+        }
+        user_out = dispatch_rpc({"action": "full_run", "project": qproj, "railLoadsW": user_loads})
+        u105_u = next(r for r in user_out["powerNetwork"]["regulators"] if r["des"] == "U105")
+        self.assertEqual(u105_u["loadSource"], "user")
+        self.assertGreater(user_out["confidence"]["score"], base_out["confidence"]["score"])
 
 
 if __name__ == "__main__":

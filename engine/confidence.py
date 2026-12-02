@@ -18,6 +18,9 @@ def assess_confidence(
     items: list[dict[str, Any]] = []
 
     # 1. Thermal domain
+    pn_regs = (full.get("powerNetwork") or {}).get("regulators") or []
+    user_load_regs = sum(1 for r in pn_regs if r.get("loadSource") == "user")
+    has_user_loads = bool(pn_regs) and (user_load_regs / len(pn_regs) >= 0.5)
     hotspots = (full.get("pcbPhysics") or {}).get("thermal", {}).get("hotspots") or []
     top5 = hotspots[:5]
     est_inputs = [
@@ -27,7 +30,9 @@ def assess_confidence(
     ]
     for h in top5:
         if h.get("powerSource") == "powerNetwork":
-            est_inputs.append(f"{h.get('des','?')} {h.get('powerW',0)}W (powerNetwork 损耗推算，下游数字负载仍为估算)")
+            est_inputs.append(
+                f"{h.get('des','?')} {h.get('powerW',0)}W ({'用户功耗表+热耦损耗推导' if has_user_loads else 'powerNetwork 损耗推算，下游数字负载仍为估算'})"
+            )
     top_src = hotspots[0].get("powerSource") if hotspots else "default"
     if top_src in ("workloadEstimate", "default"):
         th_level = "LOW"
@@ -36,9 +41,13 @@ def assess_confidence(
         th_basis = "最高热点功耗由查表或默认值估算，无 SPICE 或实测功耗"
     elif est_inputs:
         th_level = "MEDIUM"
-        th_score = 55
-        th_band = "结温温升 +-30%"
-        th_basis = "主热源由 SPICE 或电源网络功率流推导，部分器件含估算负载"
+        th_score = 62 if has_user_loads else 55
+        th_band = "结温温升 +-20%" if has_user_loads else "结温温升 +-30%"
+        th_basis = (
+            "热功耗由用户导入功耗表与电热损耗耦合推导，仍不含实际风道标定"
+            if has_user_loads
+            else "主热源由 SPICE 或电源网络功率流推导，部分器件含估算负载"
+        )
     else:
         th_level = "MEDIUM"
         th_score = 62
@@ -59,6 +68,8 @@ def assess_confidence(
     model_sources = full.get("modelSources") or {}
     has_vendor = int(model_sources.get("vaultModelCount", 0)) > 0 or bool(model_sources.get("requestVendorLib"))
     has_macro = bool(re.search(r"\b(?:BUCK_CTRL|LDO)\b|^\s*B\S+", netlist_text or "", re.I | re.M))
+    ls_backend = str((full.get("loopStability") or {}).get("solverBackend") or "")
+    has_ngspice_loop = ls_backend.startswith("ngspice")
     if has_vendor:
         sp_level = "MEDIUM"
         sp_score = 75
@@ -74,6 +85,9 @@ def assess_confidence(
         sp_score = 64
         sp_basis = "纯无源/标准二极管 MNA 求解"
         sp_note = "缺少实测瞬态开关寄生校准"
+    if has_ngspice_loop:
+        sp_score = min(85, sp_score + 5)
+        sp_basis = f"{sp_basis}; 单路真实子电路 ngspice AC 环路仿真生效"
     items.append({
         "domain": "spice",
         "label": "SPICE 工作点与瞬态",
@@ -90,7 +104,12 @@ def assess_confidence(
     computed_rails = [r for r in rails if r.get("voltageSource") in ("op", "powerNet")]
     name_rails = [r.get("name", "") for r in rails if r.get("voltageSource") not in ("op", "powerNet")]
     frac_computed = (len(computed_rails) / len(rails)) if rails else 0.0
-    if frac_computed >= 0.5:
+    if has_user_loads and frac_computed >= 0.5:
+        pt_level = "HIGH" if frac_computed >= 0.85 else "MEDIUM"
+        pt_score = 78
+        pt_basis = f"{len(computed_rails)}/{max(1, len(rails))} 轨分压实算，且 {user_load_regs}/{len(pn_regs)} 路采用导入功耗表"
+        pt_note = f"已导入用户功耗表覆盖 {user_load_regs}/{len(pn_regs)} 路负载估值"
+    elif frac_computed >= 0.5:
         pt_level = "MEDIUM"
         pt_score = 60
         pt_basis = f"{len(computed_rails)}/{max(1, len(rails))} 条电源轨已由 SPICE OP 或反馈分压网络实算"
