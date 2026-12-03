@@ -11,7 +11,7 @@ import re
 from collections import defaultdict
 from typing import Any
 
-from engine.power_tree import GND_SET, _infer_rail_voltage
+from engine.power_tree import GND_SET, _infer_explicit_rail_voltage, _infer_rail_voltage
 
 VREF_TABLE: dict[str, float] = {
     "TPS54560": 0.8, "TPS54302": 0.596, "MP2315": 0.791, "SY8089": 0.6,
@@ -355,6 +355,7 @@ def solve_power_network(
             "toRail": tr,
             "vldoinNet": vldoin_net,
             "vName": round(v_name, 3),
+            "vDesignTarget": _infer_explicit_rail_voltage(tr),
             "vSet": round(v_set, 3),
             "vSetSource": v_set_src,
             "divider": divider,
@@ -500,6 +501,7 @@ def solve_power_network(
             "toRail": r["toRail"],
             "vIn": r["vIn"],
             "vName": r["vName"],
+            "vDesignTarget": r["vDesignTarget"],
             "vSet": r["vSet"],
             "vSetSource": r["vSetSource"],
             "divider": r["divider"],

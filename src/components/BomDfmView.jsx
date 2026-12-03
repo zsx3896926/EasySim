@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  ArrowRight,
   ArrowSquareOut,
   CheckCircle,
   DownloadSimple,
@@ -11,6 +10,31 @@ import {
   UploadSimple,
   Warning,
 } from '@phosphor-icons/react';
+import { signoffMetrics } from '../signoffStatus.js';
+import { buildReportEvidence, evidenceDisclaimer, evidenceStatusLabels, diagnoseBuckReport, describeBuckRow, compareBaseline, splitEvidence } from '../reportEvidence.js';
+
+function EvidenceList({ items, onAction }) {
+  return (
+    <ul className="es-evidence-list">
+      {items.map((item, index) => {
+        const action = onAction(item);
+        return (
+          <li key={`${item.id}-${index}`}>
+            <div className="es-evidence-result">
+              <span className={`es-badge ${item.status === 'INFO' ? 'PENDING' : item.status}`}>{evidenceStatusLabels[item.status] || item.status}</span>
+              <strong>{item.title}</strong><span className="es-evidence-value">{item.value}</span>
+            </div>
+            <p className="es-evidence-basis">{item.basis}</p>
+            <div className="es-evidence-next">
+              <p>{item.next}</p>
+              {action && <button className="es-btn-subtle" type="button" onClick={action.run}>{action.label}</button>}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 const ECO_TITLE_ZH = {
   'Bulk caps plus thermal ECO': '输出电容扩容 + 局部散热强化',
@@ -58,6 +82,10 @@ function formatEcoSummary(summary) {
 
 export default function BomDfmView({
   project,
+  simulationStatus = 'idle',
+  signoff,
+  curMetrics: overviewMetrics,
+  fullResult,
   spiceOp,
   pcbPhysics,
   siResult,
@@ -107,6 +135,8 @@ export default function BomDfmView({
 }) {
   const [subTab, setSubTab] = useState('overview'); // 'overview' | 'power' | 'autofix' | 'bom'
   const [bomQuery, setBomQuery] = useState('');
+  const [benchReport, setBenchReport] = useState(null);
+  const [benchError, setBenchError] = useState('');
   const [measId, setMeasId] = useState('');
   const [measQty, setMeasQty] = useState('opNode:VOUT');
   const [measVal, setMeasVal] = useState('');
@@ -134,15 +164,34 @@ export default function BomDfmView({
     );
   }, [bom, bomQuery]);
 
-  const curMetrics = {
-    maxTjC: Number(pcbPhysics?.thermal?.maxJunctionC ?? 25),
-    totalPowerMw: Number(((spiceOp?.totalPowerW || 0) * 1000).toFixed(1)),
-    pdnPeakZOhm: Number(pcbPhysics?.pdnImpedance?.peakZOhm ?? 0),
-    siMismatchPct: Number(siResult?.results?.mismatchPct ?? 0),
-    emiMarginDb: Number(emiResult?.marginDb ?? 0),
-    phaseMarginDeg: Number(loopStability?.phaseMarginDeg ?? 60),
-    bomCostCny: Number(bomCost?.totalCostCny ?? 0),
+  const curMetrics = overviewMetrics ?? signoffMetrics({ spiceOp, pcbPhysics, siResult, emiResult, loopStability, bomCost });
+  const evidence = signoff ? buildReportEvidence({ run: fullResult, metrics: curMetrics, signoff, allRegAudit, bomCost,
+    schematicDesignators: (project?.sheets || []).flatMap((sheet) => (sheet.parts || []).map(({ des }) => des).filter(Boolean)),
+  }) : [];
+  const { attention, other } = splitEvidence(evidence);
+  const orderedEvidence = [...attention, ...other];
+  const evidenceInput = fullResult?.evidenceInputs;
+  const benchMismatch = benchReport ? diagnoseBuckReport(benchReport, project?.sourceSha256, evidenceInput) : null;
+  const attachedBench = benchMismatch ? null : benchReport;
+  const reportNote = attachedBench
+    ? '附有用户导入的原始记录索引和对照结果；未独立复核记录，不可作为硬件签核。'
+    : evidenceDisclaimer;
+  const importBuckReport = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      if (file.size > 1_000_000) throw new Error('文件超过 1 MB');
+      const record = JSON.parse(await file.text());
+      const issue = diagnoseBuckReport(record, project?.sourceSha256, evidenceInput);
+      if (issue) throw new Error(issue.message);
+      setBenchReport(record);
+      setBenchError('');
+    } catch (error) {
+      setBenchError(`未关联记录：${error instanceof SyntaxError ? '文件不是有效的 JSON。' : error.message}`);
+    }
   };
+  const reportConclusion = signoff?.issueCount > 0 ? '待核查' : signoff?.missingCount > 0 ? '评估未完成' : '仿真检查通过';
 
   const diffRows = baselineSnapshot
     ? [
@@ -195,12 +244,15 @@ export default function BomDfmView({
           after: curMetrics.bomCostCny,
           betterLower: true,
         },
-      ]
+      ].filter((row) => Number.isFinite(row.before) && Number.isFinite(row.after))
     : [];
 
-  const tjDelta = baselineSnapshot ? curMetrics.maxTjC - Number(baselineSnapshot.maxTjC) : 0;
-  const pmDelta = baselineSnapshot ? curMetrics.phaseMarginDeg - Number(baselineSnapshot.phaseMarginDeg) : 0;
-  const bomDelta = baselineSnapshot ? curMetrics.bomCostCny - Number(baselineSnapshot.bomCostCny) : 0;
+  const delta = (key) => Number.isFinite(curMetrics[key]) && Number.isFinite(baselineSnapshot?.[key])
+    ? curMetrics[key] - baselineSnapshot[key]
+    : 0;
+  const tjDelta = delta('maxTjC');
+  const pmDelta = delta('phaseMarginDeg');
+  const bomDelta = delta('bomCostCny');
   const pendingCount = (autoFixResult?.pendingDecisions || []).filter((p) => !p.resolvedChoice).length;
   const findingCount = consistency?.findings?.length || 0;
 
@@ -239,16 +291,13 @@ export default function BomDfmView({
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
-    const diffHtml = diffRows
-      .map((r) => {
-        const delta = Number(r.after) - Number(r.before);
-        const improved = r.betterLower ? delta < -1e-3 : delta > 1e-3;
-        const regressed = r.betterLower ? delta > 1e-3 : delta < -1e-3;
-        const cls = improved ? 'pass' : regressed ? 'crit' : 'neu';
-        const dStr = `${delta >= 0 ? '+' : ''}${delta.toFixed(2)} ${r.unit}`;
-        return `<tr><td>${esc(r.label)}</td><td>${Number(r.before).toFixed(2)} ${esc(r.unit)}</td><td><strong>${Number(r.after).toFixed(2)} ${esc(r.unit)}</strong></td><td class="${cls}">${esc(dStr)}</td></tr>`;
-      })
-      .join('');
+    const benchHtml = attachedBench ? `<h2>Buck 用户台架对照</h2><p>${esc(attachedBench.boardUnit)} / ${esc(attachedBench.recordedAt)} / ${esc(attachedBench.regulator)}</p><ul>${attachedBench.rows.map((r) => `<li>${esc(describeBuckRow(r))} ${esc(r.evidence?.instrument || '')} ${esc(r.evidence?.location || '')} ${esc(r.evidence?.artifact || '')} ${esc(r.evidence?.artifactSha256 || '')}</li>`).join('')}</ul>` : '';
+    const evidenceHtml = orderedEvidence.map((item) => `<tr><td>${esc(item.title)}</td><td>${esc(evidenceStatusLabels[item.status] || item.status)}</td><td>${esc(item.value)}</td><td>${esc(item.basis)}</td><td>${esc(item.next)}</td></tr>`).join('');
+    const diffHtml = diffRows.map((r) => {
+      const { before, after, change, trend } = compareBaseline(r);
+      const cls = { improved: 'pass', regressed: 'crit', neutral: 'neu' }[trend];
+      return `<tr><td>${esc(r.label)}</td><td>${esc(before)}</td><td><strong>${esc(after)}</strong></td><td class="${cls}">${esc(change)}</td></tr>`;
+    }).join('');
     const dfmHtml = (dfmChecks || [])
       .map(
         (c) =>
@@ -281,7 +330,7 @@ export default function BomDfmView({
       .map((b) => {
         const pwr = powerMap[b.des] ?? powerMap[`X_${b.des}`] ?? 0;
         const hs = hotspots.find((h) => h.des === b.des);
-        return `<tr><td><strong>${esc(b.des)}</strong></td><td>${esc(b.val)}</td><td>${esc(b.mpn || b.val)}</td><td>${esc(b.pkg)}</td><td>${esc(b.lcsc || '-')}</td><td>${(pwr * 1000).toFixed(1)} mW</td><td>${hs ? `${hs.tJunctionC.toFixed(1)} °C` : '--'}</td><td><span class="badge ${esc(hs?.status || 'PASS')}">${esc(hs?.status || 'PASS')}</span></td></tr>`;
+        return `<tr><td><strong>${esc(b.des)}</strong></td><td>${esc(b.val)}</td><td>${esc(b.mpn || b.val)}</td><td>${esc(b.pkg)}</td><td>${esc(b.lcsc || '-')}</td><td>${(pwr * 1000).toFixed(1)} mW</td><td>${hs ? `${hs.tJunctionC.toFixed(1)} °C` : '--'}</td><td><span class="badge ${esc(hs?.status || '未评估')}">${esc(hs?.status || '未评估')}</span></td></tr>`;
       })
       .join('');
 
@@ -289,7 +338,7 @@ export default function BomDfmView({
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<title>${esc(project.name)} - EasySim 多物理场工程签核报告</title>
+<title>${esc(project.name)} - EasySim 投板前仿真检查报告</title>
 <style>
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #0f172a; max-width: 1020px; margin: 24px auto; padding: 0 20px; line-height: 1.5; }
   h1 { font-size: 20px; border-bottom: 2px solid #2563eb; padding-bottom: 8px; }
@@ -309,9 +358,14 @@ export default function BomDfmView({
 </style>
 </head>
 <body>
-  <h1>EasySim 智仿 多物理场工程签核交付报告</h1>
+  <h1>EasySim 智仿 投板前仿真检查报告</h1>
+  <p><strong>${esc(reportConclusion)}</strong>：${esc(reportNote)}</p>
   <div class="meta">
     <div><strong>工程名称:</strong> ${esc(project.name)}</div>
+    <div><strong>原工程 SHA-256:</strong> ${esc(project.sourceSha256 || '未记录')}</div>
+    <div><strong>模型几何与 BOM SHA-256:</strong> ${esc(evidenceInput?.geometrySha256 || '未记录')}</div>
+    <div><strong>仿真网表 SHA-256:</strong> ${esc(evidenceInput?.netlistSha256 || '未记录')}</div>
+    <div><strong>器件模型库 SHA-256:</strong> ${esc(evidenceInput?.vendorLibrarySha256 || '无自定义模型库')}</div>
     <div><strong>板框层数:</strong> ${esc(project.pcb?.wMm)}x${esc(project.pcb?.hMm)}mm / ${esc(project.pcb?.layerCount || 2)}层</div>
     <div><strong>最高结温:</strong> ${esc(th.maxJunctionC ?? '--')} °C</div>
     <div><strong>特性阻抗:</strong> ${esc(si.zActualOhm ?? '--')} Ω (偏差 ${esc(si.mismatchPct ?? '--')}%)</div>
@@ -320,8 +374,11 @@ export default function BomDfmView({
     ${etSummaryLine}
   </div>
   ${diffRows.length ? `<h2>1. 基线 vs 当前优化对比</h2><table><thead><tr><th>KPI 指标</th><th>初始基线</th><th>当前结果</th><th>优化变化</th></tr></thead><tbody>${diffHtml}</tbody></table>` : ''}
-  <h2>2. 嘉立创 DFM 与物理门禁签核</h2>
-  <table><thead><tr><th>状态</th><th>域</th><th>检查项</th><th>实测值</th><th>工程说明</th></tr></thead><tbody>${dfmHtml}</tbody></table>
+  <h2>结果依据与建议验证</h2>
+  <table><thead><tr><th>检查项</th><th>状态</th><th>模型/规则结果</th><th>依据与输入</th><th>下一步验证</th></tr></thead><tbody>${evidenceHtml}</tbody></table>
+  ${benchHtml}
+  <h2>2. 嘉立创 DFM 与物理检查</h2>
+  <table><thead><tr><th>状态</th><th>域</th><th>检查项</th><th>模型/规则结果</th><th>工程说明</th></tr></thead><tbody>${dfmHtml}</tbody></table>
   <h2>3. 立创商城 BOM 与电热降额明细</h2>
   <table><thead><tr><th>位号</th><th>参数</th><th>MPN</th><th>封装</th><th>立创 C号</th><th>功耗</th><th>结温</th><th>状态</th></tr></thead><tbody>${bomHtml}</tbody></table>
   ${auditHtmlSection}
@@ -344,12 +401,17 @@ export default function BomDfmView({
     const pdn = pcbPhysics?.pdn || {};
     const si = siResult?.results || {};
     const md = [
-      `# EasySim 智仿 工程多物理场仿真签核报告`,
+      `# EasySim 智仿 投板前仿真检查报告`,
       ``,
+      `- **结论**: ${reportConclusion}。${reportNote}`,
       `- **工程名称**: ${project.name}`,
+      `- **原工程 SHA-256**: ${project.sourceSha256 || '未记录'}`,
+      `- **模型几何与 BOM SHA-256**: ${evidenceInput?.geometrySha256 || '未记录'}`,
+      `- **仿真网表 SHA-256**: ${evidenceInput?.netlistSha256 || '未记录'}`,
+      `- **器件模型库 SHA-256**: ${evidenceInput?.vendorLibrarySha256 || '无自定义模型库'}`,
       `- **工程描述**: ${project.subtitle || '--'}`,
       `- **PCB 规格**: ${project.pcb?.wMm || '--'} x ${project.pcb?.hMm || '--'} mm, ${project.pcb?.layerCount || 2} 层板`,
-      `- **SPICE 直流工作点**: ${spiceOp?.converged ? '收敛 (CONVERGED)' : '步进收敛'} | 整板功耗 ${((spiceOp?.totalPowerW || 0) * 1000).toFixed(1)} mW`,
+      `- **SPICE 直流工作点**: ${spiceOp?.converged ? '收敛 (CONVERGED)' : spiceOp ? '未收敛' : '未评估'} | 整板功耗 ${((spiceOp?.totalPowerW || 0) * 1000).toFixed(1)} mW`,
       `- **最高芯片结温**: ${th.maxJunctionC ?? '--'} °C (板面峰值 ${th.maxBoardC ?? '--'} °C)`,
       `- **电源最大压降**: ${pdn.maxDropMv ?? '--'} mV`,
       `- **嘉立创叠层特性阻抗**: ${si.zActualOhm ?? '--'} Ω (目标 ${si.zTargetOhm ?? '--'} Ω, 偏差 ${si.mismatchPct ?? '--'}%)`,
@@ -365,10 +427,28 @@ export default function BomDfmView({
       ...bom.map((b) => {
         const pwr = powerMap[b.des] ?? powerMap[`X_${b.des}`] ?? 0;
         const hs = hotspots.find((h) => h.des === b.des);
-        return `| ${b.des} | ${b.val} | ${b.mpn || b.val} | ${b.pkg} | ${b.lcsc || '-'} | ${(pwr * 1000).toFixed(1)} | ${hs ? hs.tJunctionC.toFixed(1) : '--'} | ${hs ? hs.status : 'PASS'} |`;
+        return `| ${b.des} | ${b.val} | ${b.mpn || b.val} | ${b.pkg} | ${b.lcsc || '-'} | ${(pwr * 1000).toFixed(1)} | ${hs ? hs.tJunctionC.toFixed(1) : '--'} | ${hs ? hs.status : '未评估'} |`;
       }),
       ``,
-      `## 3. 嘉立创制造与仿真签核检查项`,
+      ...(diffRows.length ? [
+        `## 基线与当前对比`,
+        `| 指标 | 基线 | 当前 | 变化量 |`,
+        `|---|---|---|---|`,
+        ...diffRows.map((r) => {
+          const { before, after, change } = compareBaseline(r);
+          return `| ${r.label} | ${before} | ${after} | ${change} |`;
+        }),
+        ``,
+      ] : []),
+      `## 结果依据与建议验证`,
+      ...orderedEvidence.map((item) => `- ${item.title} [${evidenceStatusLabels[item.status] || item.status}]：${item.value}。依据：${item.basis}。下一步：${item.next}`),
+      ``,
+      ...(attachedBench ? [
+        `## Buck 用户台架对照：${attachedBench.boardUnit} / ${attachedBench.recordedAt} / ${attachedBench.regulator}`,
+        ...attachedBench.rows.map((r) => `- ${describeBuckRow(r)} ${r.evidence?.instrument || ''} ${r.evidence?.location || ''} ${r.evidence?.artifact || ''} ${r.evidence?.artifactSha256 || ''}`),
+        ``,
+      ] : []),
+      `## 3. 嘉立创制造与仿真检查项`,
       ...(dfmChecks || []).map((c) => `- **[${c.status}] ${c.category} - ${c.title}**: ${c.measured} (${c.detail})`),
       ...(allRegAudit?.regulators?.length
         ? [
@@ -405,66 +485,76 @@ export default function BomDfmView({
     URL.revokeObjectURL(url);
   };
 
-  const alertChecks = useMemo(
-    () => (dfmChecks || []).filter((c) => c.status === 'CRITICAL' || c.status === 'FAIL' || c.status === 'WARN'),
-    [dfmChecks]
-  );
+  if (!project || !signoff) {
+    const [label, message] = !project
+      ? ['未加载工程', '选择或导入工程后运行仿真，才能查看体检结果和投板就绪度。']
+      : simulationStatus === 'running'
+        ? ['仿真中', '正在计算当前工程的体检结果，完成后才会评估投板就绪度。']
+        : simulationStatus === 'failed'
+          ? ['仿真失败', '本次联仿没有生成体检结果。请查看错误提示后重试。']
+          : ['未仿真', '当前工程尚无联仿结果。运行仿真后查看体检结果。'];
+    return (
+      <div className="es-panel" style={{ flex: 1, minHeight: 0, background: 'var(--bg-canvas)' }}>
+        <div className="es-view-wrap">
+          <div className="es-signoff-container">
+            <section className="es-hero-banner">
+              <div role="status">
+                <div className="es-hero-title">
+                  <span>{project?.name || '电路工程体检'}</span>
+                  <span className={`es-badge ${project && simulationStatus === 'failed' ? 'CRITICAL' : 'PENDING'}`}>{label}</span>
+                </div>
+                <div className="es-hero-sub">{message}</div>
+              </div>
+              <div className="es-hero-actions">
+                {!project && onOpenImport && (
+                  <button type="button" className="es-btn" onClick={onOpenImport}>
+                    <UploadSimple size={14} /> 导入 .epro2
+                  </button>
+                )}
+                {project && onRunSim && simulationStatus !== 'running' && (
+                  <button type="button" className="es-btn-primary" onClick={onRunSim} disabled={simRunning}>
+                    <Play size={14} /> {simulationStatus === 'failed' ? '重试仿真' : '运行联仿'}
+                  </button>
+                )}
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
-  const readinessGates = useMemo(() => {
-    const basicPct = Number(bomCost?.basicRatioPct || 0);
-    const siMis = Math.abs(Number(curMetrics.siMismatchPct || 0));
-    const confScore = Number(confidence?.score || 0);
-    const loopOk = allRegAudit
-      ? allRegAudit.criticalCount === 0 && allRegAudit.warnCount === 0
-      : curMetrics.phaseMarginDeg >= 45;
-    const loopWarn = allRegAudit
-      ? allRegAudit.criticalCount === 0 && allRegAudit.warnCount > 0
-      : curMetrics.phaseMarginDeg >= 30 && curMetrics.phaseMarginDeg < 45;
+  const { gates } = signoff;
+  const metricLabel = (value, digits, unit) => Number.isFinite(value) ? `${value.toFixed(digits)}${unit}` : '未评估';
+  const hasAudit = Boolean(allRegAudit?.regulators?.length);
+  const loopLabel = hasAudit ? `${allRegAudit.passCount}/${allRegAudit.regulators.length} 通过` : metricLabel(curMetrics.phaseMarginDeg, 1, '°');
+  const basicLabel = metricLabel(bomCost?.totalCount > 0 ? bomCost.basicRatioPct : null, 0, '%');
+  const readinessGates = [
+    { id: 'thermal', label: '热降额安全', detail: metricLabel(curMetrics.maxTjC, 1, '°C'), onClick: () => onNavigateTab?.('PCB_PHYS') },
+    { id: 'loop', label: '环路稳定裕度', detail: loopLabel, onClick: () => setSubTab('power') },
+    { id: 'si', label: '层叠阻抗匹配', detail: metricLabel(Number.isFinite(curMetrics.siMismatchPct) ? Math.abs(curMetrics.siMismatchPct) : null, 1, '% 偏差'), onClick: () => onNavigateTab?.('JLC_SI') },
+    { id: 'bom', label: '立创基础库覆盖', detail: basicLabel, onClick: () => setSubTab('bom') },
+    { id: 'conf', label: '仿真可信度', detail: metricLabel(confidence?.score, 0, '/100'), onClick: () => setSubTab('autofix') },
+  ];
+  const heroLabel = signoff.issueCount > 0 ? '待核查' : signoff.missingCount > 0 ? '评估未完成' : '仿真检查通过';
+  const heroHeadline = signoff.status === 'PASS'
+    ? '当前仿真检查通过；投板前仍需完成实板验证。'
+    : [
+        signoff.issueCount > 0 ? `${signoff.issueCount} 项检查需核查。` : '',
+        signoff.missingCount > 0 ? `${signoff.missingCount} 项未评估。` : '',
+        (signoff.emi === 'WARN' || signoff.emi === 'CRITICAL') && Number.isFinite(curMetrics.emiMarginDb)
+          ? `传导 EMI 裕量 ${curMetrics.emiMarginDb.toFixed(2)} dB。` : '',
+      ].join('');
 
-    return [
-      {
-        id: 'thermal',
-        label: '热降额安全',
-        status: curMetrics.maxTjC <= 95 ? 'PASS' : curMetrics.maxTjC <= 105 ? 'WARN' : 'CRITICAL',
-        detail: `${curMetrics.maxTjC.toFixed(1)}°C`,
-        onClick: () => onNavigateTab && onNavigateTab('PCB_PHYS'),
-      },
-      {
-        id: 'loop',
-        label: '环路稳定裕度',
-        status: loopOk ? 'PASS' : loopWarn ? 'WARN' : 'CRITICAL',
-        detail: allRegAudit ? `${allRegAudit.passCount}/${allRegAudit.regulators?.length || 0}` : `${curMetrics.phaseMarginDeg.toFixed(1)}°`,
-        onClick: () => setSubTab('power'),
-      },
-      {
-        id: 'si',
-        label: '层叠阻抗匹配',
-        status: siMis <= 5 ? 'PASS' : siMis <= 10 ? 'WARN' : 'CRITICAL',
-        detail: `${siMis.toFixed(1)}% 偏差`,
-        onClick: () => onNavigateTab && onNavigateTab('JLC_SI'),
-      },
-      {
-        id: 'bom',
-        label: '立创基础库覆盖',
-        status: basicPct >= 75 ? 'PASS' : 'WARN',
-        detail: `${basicPct.toFixed(0)}%`,
-        onClick: () => setSubTab('bom'),
-      },
-      {
-        id: 'conf',
-        label: '仿真可信度',
-        status: confScore >= 70 ? 'PASS' : confScore >= 50 ? 'WARN' : 'CRITICAL',
-        detail: `${confScore}/100`,
-        onClick: () => setSubTab('autofix'),
-      },
-    ];
-  }, [bomCost, curMetrics, confidence, allRegAudit, onNavigateTab]);
-
-  const readyPassCount = readinessGates.filter((g) => g.status === 'PASS').length;
-
-  const heroHeadline = alertChecks.length === 0
-    ? '整板热耗、电源完整性、阻抗与可制造性核查全部通过，可直接归档或导出贴片。'
-    : `检出 ${alertChecks.length} 项待核查风险，最高结温 ${curMetrics.maxTjC.toFixed(1)} °C，可一键定位画布或使用下方 AI 约束改板优化。`;
+  const evidenceAction = (item) => {
+    if (item.des && onLocateTarget) return { label: `定位 ${item.des}`, run: () => onLocateTarget(item.des, item.workspace) };
+    if (item.id === 'thermal' && onNavigateTab) return { label: '打开热场', run: () => onNavigateTab('PCB_PHYS') };
+    if (item.id === 'si' && onNavigateTab) return { label: '核对层叠', run: () => onNavigateTab('JLC_SI') };
+    if (item.id === 'emi' && onNavigateTab) return { label: '查看原理图', run: () => onNavigateTab('SCH_SPICE') };
+    if (item.id === 'bom') return { label: '查看 BOM', run: () => setSubTab('bom') };
+    if (item.id === 'loop') return { label: '查看电源分析', run: () => setSubTab('power') };
+    return null;
+  };
 
   const canvasPane = (
     <div className="es-panel" style={{ flex: 1, minHeight: 0, overflow: 'hidden', background: 'var(--bg-canvas)' }}>
@@ -475,9 +565,7 @@ export default function BomDfmView({
             <div style={{ minWidth: 0, flex: '1 1 380px' }}>
               <div className="es-hero-title">
                 <span>{project?.name || '电路工程体检'}</span>
-                <span className={`es-badge ${alertChecks.some((c) => c.status === 'CRITICAL' || c.status === 'FAIL') ? 'CRITICAL' : alertChecks.length > 0 ? 'WARN' : 'PASS'}`}>
-                  {alertChecks.length > 0 ? `${alertChecks.length} 项待关注` : '全项通过'}
-                </span>
+                <span className={`es-badge ${signoff.status}`} role="status">{heroLabel}</span>
                 {ecoDiff && ecoDiff.totalChanges > 0 && (
                   <span className="es-chip active" style={{ height: 22, padding: '0 8px', fontSize: 11 }}>
                     ECO 改{ecoDiff.modifiedParts?.length || 0}/增{ecoDiff.addedParts?.length || 0}
@@ -488,7 +576,10 @@ export default function BomDfmView({
                 {project?.pcb ? `${project.pcb.wMm} x ${project.pcb.hMm} mm  ` : ''}
                 {project?.pcb ? `${project.pcb.layerCount || 2} 层板  ` : ''}
                 {`${bom.length} 颗器件  `}
-                {heroHeadline}
+                {heroHeadline} <a href="#es-report-evidence" className="es-evidence-link" onClick={() => {
+                  const details = document.getElementById('es-report-evidence');
+                  if (details) details.open = true;
+                }}>查看全部依据与台架记录</a>
               </div>
             </div>
 
@@ -528,6 +619,17 @@ export default function BomDfmView({
             </div>
           </section>
 
+          <section className="es-card es-evidence-card" aria-labelledby="es-triage-heading">
+            <div className="es-card-head">
+              <div>
+                <h2 id="es-triage-heading" className="es-card-title">优先排查</h2>
+                <p className="es-card-desc">先看未达标，再核查异常或补齐未评估项。以下为模型或规则结果。</p>
+              </div>
+            </div>
+            {attention.length ? <EvidenceList items={attention} onAction={evidenceAction} />
+              : <p className="es-card-desc">当前没有未达标、待核查或未评估项；投板前仍需实板验证。</p>}
+          </section>
+
           {/* 4-Card Airy Executive KPI Grid (Clickable) */}
           <div className="es-kpi-grid">
             <div
@@ -537,12 +639,12 @@ export default function BomDfmView({
             >
               <div className="es-kpi-title">
                 <span>最高结温</span>
-                <span className={`es-badge ${curMetrics.maxTjC <= 95 ? 'PASS' : curMetrics.maxTjC <= 105 ? 'WARN' : 'CRITICAL'}`}>
-                  {curMetrics.maxTjC <= 95 ? '安全余量' : curMetrics.maxTjC <= 105 ? '降额预警' : '过温告警'}
+                <span className={`es-badge ${gates.thermal}`}>
+                  {{ PASS: '安全余量', WARN: '降额预警', CRITICAL: '过温告警', PENDING: '未评估' }[gates.thermal]}
                 </span>
               </div>
               <div className="es-kpi-num" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span>{curMetrics.maxTjC.toFixed(1)} °C</span>
+                <span>{Number.isFinite(curMetrics.maxTjC) ? metricLabel(curMetrics.maxTjC, 1, ' °C') : '—'}</span>
                 {baselineSnapshot && Math.abs(tjDelta) >= 0.05 && (
                   <span className={`es-delta-tag ${tjDelta < 0 ? 'good' : 'bad'}`}>
                     {tjDelta > 0 ? '+' : ''}{tjDelta.toFixed(1)}°C
@@ -563,24 +665,10 @@ export default function BomDfmView({
             >
               <div className="es-kpi-title">
                 <span>全板环路</span>
-                <span
-                  className={`es-badge ${
-                    allRegAudit
-                      ? allRegAudit.criticalCount > 0
-                        ? 'CRITICAL'
-                        : allRegAudit.warnCount > 0
-                          ? 'WARN'
-                          : 'PASS'
-                      : curMetrics.phaseMarginDeg >= 45
-                        ? 'PASS'
-                        : 'WARN'
-                  }`}
-                >
-                  {allRegAudit ? `${allRegAudit.passCount}/${allRegAudit.regulators?.length || 0} PASS` : `PM ${curMetrics.phaseMarginDeg.toFixed(1)}°`}
-                </span>
+                <span className={`es-badge ${gates.loop}`}>{hasAudit || !Number.isFinite(curMetrics.phaseMarginDeg) ? loopLabel : `PM ${loopLabel}`}</span>
               </div>
               <div className="es-kpi-num" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span>{allRegAudit ? `${allRegAudit.regulators?.length || 0} 路` : `${curMetrics.phaseMarginDeg.toFixed(1)}°`}</span>
+                <span>{hasAudit ? `${allRegAudit.regulators.length} 路` : Number.isFinite(curMetrics.phaseMarginDeg) ? loopLabel : '—'}</span>
                 {baselineSnapshot && Math.abs(pmDelta) >= 0.1 && (
                   <span className={`es-delta-tag ${pmDelta > 0 ? 'good' : 'bad'}`}>
                     {pmDelta > 0 ? '+' : ''}{pmDelta.toFixed(1)}°
@@ -588,7 +676,7 @@ export default function BomDfmView({
                 )}
               </div>
               <div className="es-kpi-sub">
-                {allRegAudit
+                {hasAudit
                   ? `通过 ${allRegAudit.passCount} / 警告 ${allRegAudit.warnCount} / 严重 ${allRegAudit.criticalCount}`
                   : '支持全板 ngspice 环路体检'}
               </div>
@@ -601,15 +689,11 @@ export default function BomDfmView({
             >
               <div className="es-kpi-title">
                 <span>仿真可信度</span>
-                {confidence && (
-                  <span className={`es-badge ${confidence.overallLevel === 'HIGH' ? 'PASS' : confidence.overallLevel === 'MEDIUM' ? 'WARN' : 'CRITICAL'}`}>
-                    {confidence.overallLevel}
-                  </span>
-                )}
+                <span className={`es-badge ${gates.conf}`}>{gates.conf === 'PENDING' ? '未评估' : confidence.overallLevel}</span>
               </div>
-              <div className="es-kpi-num">{confidence ? `${confidence.score}/100` : '--'}</div>
+              <div className="es-kpi-num">{Number.isFinite(confidence?.score) ? `${confidence.score}/100` : '—'}</div>
               <div className="es-kpi-sub">
-                {findingCount > 0 ? `检出 ${findingCount} 项需核查提醒` : '各物理域交叉校核一致'}
+                {findingCount > 0 ? `检出 ${findingCount} 项核查提醒` : Array.isArray(consistency?.findings) ? '自洽性检查未发现问题' : '尚无自洽性检查结果'}
               </div>
             </div>
 
@@ -620,10 +704,10 @@ export default function BomDfmView({
             >
               <div className="es-kpi-title">
                 <span>BOM 总价</span>
-                <span className="es-badge PASS">{Number(bomCost?.basicRatioPct || 0).toFixed(0)}% 基础库</span>
+                <span className={`es-badge ${gates.bom}`}>{gates.bom === 'PENDING' ? '未评估' : `${basicLabel} 基础库`}</span>
               </div>
               <div className="es-kpi-num" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span>¥{curMetrics.bomCostCny.toFixed(2)}</span>
+                <span>{Number.isFinite(curMetrics.bomCostCny) ? `¥${curMetrics.bomCostCny.toFixed(2)}` : '—'}</span>
                 {baselineSnapshot && Math.abs(bomDelta) >= 0.02 && (
                   <span className={`es-delta-tag ${bomDelta <= 0 ? 'good' : 'neu'}`}>
                     {bomDelta > 0 ? '+' : '-'}¥{Math.abs(bomDelta).toFixed(2)}
@@ -636,54 +720,30 @@ export default function BomDfmView({
             </div>
           </div>
 
-          {/* Actionable Triage Strip for Prioritized Risks */}
-          {alertChecks.length > 0 && (
-            <div className="es-triage-grid">
-              {alertChecks.slice(0, 2).map((chk, idx) => (
-                <div key={`triage-${idx}`} className={`es-triage-card ${chk.status}`}>
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 3 }}>
-                      <span className={`es-badge ${chk.status}`}>{chk.status}</span>
-                      <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {chk.title}
-                      </span>
-                    </div>
-                    <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                      实测: {chk.measured}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="es-btn-subtle"
-                    style={{ borderRadius: 999, flexShrink: 0 }}
-                    onClick={() => {
-                      if (/热|结温|Tj/i.test(`${chk.category}${chk.title}`)) {
-                        const hot = hotspots[0]?.des || '';
-                        if (onLocateTarget && hot) onLocateTarget(hot, 'PCB');
-                        else if (onNavigateTab) onNavigateTab('PCB_PHYS');
-                      } else if (/阻抗|眼图|SI/i.test(`${chk.category}${chk.title}`)) {
-                        if (onNavigateTab) onNavigateTab('JLC_SI');
-                      } else {
-                        setSubTab('overview');
-                        if (onRunConstrainedEco) {
-                          onRunConstrainedEco({
-                            targetDes: ecoTarget,
-                            maxTjC: Number(ecoMaxTj) || 90,
-                            maxDroopPct: Number(ecoMaxDroop) || 6.0,
-                            minPhaseMarginDeg: Number(ecoMinPm) || 45,
-                            maxBomDeltaCny: Number(ecoMaxBom) || 5.0,
-                          });
-                        }
-                      }
-                    }}
-                  >
-                    <span>定位排查</span>
-                    <ArrowRight size={12} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
+          <details id="es-report-evidence" className="es-card es-evidence-card">
+            <summary>达标项、模型参考与台架记录 <span className="es-badge PENDING">{attachedBench ? '有用户台架记录' : '未关联实测'}</span></summary>
+            <p className="es-card-desc">{reportNote}</p>
+            {project.sourceSha256 && (
+              <label className="es-bench-import">
+                关联 Buck 对照报告 <input type="file" accept=".json,application/json" onChange={importBuckReport} />
+              </label>
+            )}
+            {benchError && <p role="alert" className="es-card-desc">{benchError}</p>}
+            {benchMismatch && <p className="es-card-desc" role="status">已暂停关联：{benchMismatch.message}</p>}
+            {attachedBench && (
+              <div className="es-card-desc">
+                <strong>{attachedBench.boardUnit} / {attachedBench.regulator} / {attachedBench.recordedAt}</strong>
+                <ul>{attachedBench.rows.map((item) => (
+                  <li key={item.quantity}>{describeBuckRow(item)}
+                    {item.evidence && ` ${item.evidence.instrument} / ${item.evidence.location} / ${item.evidence.artifact}`}
+                  </li>
+                ))}</ul>
+                <button type="button" className="es-btn-subtle" onClick={() => setBenchReport(null)}>取消关联</button>
+              </div>
+            )}
+            {other.length > 0 && <EvidenceList items={other} onAction={evidenceAction} />}
+            {evidenceInput?.netlistSha256 && <p className="es-card-desc es-evidence-hash">仿真网表 SHA-256：<code>{evidenceInput.netlistSha256}</code></p>}
+          </details>
 
           {/* Pre-Fab Tapeout Readiness Checklist */}
           <section className="es-readiness-card">
@@ -692,17 +752,21 @@ export default function BomDfmView({
                 <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>
                   打样投板就绪度自检
                 </span>
-                <span className={`es-badge ${readyPassCount === readinessGates.length ? 'PASS' : readyPassCount >= 3 ? 'WARN' : 'CRITICAL'}`}>
-                  {readyPassCount}/{readinessGates.length} 项达标
+                <span className={`es-badge ${signoff.checklistStatus}`}>
+                  {signoff.checklistComplete
+                    ? `${signoff.passCount}/${readinessGates.length} 项达标`
+                    : `${signoff.passCount} 项达标 / ${signoff.pendingCount} 项未评估`}
                 </span>
               </div>
               <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
                 点击任一项直接进入对应排查或优化页面
               </span>
             </div>
-            <div className="es-readiness-bar">
-              <div className="es-readiness-fill" style={{ width: `${Math.round((readyPassCount / readinessGates.length) * 100)}%` }} />
-            </div>
+            {signoff.checklistComplete && (
+              <div className="es-readiness-bar" aria-hidden="true">
+                <div className="es-readiness-fill" style={{ width: `${Math.round((signoff.passCount / readinessGates.length) * 100)}%` }} />
+              </div>
+            )}
             <div className="es-readiness-items">
               {readinessGates.map((g) => (
                 <button
@@ -710,13 +774,14 @@ export default function BomDfmView({
                   type="button"
                   className="es-readiness-pill"
                   onClick={g.onClick}
+                  aria-label={`${g.label}：${g.detail}${gates[g.id] === 'PENDING' ? '' : `，${{ PASS: '达标', WARN: '待核查', CRITICAL: '未达标' }[gates[g.id]]}`}`}
                 >
                   <span
                     style={{
                       width: 7,
                       height: 7,
                       borderRadius: '50%',
-                      background: g.status === 'PASS' ? 'var(--pass)' : g.status === 'WARN' ? 'var(--warn)' : 'var(--crit)',
+                      background: { PASS: 'var(--pass)', WARN: 'var(--warn)', CRITICAL: 'var(--crit)', PENDING: 'var(--text-muted)' }[gates[g.id]],
                       flexShrink: 0,
                     }}
                   />
@@ -1052,21 +1117,19 @@ export default function BomDfmView({
                     </thead>
                     <tbody>
                       {diffRows.map((r) => {
-                        const delta = Number(r.after) - Number(r.before);
-                        const improved = r.betterLower ? delta < -1e-3 : delta > 1e-3;
-                        const regressed = r.betterLower ? delta > 1e-3 : delta < -1e-3;
-                        const col = improved ? 'var(--pass)' : regressed ? 'var(--crit)' : 'var(--text-muted)';
+                        const { before, after, change, trend } = compareBaseline(r);
+                        const col = trend === 'improved' ? 'var(--pass)' : trend === 'regressed' ? 'var(--crit)' : 'var(--text-muted)';
                         return (
                           <tr key={r.label}>
                             <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{r.label}</td>
                             <td className="mono num" style={{ color: 'var(--text-muted)' }}>
-                              {Number(r.before).toFixed(2)} {r.unit}
+                              {before}
                             </td>
                             <td className="mono num" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
-                              {Number(r.after).toFixed(2)} {r.unit}
+                              {after}
                             </td>
                             <td className="mono num" style={{ fontWeight: 700, color: col }}>
-                              {Math.abs(delta) < 1e-3 ? '无变化' : `${delta >= 0 ? '+' : ''}${delta.toFixed(2)} ${r.unit}`}
+                              {change}
                             </td>
                           </tr>
                         );
@@ -1784,7 +1847,7 @@ export default function BomDfmView({
 
                     {benchmarkResult.referenceNote && (
                       <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                        说明: {benchmarkResult.referenceNote}（仅用户台架实测数据代表真实板级误差）
+                        说明: {benchmarkResult.referenceNote}
                       </div>
                     )}
                   </>
@@ -1844,7 +1907,7 @@ export default function BomDfmView({
                       const pwr = powerMap[item.des] ?? powerMap[`X_${item.des}`] ?? 0;
                       const hs = hotspots.find((h) => h.des === item.des);
                       const tj = hs?.tJunctionC;
-                      const st = hs?.status || 'PASS';
+                      const st = hs?.status || '未评估';
                       return (
                         <tr key={`${item.des}-${idx}`}>
                           <td className="mono" style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
@@ -1983,7 +2046,7 @@ export default function BomDfmView({
                 {chk.title}
               </div>
               <div className="mono" style={{ fontSize: 11.5, color: measuredColor, marginBottom: 4, fontWeight: 600 }}>
-                实测: {chk.measured}
+                模型/规则结果: {chk.measured}
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>{chk.detail}</div>
             </div>

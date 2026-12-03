@@ -720,8 +720,11 @@ def _run_ngspice_load_step(
     return {
         "supported": True,
         "solverBackend": backend,
-        "iLowA": round(i_low, 3),
-        "iHighA": round(i_high, 3),
+        "vinV": vin,
+        "riseUs": 5.0,
+        "holdUs": 350.0,
+        "iLowA": round(i_low, 4),
+        "iHighA": i_high,
         "vSteadyV": round(v_steady, 4),
         "droopMv": droop_mv,
         "droopPct": droop_pct,

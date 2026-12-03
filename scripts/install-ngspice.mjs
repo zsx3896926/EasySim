@@ -4,6 +4,7 @@
  * so EasySim can cross-check MNA results and run native .SUBCKT/.MODEL decks.
  */
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -15,11 +16,8 @@ const TARGET_DIR = path.join(REPO_ROOT, 'tools', 'ngspice');
 const EXPECTED_BIN = path.join(TARGET_DIR, 'Spice64', 'bin', 'ngspice_con.exe');
 const ALT_BIN = path.join(TARGET_DIR, 'bin', 'ngspice_con.exe');
 
-const MIRRORS = [
-  'https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/old-releases/44.2/ngspice-44.2_64.7z',
-  'https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/old-releases/44/ngspice-44_64.7z',
-  'https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/old-releases/43/ngspice-43_64.7z',
-];
+const ARCHIVE = 'https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/old-releases/44.2/ngspice-44.2_64.7z';
+const ARCHIVE_SHA256 = '89fa7ae9ffcf5412aeab4c4388c881287370d442651d62863fcca7201ebda491';
 
 function findExisting() {
   if (fs.existsSync(EXPECTED_BIN)) return EXPECTED_BIN;
@@ -31,6 +29,7 @@ const existing = findExisting();
 if (existing) {
   try {
     const out = execFileSync(existing, ['--version'], { encoding: 'utf8', timeout: 8000 });
+    if (!/ngspice-44\.2\b/i.test(out)) throw new Error('Existing version does not match 44.2');
     console.log(`[setup:ngspice] Already installed: ${existing}`);
     console.log(out.trim().split('\n')[0]);
     process.exit(0);
@@ -42,32 +41,17 @@ if (existing) {
 fs.mkdirSync(TARGET_DIR, { recursive: true });
 const tmpArchive = path.join(os.tmpdir(), `ngspice_${Date.now()}.7z`);
 
-let downloaded = false;
-for (const url of MIRRORS) {
-  console.log(`[setup:ngspice] Trying ${url} ...`);
-  try {
-    execFileSync(
-      'curl.exe',
-      ['-fsSL', '-L', '--retry', '2', '-o', tmpArchive, url],
-      { stdio: 'inherit', timeout: 120000 }
-    );
-    const st = fs.statSync(tmpArchive);
-    const head = fs.readFileSync(tmpArchive).subarray(0, 6);
-    const is7z = head[0] === 0x37 && head[1] === 0x7a && head[2] === 0xbc && head[3] === 0xaf;
-    if (st.size > 1_000_000 && is7z) {
-      downloaded = true;
-      break;
-    }
-    console.warn(`[setup:ngspice] Downloaded file is not a valid 7z archive (size=${st.size}), trying next mirror.`);
-  } catch (err) {
-    console.warn(`[setup:ngspice] Mirror failed: ${err.message}`);
+try {
+  console.log(`[setup:ngspice] Downloading ${ARCHIVE} ...`);
+  execFileSync('curl.exe', ['-fsSL', '--retry', '3', '-o', tmpArchive, ARCHIVE], {
+    stdio: 'inherit', timeout: 120000,
+  });
+  if (createHash('sha256').update(fs.readFileSync(tmpArchive)).digest('hex') !== ARCHIVE_SHA256) {
+    throw new Error('SHA-256 mismatch for the pinned ngspice 44.2 archive');
   }
-}
-
-if (!downloaded) {
-  try { fs.rmSync(tmpArchive, { force: true }); } catch {}
-  console.error('[setup:ngspice] Failed to download a valid ngspice-44/43 Windows 7z archive.');
-  process.exit(1);
+} catch (err) {
+  fs.rmSync(tmpArchive, { force: true });
+  throw err;
 }
 
 console.log(`[setup:ngspice] Extracting into ${TARGET_DIR} ...`);

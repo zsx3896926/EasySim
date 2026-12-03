@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import json
+import hashlib
 import math
 import re
 import tempfile
@@ -898,6 +899,8 @@ def ingest_jlceda_path(target_path: Path) -> dict[str, Any]:
                 zf.extractall(tmp_dir)
             proj = _ingest_extracted_dir(tmp_dir, default_name=p.stem, source_path=str(p))
             proj["sourceFile"] = p.name
+            with p.open("rb") as archive:
+                proj["sourceSha256"] = hashlib.file_digest(archive, "sha256").hexdigest()
             return proj
 
     if p.is_file() and p.suffix.lower() == ".eprj3":

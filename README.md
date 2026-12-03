@@ -25,7 +25,7 @@
 
 ## 快速启动
 
-确保本机已安装 `Node.js >= 20` 以及 `Python >= 3.10`（含 `numpy`、`scipy`），并已在环境变量中配置 `JLC-API-KEY`。
+确保本机已安装 `Node.js >= 20` 以及 `Python >= 3.10`（含 `numpy`、`scipy`）。仅 AI 副驾需要配置 `JLC-API-KEY`；本地仿真不需要。
 
 ```powershell
 # 1. 安装前端依赖（首次）
@@ -46,3 +46,37 @@ npm run doctor
 # 运行全套解析、SPICE 精度、热场与层叠单元测试
 npm test
 ```
+
+## Offline development and verification
+
+For the reproducible Windows x64 baseline, use Node.js 24 and Python 3.13. In a clean checkout:
+
+```powershell
+python -m venv .venv
+$env:Path = "$PWD\.venv\Scripts;$env:Path"
+python -m pip install -r requirements.txt
+npm ci
+npm run setup:ngspice
+$env:EASYSIM_OFFLINE = '1'
+$env:PYTHONUTF8 = '1'
+npm run build
+npm test
+npm run test:signoff
+npm run smoke
+```
+
+Dependency installation uses the network. The verification itself needs no AI key, cloud service or private CAD data. `npm run smoke` starts the production server on a free loopback port, imports the checked-in RC and synthetic Buck `.epro2` projects, verifies full simulation and fails unless all nine solver benchmarks pass. The same baseline is configured in `.github/workflows/verify.yml`.
+
+The production browser check is also run in CI. To run it locally after building:
+
+```powershell
+python -m pip install -r requirements-browser.txt
+python -m playwright install --only-shell chromium
+npm run test:browser
+```
+
+The test starts a separate offline instance, imports the synthetic Buck archive, exercises the prioritized findings and part navigation, checks mismatched Buck reports, and reads the actual HTML and Markdown downloads. Synthetic browser inputs are not measurements.
+
+Optional private 12-layer coverage: set `EASYSIM_QUADVISION_FIXTURE` to an authorized local QuadVision `.epro2` file and rerun `npm test`. Without it, only the fixture-specific tests are skipped. `npm run bench -- --baseline` runs the nine solver cases without adding any local records. This is not hardware validation.
+
+For a reproducible Buck hardware comparison, see [the bench procedure](benchmarks/buck/README.md). The checked-in synthetic Buck is simulation-only and is not a fabrication release.

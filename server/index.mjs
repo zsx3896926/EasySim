@@ -20,12 +20,14 @@ fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
 const DEFAULT_GATEWAY_URL = 'https://claude.jlcops.com/openai/v1/chat/completions';
 const PORT = Number(process.env.EASYSIM_API_PORT || 8786);
+const OFFLINE = process.env.EASYSIM_OFFLINE === '1';
 const IS_PROD = process.argv.includes('--prod') || process.env.NODE_ENV === 'production';
 
 // ---------------------------------------------------------------------------
 // 1. Resilient JLC-API-KEY Resolution (Process Env -> Windows User/Machine Env)
 // ---------------------------------------------------------------------------
 function resolveJlcApiKey() {
+  if (OFFLINE) return { key: '', source: 'offline' };
   if (process.env['JLC-API-KEY']) {
     return { key: process.env['JLC-API-KEY'].trim(), source: 'process.env[JLC-API-KEY]' };
   }
@@ -229,6 +231,7 @@ function discoverLocalJlcFiles() {
       }
     }
   }
+  if (OFFLINE) return results;
   // Shallow scan of sibling scratch folders for .epro2 / .eprj3 convenience
   const scratchRoot = path.resolve(ROOT_DIR, '..');
   try {
@@ -920,6 +923,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/gateway/config' && req.method === 'POST') {
+      if (OFFLINE) return sendJson(res, 503, { error: 'AI gateway disabled in offline mode' });
       const body = await readJsonBody(req);
       if (typeof body.endpoint === 'string' && body.endpoint.trim()) {
         gatewayState.endpoint = body.endpoint.trim();
@@ -1691,7 +1695,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/benchmark/run' && req.method === 'GET') {
-      const result = await physics.call({ action: 'benchmark_suite' });
+      const result = await physics.call({ action: 'benchmark_suite', baselineOnly: urlObj.searchParams.get('baseline') === '1' });
       sendJson(res, 200, result);
       return;
     }
@@ -1820,6 +1824,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/ai/chat' && req.method === 'POST') {
+      if (OFFLINE) return sendJson(res, 503, { error: 'AI gateway disabled in offline mode' });
       const body = await readJsonBody(req);
       const sysMsg = { role: 'system', content: buildCopilotSystemPrompt(body.context) };
       const history = Array.isArray(body.messages) ? body.messages.slice(-10) : [];
@@ -1869,7 +1874,7 @@ const server = http.createServer(async (req, res) => {
   refreshGatewayModels();
   server.listen(PORT, '127.0.0.1', () => {
     console.log(
-      `[EasySim] Backend ready at http://127.0.0.1:${PORT} | Gateway: ${gatewayState.endpoint} | Key: ${
+      `[EasySim] Backend ready at http://127.0.0.1:${server.address().port} | Gateway: ${gatewayState.endpoint} | Key: ${
         gatewayState.key ? `Loaded (${gatewayState.source})` : 'MISSING'
       }`
     );

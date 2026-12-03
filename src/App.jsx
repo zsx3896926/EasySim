@@ -33,6 +33,7 @@ import OscilloscopePanel from './components/OscilloscopePanel.jsx';
 import ProjectTree from './components/ProjectTree.jsx';
 import InspectorPanel from './components/InspectorPanel.jsx';
 import { CommandPalette } from './components/CommandPalette.jsx';
+import { assessSignoff, signoffMetrics } from './signoffStatus.js';
 
 const PcbPhysicsView = lazy(() => import('./components/PcbPhysicsView.jsx'));
 const StackupSiView = lazy(() => import('./components/StackupSiView.jsx'));
@@ -86,6 +87,11 @@ export default function App() {
   const splitDragRef = useRef(false);
 
   const [simData, setSimData] = useState(null);
+  const [fullRun, setFullRun] = useState(null);
+  // Only a full run for this project revision can supply the overview verdict.
+  const overviewRun = fullRun?.project === activeProject ? fullRun : null;
+  const overviewResult = overviewRun?.result;
+  const fullRunId = useRef(0);
   const [baselineSpice, setBaselineSpice] = useState(null);
   const [baselineSnapshot, setBaselineSnapshot] = useState(null);
   const [simRunning, setSimRunning] = useState(false);
@@ -147,6 +153,9 @@ export default function App() {
       railLoadsOverride = null
     ) => {
       if (!proj) return;
+      const runId = ++fullRunId.current;
+      setFullRun({ project: proj, status: 'running' });
+      setAllRegAudit(null);
       setSimRunning(true);
       setErrorBanner('');
       if (keepBaseline && simData?.spice) {
@@ -172,17 +181,14 @@ export default function App() {
         });
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.error || 'Simulation failed');
+        if (runId !== fullRunId.current) return;
         setSimData(data);
+        setFullRun({ project: proj, status: 'complete', result: data });
         if (!keepBaseline) {
-          setBaselineSnapshot({
-            maxTjC: Number(data?.pcbPhysics?.thermal?.maxJunctionC ?? 25),
-            totalPowerMw: Number(((data?.spice?.op?.totalPowerW || 0) * 1000).toFixed(1)),
-            pdnPeakZOhm: Number(data?.pcbPhysics?.pdnImpedance?.peakZOhm ?? 0),
-            siMismatchPct: Number(data?.si?.results?.mismatchPct ?? 0),
-            emiMarginDb: Number(data?.emi?.marginDb ?? 0),
-            phaseMarginDeg: Number(data?.loopStability?.phaseMarginDeg ?? 60),
-            bomCostCny: Number(data?.bomCost?.totalCostCny ?? 0),
-          });
+          setBaselineSnapshot(signoffMetrics({
+            spiceOp: data?.spice?.op, pcbPhysics: data?.pcbPhysics, siResult: data?.si,
+            emiResult: data?.emi, loopStability: data?.loopStability, bomCost: data?.bomCost,
+          }));
         }
         const availTraces = Object.keys(data?.spice?.tran?.traces || {});
         if (availTraces.length > 0) {
@@ -194,9 +200,12 @@ export default function App() {
           });
         }
       } catch (err) {
-        setErrorBanner(err.message);
+        if (runId === fullRunId.current) {
+          setFullRun({ project: proj, status: 'failed' });
+          setErrorBanner(err.message);
+        }
       } finally {
-        setSimRunning(false);
+        if (runId === fullRunId.current) setSimRunning(false);
       }
     },
     [pcbEnv, siConfig, simData, vendorLib, customSParams, railLoadsW]
@@ -248,6 +257,7 @@ export default function App() {
   const applyLoadedProject = useCallback(
     async (proj) => {
       setActiveProject(proj);
+      setSimData(null);
       setActiveSheetIdx(0);
       setSelectedPart(null);
       setBoxSelectMode(false);
@@ -1415,6 +1425,7 @@ export default function App() {
 
   const handleRunAllRegAudit = async () => {
     if (!activeProject) return;
+    const runId = fullRunId.current;
     setErrorBanner('');
     setSimRunning(true);
     try {
@@ -1429,11 +1440,11 @@ export default function App() {
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || 'All-regulator audit failed');
-      setAllRegAudit(data);
+      if (runId === fullRunId.current) setAllRegAudit(data);
     } catch (err) {
-      setErrorBanner(`全板电源稳定性体检失败: ${err.message}`);
+      if (runId === fullRunId.current) setErrorBanner(`全板电源稳定性体检失败: ${err.message}`);
     } finally {
-      setSimRunning(false);
+      if (runId === fullRunId.current) setSimRunning(false);
     }
   };
 
@@ -2084,26 +2095,25 @@ export default function App() {
   const pdn = simData?.pcbPhysics?.pdn;
   const siRes = simData?.si?.results;
 
-  const boardHealth = useMemo(() => {
-    if (!simData) return null;
-    const checks = Array.isArray(simData.dfmChecks) ? simData.dfmChecks : [];
-    const critCount = checks.filter((c) => c.status === 'CRITICAL' || c.status === 'FAIL').length;
-    const warnCount = checks.filter((c) => c.status === 'WARN').length;
-    const maxTj = Number(th?.maxJunctionC ?? 25);
-    let level = 'PASS';
-    if (critCount > 0 || maxTj > 105) level = 'CRITICAL';
-    else if (warnCount > 0 || maxTj > 85) level = 'WARN';
-    const tjText = `${maxTj.toFixed(1)}°C`;
-    const suffix = critCount > 0 ? `${critCount}项高危` : warnCount > 0 ? `${warnCount}项预警` : '健康';
-    return {
-      level,
-      critCount,
-      warnCount,
-      issueCount: critCount + warnCount,
-      label: `结温 ${tjText}  ${suffix}`,
-      title: `点击查看完整体检与改板签核报告 (${critCount} 严重 / ${warnCount} 预警)`,
-    };
-  }, [simData, th]);
+  const overviewMetrics = signoffMetrics({
+    spiceOp: overviewResult?.spice?.op, pcbPhysics: overviewResult?.pcbPhysics, siResult: overviewResult?.si,
+    emiResult: overviewResult?.emi, loopStability: overviewResult?.loopStability, bomCost: overviewResult?.bomCost,
+  });
+  const overviewSignoff = overviewResult ? assessSignoff({
+    metrics: overviewMetrics,
+    dfmChecks: overviewResult.dfmChecks,
+    bomCost: overviewResult.bomCost,
+    loopStability: overviewResult.loopStability,
+    allRegAudit,
+    confidence: overviewResult.confidence,
+    consistency: overviewResult.consistency,
+    emiResult: overviewResult.emi,
+  }) : null;
+  const boardHealthLabel = overviewSignoff && (
+    overviewSignoff.issueCount > 0 ? `${overviewSignoff.issueCount} 项待核查`
+      : overviewSignoff.missingCount > 0 ? '评估未完成'
+        : '仿真检查通过'
+  );
 
   const viewTitleMap = {
     BOM_DFM: '概览与体检',
@@ -2136,15 +2146,15 @@ export default function App() {
 
           <span className="es-view-heading">{viewTitleMap[workspaceTab] || '工作台'}</span>
 
-          {boardHealth && (
+          {overviewSignoff && (
             <button
               type="button"
-              className={`es-health-pill ${boardHealth.level}`}
+              className={`es-health-pill ${overviewSignoff.status}`}
               onClick={() => setWorkspaceTab('BOM_DFM')}
-              title={boardHealth.title}
+              title="查看当前工程的仿真体检结果"
             >
               <span className="es-health-dot" />
-              <span className="mono">{boardHealth.label}</span>
+              <span className="mono">{boardHealthLabel}</span>
             </button>
           )}
         </div>
@@ -2486,9 +2496,9 @@ export default function App() {
                     <ShieldCheck size={16} weight={workspaceTab === 'BOM_DFM' ? 'fill' : 'regular'} />
                     <span>概览与体检</span>
                   </span>
-                  {boardHealth && boardHealth.issueCount > 0 && (
-                    <span className={`es-nav-badge ${boardHealth.critCount > 0 ? 'crit' : ''}`}>
-                      {boardHealth.issueCount}
+                  {overviewSignoff?.issueCount > 0 && (
+                    <span className={`es-nav-badge ${overviewSignoff.status === 'CRITICAL' ? 'crit' : ''}`}>
+                      {overviewSignoff.issueCount}
                     </span>
                   )}
                 </button>
@@ -2793,25 +2803,29 @@ export default function App() {
               <BomDfmView
                 renderMode="canvas"
                 project={activeProject}
-                spiceOp={op}
-                pcbPhysics={simData?.pcbPhysics}
-                siResult={simData?.si}
-                dfmChecks={simData?.dfmChecks}
-                bomCost={simData?.bomCost}
-                bomAlternatives={simData?.bomAlternatives || []}
-                ecoDiff={simData?.ecoDiff || null}
+                simulationStatus={overviewRun?.status}
+                signoff={overviewSignoff}
+                curMetrics={overviewMetrics}
+                fullResult={overviewResult}
+                spiceOp={overviewResult?.spice?.op}
+                pcbPhysics={overviewResult?.pcbPhysics}
+                siResult={overviewResult?.si}
+                dfmChecks={overviewResult?.dfmChecks}
+                bomCost={overviewResult?.bomCost}
+                bomAlternatives={overviewResult?.bomAlternatives || []}
+                ecoDiff={overviewResult?.ecoDiff || null}
                 baselineSnapshot={baselineSnapshot}
-                emiResult={simData?.emi}
-                loopStability={simData?.loopStability}
+                emiResult={overviewResult?.emi}
+                loopStability={overviewResult?.loopStability}
                 busTiming={simData?.busTiming}
-                powerTree={simData?.powerTree || null}
-                powerNetwork={simData?.powerNetwork || null}
+                powerTree={overviewResult?.powerTree || null}
+                powerNetwork={overviewResult?.powerNetwork || null}
                 powerSequencing={powerSequencing}
                 onRunPowerSequencing={handleRunPowerSequencing}
                 enableTimingMs={enableTimingMs}
                 onEnableTimingChange={handleEnableTimingChange}
-                confidence={simData?.confidence || null}
-                consistency={simData?.consistency || null}
+                confidence={overviewResult?.confidence || null}
+                consistency={overviewResult?.consistency || null}
                 benchmarkResult={benchmarkResult}
                 onRunBenchmark={handleRunBenchmark}
                 onSaveMeasuredCase={handleSaveMeasuredCase}
@@ -2823,7 +2837,7 @@ export default function App() {
                 onImportWorkload={handleImportWorkload}
                 onResetWorkload={handleResetWorkload}
                 onInspectRegulator={handleInspectRegulator}
-                electroThermal={simData?.electroThermal || null}
+                electroThermal={overviewResult?.electroThermal || null}
                 allRegAudit={allRegAudit}
                 onRunAllRegAudit={handleRunAllRegAudit}
                 constrainedEco={constrainedEco}
@@ -2832,17 +2846,7 @@ export default function App() {
                 onLocateTarget={handleLocateTarget}
                 simRunning={simRunning}
                 onReplaceBomPart={handleReplaceBomPart}
-                onResetBaseline={() =>
-                  setBaselineSnapshot({
-                    maxTjC: Number(simData?.pcbPhysics?.thermal?.maxJunctionC ?? 25),
-                    totalPowerMw: Number(((op?.totalPowerW || 0) * 1000).toFixed(1)),
-                    pdnPeakZOhm: Number(simData?.pcbPhysics?.pdnImpedance?.peakZOhm ?? 0),
-                    siMismatchPct: Number(simData?.si?.results?.mismatchPct ?? 0),
-                    emiMarginDb: Number(simData?.emi?.marginDb ?? 0),
-                    phaseMarginDeg: Number(simData?.loopStability?.phaseMarginDeg ?? 60),
-                    bomCostCny: Number(simData?.bomCost?.totalCostCny ?? 0),
-                  })
-                }
+                onResetBaseline={() => setBaselineSnapshot(overviewMetrics)}
                 onExportEpro2={handleExportEpro2}
                 exportBusy={epro2ExportBusy}
                 onOpenImport={() => setImportModalOpen(true)}
