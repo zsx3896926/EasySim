@@ -11,3 +11,8 @@ uploads/
 .DS_Store
 tools/ngspice/
 
+
+# Private local measurement data and Python environment
+benchmarks/measured/
+benchmarks/buck/local/
+.venv/

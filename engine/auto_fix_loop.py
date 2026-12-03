@@ -95,7 +95,7 @@ def _evaluate_power_state(
                 "fixable": False,
             })
         for reg in pn.get("regulators") or []:
-            v_name = float(reg.get("vName") or 0.0)
+            v_name = float(reg.get("vDesignTarget") or 0.0)
             v_set = float(reg.get("vSet") or 0.0)
             if reg.get("vSetSource") == "fbDivider" and v_name > 0.2 and abs(v_set - v_name) / v_name > 0.05:
                 div = reg.get("divider") or {}

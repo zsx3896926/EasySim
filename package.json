@@ -12,7 +12,11 @@
     "doctor": "python engine/cli.py doctor",
     "bench": "python -m engine.benchmark",
     "setup:ngspice": "node scripts/install-ngspice.mjs",
-    "test": "python -m unittest discover -s tests -v"
+    "test": "python -m unittest discover -s tests -v",
+    "smoke": "node scripts/smoke.mjs",
+    "test:browser": "python scripts/browser-smoke.py",
+    "test:signoff": "node --test tests/signoff.test.mjs",
+    "bench:buck": "python -m engine.buck_bench"
   },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.7",

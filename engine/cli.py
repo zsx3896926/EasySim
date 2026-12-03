@@ -10,6 +10,7 @@ Commands:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import base64
 import json
 import os
@@ -63,6 +64,9 @@ from engine.subcircuit_extractor import extract_subcircuit_from_selection
 
 
 def get_jlc_api_key_status() -> dict[str, Any]:
+    if os.environ.get("EASYSIM_OFFLINE") == "1":
+        return {"configured": False, "length": 0, "source": "offline",
+                "endpoint": "https://claude.jlcops.com/openai/v1/chat/completions"}
     key = os.environ.get("JLC-API-KEY") or os.environ.get("JLC_API_KEY") or ""
     source = "process.env" if key else "missing"
     if not key and platform.system() == "Windows":
@@ -106,6 +110,17 @@ def run_doctor() -> dict[str, Any]:
         "stackups": list(JLC_STACKUPS.keys()),
         "sampleEpro2": str(sample_epro2),
     }
+
+
+def _stable_json_numbers(value: Any) -> Any:
+    # JavaScript serializes an integral float such as 1.0 as 1.
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, list):
+        return [_stable_json_numbers(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _stable_json_numbers(item) for key, item in value.items()}
+    return value
 
 
 def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
@@ -371,6 +386,21 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
             "bomCost": estimate_bom_cost_cny(project.get("bom") or []),
             "bomAlternatives": find_lcsc_alternatives(project.get("bom") or []),
             "ecoDiff": compute_eco_diff(project, netlist, pcb_env, si_cfg),
+            "evidenceInputs": {
+                "netlistSha256": hashlib.sha256(netlist.encode("utf-8")).hexdigest(),
+                "geometrySha256": hashlib.sha256(json.dumps(
+                    _stable_json_numbers({"pcb": pcb_geom, "sheets": project.get("sheets", []), "bom": project.get("bom", [])}),
+                    sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
+                "vendorLibrarySha256": hashlib.sha256(vendor_lib.encode("utf-8")).hexdigest() if vendor_lib else None,
+                "ambientC": amb_c,
+                "convectionH": conv_h,
+                "copperOz": cu_oz,
+                "spiceTemperatureC": spice_res.get("tempC"),
+                "analyses": analyses,
+                "si": si_cfg,
+                "railLoadsW": req.get("railLoadsW") or {},
+                "stackupSource": "request" if req.get("siConfig") else "project/default",
+            },
             "modelSources": {
                 "vaultModelCount": vault_model_count,
                 "requestVendorLib": bool(req_vendor.strip()),
@@ -731,7 +761,7 @@ def dispatch_rpc(req: dict[str, Any]) -> dict[str, Any]:
         return seq_res
 
     if action == "benchmark_suite":
-        return run_benchmark_suite()
+        return run_benchmark_suite(baseline_only=bool(req.get("baselineOnly")))
 
     if action == "auto_fix_loop":
         project = req.get("project") or {}

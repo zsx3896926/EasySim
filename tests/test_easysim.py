@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import sys
 import tempfile
@@ -49,6 +50,16 @@ from engine.schematic_synth import synthesize_schematic_from_spice
 from engine.sim_calibrator import calibrate_from_measured_csv, calibrate_thermal_from_ir
 from engine.spice_solver import run_spice_bundle
 from engine.subcircuit_extractor import extract_subcircuit_from_selection
+
+
+def quadvision_fixture() -> Path | None:
+    raw = os.environ.get("EASYSIM_QUADVISION_FIXTURE")
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError("EASYSIM_QUADVISION_FIXTURE does not name an existing file")
+    return path
 
 
 class EasySimEngineTests(unittest.TestCase):
@@ -169,8 +180,8 @@ C1 VOUT 0 100n TOL=0.05
             self.assertEqual(len(proj["bom"]), 2)
             self.assertEqual(proj["pcb"]["layerCount"], 4)
 
-        qv = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if qv.exists():
+        qv = quadvision_fixture()
+        if qv is not None:
             qproj = ingest_jlceda_path(qv)
             self.assertEqual(qproj["sheets"] and len(qproj["sheets"]), 8)
             self.assertEqual(qproj["pcb"]["layerCount"], 12)
@@ -897,8 +908,8 @@ R_BIAS g s 100k
         """Verifies 12-layer JLCEDA Pro .epro2 extracts real track netNames, skips micro-stubs, and runs fast."""
         import time
 
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if real_12l.is_file():
+        real_12l = quadvision_fixture()
+        if real_12l is not None:
             t0 = time.perf_counter()
             proj = ingest_jlceda_path(real_12l)
             full = dispatch_rpc({"action": "full_run", "project": proj})
@@ -1027,8 +1038,8 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
         self.assertGreaterEqual(pt_ldo["regulatorCount"], 1)
         self.assertEqual(pt_ldo["overallStatus"], "CRITICAL")  # 12V -> 3.3V LDO drop alert
 
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if real_12l.is_file():
+        real_12l = quadvision_fixture()
+        if real_12l is not None:
             qproj = ingest_jlceda_path(real_12l)
             pt_big = extract_power_tree(qproj, qproj["spiceNetlist"])
             self.assertGreaterEqual(pt_big["regulatorCount"], 3)
@@ -1059,9 +1070,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_59_semantic_multihop_power_tree_filters_noise(self):
         """Verifies multi-hop inductor traversal and noise-net filtering on real 12L board."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         pt = extract_power_tree(qproj, qproj["spiceNetlist"])
         rail_names = [r["name"] for r in pt["rails"]]
@@ -1077,8 +1088,8 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_60_regulator_auto_subcircuit_extraction_and_op(self):
         """Verifies clicking a power-tree regulator synthesizes & solves standalone SPICE subcircuit."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if real_12l.is_file():
+        real_12l = quadvision_fixture()
+        if real_12l is not None:
             qproj = ingest_jlceda_path(real_12l)
             res = dispatch_rpc({"action": "extract_regulator_subcircuit", "project": qproj, "regulatorDes": "U109"})
             nodes = res["spice"]["op"]["nodes"]
@@ -1094,9 +1105,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_61_soc_fpga_thermal_workload_profiling(self):
         """Verifies SoC/FPGA thermal workload estimator avoids 29C cold-chip illusion when SPICE covers passives only."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         self.assertGreater(estimate_ic_workload_power_w("U1", "RK3568", "BGA636"), 2.0)
         self.assertGreater(estimate_ic_workload_power_w("U4", "XC7K160T", "FBG676"), 2.5)
@@ -1156,9 +1167,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_66_quadvision_sequencing_selects_real_positive_rails(self):
         """Verifies QuadVision sequencing selects real regulator rails with positive voltages and monotonicity checks."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         pt = dispatch_rpc({"action": "power_tree", "project": qproj})
         seq = simulate_power_sequencing(pt)
@@ -1173,9 +1184,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_67_quadvision_u4_hotspot_schema_and_source(self):
         """Locks U4 tJunctionC > 55 and powerSource == workloadEstimate on QuadVision 12L."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         sp_op = run_spice_bundle(qproj["spiceNetlist"], analyses=["OP"])["op"]
         phys = solve_pcb_thermal_and_pdn(qproj["pcb"], sp_op["componentPowerW"], sp_op["componentCurrentA"])
@@ -1255,9 +1266,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_74_quadvision_power_network_setpoints_and_conservation(self):
         """Verifies QuadVision resistor-divider Vout calculations and bottom-up energy conservation."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         pt = extract_power_tree(qproj, qproj["spiceNetlist"])
         pn = solve_power_network(qproj, pt)
@@ -1270,9 +1281,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_75_full_run_quadvision_power_network_thermal_and_findings(self):
         """Verifies full_run couples powerNetwork into powerTree, thermal powerSource, and FB setpoint findings."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         full = dispatch_rpc({"action": "full_run", "project": qproj})
         self.assertIsNotNone(full.get("powerNetwork"))
@@ -1287,9 +1298,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_76_analyze_enable_sources_real_wiring(self):
         """Verifies analyze_enable_sources identifies U201 GPIO enables and alwaysOn LDO."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         pt = extract_power_tree(qproj, qproj["spiceNetlist"])
         en_map = analyze_enable_sources(qproj, pt)
@@ -1299,9 +1310,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_77_project_mode_sequencing_vtt_track_and_assumptions(self):
         """Verifies project-mode sequencing validates DDR VTT half-tracking and flags assumed GPIO timings."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         pt = extract_power_tree(qproj, qproj["spiceNetlist"])
         pn = solve_power_network(qproj, pt)
@@ -1358,9 +1369,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_80_auto_fix_loop_emits_pending_and_verifies_human_u109(self):
         """Verifies FB mismatch moves to pendingDecisions and verify_fix_proposal(..., proposer='human') passes for U109."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         res = run_auto_fix_loop(qproj, qproj["spiceNetlist"])
         self.assertIsNone(res.get("patchedProject"))
@@ -1387,9 +1398,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_81_tracking_vtt_excluded_from_input_ready(self):
         """Verifies tracking VTT rail is validated by SEQ-DDR-VTT-TRACK and excluded from SEQ-INPUT-READY."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         pt = extract_power_tree(qproj, qproj["spiceNetlist"])
         pn = solve_power_network(qproj, pt)
@@ -1435,9 +1446,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_83_quadvision_u105_datasheet_efficiency(self):
         """Verifies QuadVision U105 (MP2315) achieves realistic datasheet efficiency in 0.70..0.92."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         pt = extract_power_tree(qproj, qproj["spiceNetlist"])
         pn = solve_power_network(qproj, pt)
@@ -1448,9 +1459,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_84_per_sheet_anonymous_net_isolation(self):
         """Verifies anonymous nets use per-sheet N<ss><nnnn> naming and do not merge across sheets."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         u102_pins = [
             pin
@@ -1472,9 +1483,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_85_regulator_params_user_override(self):
         """Verifies user regulator_params overrides datasheet defaults and tags lossModel source='user'."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         pt = extract_power_tree(qproj, qproj["spiceNetlist"])
         pn_base = solve_power_network(qproj, pt)
@@ -1490,9 +1501,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_86_real_regulator_subcircuit_extracts_quadvision_passives(self):
         """Verifies real L104/Cout/FB extraction and ngspice AC Middlebrook + load-step on QuadVision U105."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         sub = extract_regulator_subcircuit(qproj, "U105")
         ep = sub["extractedPassives"]
@@ -1514,9 +1525,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_87_full_run_uses_real_regulator_loop_stability(self):
         """Verifies full_run couples real extracted Buck subcircuit loopStability instead of generic 16.2deg proxy."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         out = dispatch_rpc({"action": "full_run", "project": qproj})
         ls = out["loopStability"]
@@ -1528,9 +1539,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_88_electro_thermal_rds_temp_coupling(self):
         """Verifies Rds(on)(Tj) & Cu DCR(Tj) temp scaling increases U105 loss at 100C and full_run couples powerNetwork."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         pt = extract_power_tree(qproj, qproj["spiceNetlist"])
         pn_25 = solve_power_network(qproj, pt, reg_temps_c={"U105": 25.0})
@@ -1558,9 +1569,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_90_user_workload_import_updates_power_network_and_confidence(self):
         """Verifies passing user railLoadsW overrides loadSource='user' and improves simulation confidence score."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         base_out = dispatch_rpc({"action": "full_run", "project": qproj})
         user_loads = {
@@ -1600,9 +1611,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_92_comp_rc_and_all_regulators_loop_audit(self):
         """Verifies real COMP RC handling on U102 and concurrent all-rail ngspice audit on QuadVision."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         audit = run_all_regulators_loop_audit(qproj)
         self.assertEqual(len(audit["regulators"]), 11)
@@ -1636,9 +1647,9 @@ dV/dt_r 0.48/55p 0.50/40p 0.45/70p
 
     def test_94_constrained_pareto_eco_improves_u105(self):
         """Verifies run_constrained_pareto_eco finds allPass Pareto solutions improving U105 Tj and droop."""
-        real_12l = Path(r"C:\Users\jlc\.gemini\antigravity\scratch\quad-vision-soc-fpga-mcu\QuadVision-SoC-FPGA-MCU.epro2")
-        if not real_12l.is_file():
-            self.skipTest("QuadVision 12L board fixture missing")
+        real_12l = quadvision_fixture()
+        if real_12l is None:
+            self.skipTest("Optional EASYSIM_QUADVISION_FIXTURE not set")
         qproj = ingest_jlceda_path(real_12l)
         eco = run_constrained_pareto_eco(
             qproj,

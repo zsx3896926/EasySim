@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "boardSha256": "copy from before.json",
+  "netlistSha256": "copy from before.json",
+  "regulator": "U1",
+  "boardUnit": "assembly revision and physical unit ID",
+  "recordedAt": "ISO 8601 timestamp with timezone",
+  "measurements": {
+    "voutV": {
+      "value": null,
+      "instrument": "DMM model / serial / settings",
+      "location": "output and ground test points",
+      "artifact": "raw/dmm-output.csv",
+      "conditions": {"vinV": null, "loadA": null, "ambientC": null}
+    },
+    "droopMv": {
+      "instrument": "Scope model / serial / settings; electronic load model / settings",
+      "location": "output probe and local ground",
+      "artifact": "raw/normalized-scope.csv",
+      "conditions": {"vinV": null, "lowA": null, "highA": null, "riseUs": null, "holdUs": null, "ambientC": null}
+    },
+    "pcbRiseC": {
+      "value": null,
+      "instrument": "Temperature probe or IR setup / settings",
+      "location": "documented PCB spot; include mounting and airflow",
+      "artifact": "raw/steady-temperature.csv",
+      "conditions": {"vinV": null, "loadA": null, "ambientC": null}
+    }
+  }
+}

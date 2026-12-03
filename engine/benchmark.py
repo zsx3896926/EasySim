@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import json
 import math
+import argparse
+import os
 from pathlib import Path
 from typing import Any
 
@@ -118,7 +120,7 @@ def _neumann_laplacian_tm10_mhz(w_mm: float, h_mm: float, er: float, nx: int = 6
     return (C0 * math.sqrt(lam1) / (2.0 * math.pi * math.sqrt(er))) / 1e6
 
 
-def run_benchmark_suite(measured_dir: Path | None = None) -> dict[str, Any]:
+def run_benchmark_suite(measured_dir: Path | None = None, *, baseline_only: bool = False) -> dict[str, Any]:
     cases: list[dict[str, Any]] = []
     presets = {p["id"]: p for p in get_builtin_projects()}
 
@@ -348,8 +350,9 @@ def run_benchmark_suite(measured_dir: Path | None = None) -> dict[str, Any]:
         )
     )
 
-    quad_path = REPO_ROOT.parent / "quad-vision-soc-fpga-mcu" / "QuadVision-SoC-FPGA-MCU.epro2"
-    if quad_path.is_file():
+    quad_spec = None if baseline_only else os.environ.get("EASYSIM_QUADVISION_FIXTURE")
+    if quad_spec:
+        quad_path = Path(quad_spec).expanduser()
         qproj = ingest_jlceda_path(quad_path)
         pt_q = extract_power_tree(qproj, qproj["spiceNetlist"])
         pn_q = solve_power_network(qproj, pt_q)
@@ -369,7 +372,7 @@ def run_benchmark_suite(measured_dir: Path | None = None) -> dict[str, Any]:
 
     # 10. Optional user-supplied real hardware measured JSON cases
     m_dir = measured_dir if measured_dir is not None else (REPO_ROOT / "benchmarks" / "measured")
-    if m_dir.is_dir():
+    if not baseline_only and m_dir.is_dir():
         for mf in sorted(m_dir.glob("*.json")):
             try:
                 spec = json.loads(mf.read_text(encoding="utf-8"))
@@ -426,10 +429,16 @@ def run_benchmark_suite(measured_dir: Path | None = None) -> dict[str, Any]:
         "cases": cases,
         "passCount": pass_cnt,
         "failCount": fail_cnt,
-        "summary": f"独立基准对标完成: {pass_cnt}/{len(active_cases)} 项非跳过用例通过 (含 {sum(1 for c in cases if c.get('skipped'))} 项跳过)",
-        "referenceNote": "analytical/independentSolver/crossSolver 基准仅验证求解器数学正确性、独立离散算法与核间一致性；真实板级物理误差必须通过 benchmarks/measured/*.json 添加台架实测数据标定。",
+        "summary": f"基准对照完成: {pass_cnt}/{len(active_cases)} 项非跳过用例通过 (含 {sum(1 for c in cases if c.get('skipped'))} 项跳过)",
+        "referenceNote": "analytical/independentSolver/crossSolver 基准仅验证求解器数学正确性、独立离散算法与核间一致性；单值用户记录不等同于板级验收；Buck 实板流程需匹配工程、工况和原始仪器记录。",
     }
 
 
 if __name__ == "__main__":
-    print(json.dumps(run_benchmark_suite(), ensure_ascii=False, indent=1))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--baseline", action="store_true", help="Use only the nine checked-in solver cases; require all to pass")
+    args = parser.parse_args()
+    report = run_benchmark_suite(baseline_only=args.baseline)
+    print(json.dumps(report, ensure_ascii=False, indent=1))
+    if report["failCount"] or (args.baseline and report["passCount"] != 9):
+        raise SystemExit(1)

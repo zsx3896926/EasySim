@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from engine.power_tree import _infer_rail_voltage
+from engine.power_tree import _infer_explicit_rail_voltage
 
 
 def check_sequencing_result(seq: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -66,7 +66,7 @@ def run_consistency_checks(full: dict[str, Any], project: dict[str, Any] | None 
     findings: list[dict[str, Any]] = []
     pt = full.get("powerTree") or {}
     op = (full.get("spice") or {}).get("op") or {}
-    op_nodes_u = {str(k).upper(): float(v) for k, v in (op.get("nodes") or {}).items()}
+    op_nodes_u = {str(k).upper(): float(v) for k, v in (op.get("nodes") or {}).items()} if op.get("converged") else {}
 
     # 1. Power tree invalid voltages
     low_rails = [r for r in (pt.get("rails") or []) if r.get("voltageV") is None or float(r["voltageV"]) <= 0.3]
@@ -87,7 +87,7 @@ def run_consistency_checks(full: dict[str, Any], project: dict[str, Any] | None 
         to_u = to_r.upper()
         if rail_vsrc.get(to_r) != "op" and e.get("toVSource") != "op":
             continue
-        name_v = _infer_rail_voltage(to_r, str(e.get("mpn") or ""), None)
+        name_v = _infer_explicit_rail_voltage(to_r)
         if to_u in op_nodes_u and name_v and name_v > 0.3:
             op_v = op_nodes_u[to_u]
             if abs(op_v - name_v) / name_v > 0.10:
@@ -103,17 +103,24 @@ def run_consistency_checks(full: dict[str, Any], project: dict[str, Any] | None 
     # 2b. Power network checks: FB setpoint vs net name mismatch, LDO dropout, and energy balance
     pn = full.get("powerNetwork") or {}
     for reg in pn.get("regulators") or []:
-        v_name = float(reg.get("vName") or 0.0)
+        rail = str(reg.get("toRail") or "")
+        target_v = reg.get("vDesignTarget")
+        op_v = op_nodes_u.get(rail.upper())
         v_set = float(reg.get("vSet") or 0.0)
-        if reg.get("vSetSource") == "fbDivider" and v_name > 0.2 and abs(v_set - v_name) / v_name > 0.05:
+        reference = target_v if target_v is not None else op_v
+        if reg.get("vSetSource") == "fbDivider" and reference is not None and reference > 0.2 and abs(v_set - reference) / reference > 0.05:
             div = reg.get("divider") or {}
+            target_label = f"{target_v:.3f} V（网络名推断）" if target_v is not None else "未声明"
+            op_label = f"{op_v:.3f} V" if op_v is not None else "未评估"
+            comparison = "设计目标" if target_v is not None else "SPICE 工作点"
             findings.append({
                 "id": "CONSIST-FB-SETPOINT",
                 "severity": "WARN",
                 "domain": "powerNetwork",
-                "message": f"稳压器 {reg.get('des')} ({reg.get('toRail')}) 反馈分压设定电压与网络命名不符（疑似，需人工确认 Vref 与阻值）",
-                "evidence": f"{div.get('topDes','Rtop')}={div.get('topOhm')}Ohm/{div.get('botDes','Rbot')}={div.get('botOhm')}Ohm, Vref={reg.get('vref')}V -> 计算={v_set}V vs 命名={v_name}V",
-                "suggestion": "核查该芯片真实 Vref（可能存在不同后缀版本）、原理图网络标签与分压电阻标注；可在 AI 闭环面板待确认项中手动选择 A/B/C 处理方案",
+                "des": reg.get("des"),
+                "message": f"稳压器 {reg.get('des')} ({rail}) 反馈分压计算与{comparison}不一致",
+                "evidence": f"设计目标：{target_label}；SPICE 工作点：{op_label}；反馈分压计算：{v_set:.3f} V（{div.get('topDes', 'Rtop')}={div.get('topOhm')} Ω / {div.get('botDes', 'Rbot')}={div.get('botOhm')} Ω，Vref={reg.get('vref')} V）",
+                "suggestion": "核对设计目标、实际阻值、芯片后缀及 Vref；检查 SPICE 模型是否真实反映反馈网络。",
             })
         if reg.get("dropout"):
             findings.append({
