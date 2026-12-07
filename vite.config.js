@@ -4,7 +4,8 @@ import react from '@vitejs/plugin-react';
 const API_PORT = process.env.EASYSIM_API_PORT || 8786;
 const WEB_PORT = Number(process.env.EASYSIM_WEB_PORT || 5186);
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  base: mode === 'showcase' ? './' : '/',
   plugins: [react()],
   server: {
     host: '127.0.0.1',
@@ -18,9 +19,10 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: 'dist',
+    outDir: mode === 'showcase' ? 'dist-showcase' : 'dist',
     sourcemap: false,
     rollupOptions: {
+      input: mode === 'showcase' ? 'showcase.html' : { app: 'index.html', showcase: 'showcase.html' },
       output: {
         manualChunks(id) {
           if (id.includes('node_modules/react') || id.includes('node_modules/react-dom')) {
@@ -33,4 +35,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

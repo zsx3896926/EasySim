@@ -8,6 +8,8 @@
     "dev": "node scripts/dev.mjs",
     "server": "node server/index.mjs",
     "build": "vite build",
+    "build:showcase": "vite build --mode showcase",
+    "showcase": "vite --mode showcase --host 127.0.0.1 --port 55720 --strictPort --open /showcase.html",
     "preview": "node server/index.mjs --prod",
     "doctor": "python engine/cli.py doctor",
     "bench": "python -m engine.benchmark",
