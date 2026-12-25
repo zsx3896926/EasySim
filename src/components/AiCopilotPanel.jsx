@@ -97,7 +97,7 @@ export default function AiCopilotPanel({
     {
       role: 'assistant',
       content:
-        '已接入 `claude.jlcops.com` 工程网关，实时同步网表、SPICE 指标与热场约束。\n点击「物理预演优化」执行本地确定性方案校验，或输入需求生成 ECO 变更单。',
+        '点击「预演」即可在本地仿真改板方案，无需 API Key。\n对话需要 AI 网关。发送消息时会附带当前网表和仿真摘要。',
       modelUsed: null,
     },
   ]);
@@ -423,7 +423,7 @@ export default function AiCopilotPanel({
             onClick={handleInstantOptimize}
             title="使用本地求解器预演并生成经过物理校验的修改方案"
           >
-            <Lightning size={12} color="var(--warn)" weight="fill" /> {optBusy ? '预演' : '预演'}
+            <Lightning size={12} color="var(--warn)" weight="fill" /> {optBusy ? '预演中...' : '预演'}
           </button>
           <button
             type="button"

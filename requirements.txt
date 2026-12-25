@@ -1,0 +1,6 @@
+# Local simulation, including the thermal image tools imported at startup.
+numpy>=1.23
+scipy>=1.9
+Pillow>=9.1
+# Text extraction for PDF datasheets.
+pypdf>=3

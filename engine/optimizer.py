@@ -190,7 +190,7 @@ def compute_instant_optimizations(
         if v_res["valid"]:
             st = v_res["summaryStats"]
             cand_action["summary"] = (
-                f"实测验证通过：{st['railName']}={st['railVoltageV']:.2f}V，"
+                f"仿真预估 {st['railName']}={st['railVoltageV']:.2f}V，"
                 f"最高结温 {st['beforeMaxTjC']}°C -> {st['afterMaxTjC']}°C"
             )
             cards.append({"action": cand_action, "verification": v_res})
@@ -222,7 +222,7 @@ def compute_instant_optimizations(
         v_res = verify_ai_action(project, cand_action, netlist, base_env, base_si, current_sim)
         if v_res["valid"]:
             st = v_res["summaryStats"]
-            cand_action["summary"] = f"实测阻抗 {si_res.get('zActualOhm')}Ω -> {st['afterZOhm']}Ω (目标 {next_si.get('targetZOhm', 50)}Ω)"
+            cand_action["summary"] = f"仿真阻抗 {si_res.get('zActualOhm')}Ω -> {st['afterZOhm']}Ω (目标 {next_si.get('targetZOhm', 50)}Ω)"
             cards.append({"action": cand_action, "verification": v_res})
 
     # 3. Output Ripple / PDN Drop Optimization (Low-ESR MLCC + 2oz Copper)
@@ -252,7 +252,7 @@ def compute_instant_optimizations(
         if v_res["valid"]:
             st = v_res["summaryStats"]
             cand_action["summary"] = (
-                f"实测压降 {max_drop:.1f}mV -> {st['afterMaxDropMv']:.1f}mV，"
+                f"仿真压降 {max_drop:.1f}mV -> {st['afterMaxDropMv']:.1f}mV，"
                 f"最高结温 {st['beforeMaxTjC']}°C -> {st['afterMaxTjC']}°C"
             )
             cards.append({"action": cand_action, "verification": v_res})
@@ -342,7 +342,7 @@ R_U2 VDD_3V3 0 11.5 TOL=0.02
                     "title": label,
                     "action": {
                         "title": label,
-                        "summary": f"通过多轮实测验证：{label}",
+                        "summary": f"多轮仿真结果为 {label}",
                         "spiceNetlist": net_c,
                         "pcbEnv": {"copperOz": oz},
                         **({"siConfig": si_patch} if si_patch else {}),
